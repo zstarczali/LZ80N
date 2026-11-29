@@ -1,0 +1,52 @@
+name: zxnext
+
+# Only the ZX Spectrum Next package: the IDE and the compiler that run on the
+# Next (lz80nc --export-selfhost: ide.nex, lexer.nex ... asm.nex, lib/,
+# examples/), without the PC archives and the manuals of `release`.
+#
+# Run it by hand: Actions -> zxnext -> Run workflow (any branch). The result
+# is a workflow artifact:
+#   lz80n-<version>-<commit>-zxnext  the lz80n/ folder: copy it to the SD card,
+#                                    then .cd /lz80n  .nexload ide.nex
+#   ide-<version>-<commit>           ide.nex alone, to replace it on a card
+#                                    that has the rest of this version
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  next:
+    name: ZX Spectrum Next IDE (.nex)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Version
+        id: ver
+        run: |
+          v=$(grep -m1 '^version' compiler/Cargo.toml | cut -d'"' -f2)
+          echo "name=$v-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Build lz80nc and export the Next package
+        run: |
+          (cd compiler && cargo build --release --locked)
+          scripts/zxnext-package.sh ./compiler/target/release/lz80nc next
+          ls -l next/lz80n next/lz80n/*.nex
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lz80n-${{ steps.ver.outputs.name }}-zxnext
+          path: next
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ide-${{ steps.ver.outputs.name }}
+          path: next/lz80n/ide.nex
+          if-no-files-found: error

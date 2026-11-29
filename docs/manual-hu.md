@@ -8,7 +8,7 @@ fordítja, és `.nex` fájlba csomagolja, amely közvetlenül fut a Nexten vagy
 emulátorban. Nincs interpreter, nincs virtuális gép és nincs szemétgyűjtő: amit
 leírsz, az Z80N utasításokká válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.5.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.6.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -1740,13 +1740,14 @@ mappájához képest értendők.
 ### 25.1 Az LZ80N IDE
 
 Az `ide.nex` teljes képernyős szerkesztő 80 oszlopos szöveges módban:
-menük (File, Edit, Build, Help), szintaxiskiemelés, sorszámok, görgetősáv,
-állapotsor, Kempston egér mutatóval (kattintás, kijelölés húzással, szó
-kijelölése dupla kattintással, a sorszámra kattintva az egész sor, a jobb
-gomb menüt nyit, a görgő görget, a görgetősáv lapoz és húzható). Indításkor
-nyitóképernyő jelenik meg (Help -> About újra megmutatja). A Next
-billentyűzet saját kurzor-, DELETE, EDIT, BREAK és EXTEND billentyűi is
-működnek.
+menük (File, Edit, Search, Build, Help), egyszerre legfeljebb négy nyitott
+fájl fülekkel, szintaxiskiemelés, sorszámok, görgetősáv, állapotsor,
+Kempston egér mutatóval (kattintás, kijelölés húzással, szó kijelölése
+dupla kattintással, a sorszámra kattintva az egész sor, egy fülre kattintva
+annak a fájlja, a jobb gomb menüt nyit, a görgő görget, a görgetősáv lapoz
+és húzható). Indításkor nyitóképernyő jelenik meg (Help -> About újra
+megmutatja). A Next billentyűzet saját kurzor-, DELETE, EDIT, BREAK és
+EXTEND billentyűi is működnek.
 
 | Billentyűk | |
 |------------|---|
@@ -1756,21 +1757,72 @@ működnek.
 | CAPS+1 (EDIT) | a menük |
 | CAPS+SPACE (BREAK) | mégse |
 | SYM+Q W E A S D F G X | `[` `]` `^` `~` `\|` `\` `{` `}` és a fordított aposztróf |
-| EXTEND (CAPS+SYM), majd S O N | mentés, megnyitás (fájlböngésző), új |
-| EXTEND, majd B / R | fordítás / fordítás és futtatás |
-| EXTEND, majd F G | keresés, ugrás sorra |
+| EXTEND (CAPS+SYM), majd N O S Q | új, megnyitás (fájlböngésző), mentés, bezárás |
+| EXTEND, majd W / 1 2 3 4 | a következő nyitott fájl / az adott fül fájlja |
+| EXTEND, majd Z / Y | visszavonás / újra |
 | EXTEND, majd M A C X V K | jelölés, mindent kijelöl, másolás, kivágás, beillesztés, sor törlése |
-| EXTEND, majd L / H | a fordítás kimenete / a kézikönyv a kurzor alatti szónál |
+| EXTEND, majd T / CAPS+T / - | a sorok behúzása / kijjebb húzása / megjegyzésbe tétele |
 | EXTEND, majd I | a kód formázása |
+| EXTEND, majd F J P E G | keresés, következő, előző, csere, ugrás sorra |
+| EXTEND, majd D / U | a kurzor alatti szó definíciója / a függvények listája |
+| EXTEND, majd 9 / 0 | könyvjelző be / ki / a következő könyvjelző |
+| EXTEND, majd B / R | fordítás / fordítás és futtatás |
+| EXTEND, majd L / H | a fordítás kimenete / a kézikönyv a kurzor alatti szónál |
 
-A **fordítás** (Build -> Compile, EXTEND B) elmenti a programot és elindítja
-a fordítót, amely az eredménnyel visszatér az IDE-be. Fordítás közben a
-képernyő továbbra is az IDE-t mutatja (a program nélkül), a fordító üzenetei (és az egyes
-lépések ideje) egy ablakban jelennek meg; utána az IDE is megmutatja őket
-(Build -> Build output, EXTEND L). A hiba piros, és a kurzor a hibás sorra
-áll (include-olt fájlban hibánál azt a fájlt nyitja meg; a fordított fő
-fájl ugyanaz marad, ezt a menüsor mutatja). A **Compile & run** sikeres
-fordítás után el is indítja a programot.
+**Fájlok.** Egyszerre legfeljebb négy fájl lehet nyitva; a füleik a
+menüsor jobb oldalán vannak (a nyitott kiemelve, a változott fájl után `*`,
+a főprogram szögletes zárójelben). A File -> New (EXTEND N) és az Open
+(EXTEND O) új fület nyit; egy már nyitott fájlnál csak a fülére vált. Az
+EXTEND W a következő fülre lép, az EXTEND 1–4 az adott fülre, egy fülre
+kattintás is. A File -> Close (EXTEND Q) bezárja a fájlt. Ha a fájl
+változott, előbb kérdez: **Save the changes?** Az Y menti (új fájlnál nevet
+kér), az N eldobja a változásokat, a BREAK mégse. Négy nyitott fájlnál a New
+és az Open a nyitott fájl helyére tölt, ugyanezzel a kérdéssel. A File ->
+Save all minden névvel rendelkező fájlt ment. Egy fájl első mentése egy
+futás alatt a régi fájlt `név.bak` néven megtartja. A File -> Recent files
+az utoljára megnyitott 8 fájlt sorolja fel (az `ide.rec` tárolja).
+
+**Visszavonás.** Az Edit -> Undo (EXTEND Z) visszavonja az utolsó
+változtatást, az Edit -> Redo (EXTEND Y) újra elvégzi; minden fájl 32 KB-nyi
+változtatást őriz. A gépelést szavanként vonja vissza, a DELETE-sorozatot
+egyben, a többi parancsot (beillesztés, kivágás, mindet cseréli, formázás
+...) egyenként. Ha a visszavonás a mentett szövegig ér, eltűnik a `*`. A
+32 KB-nál nagyobb változtatás nem vonható vissza (az állapotsor jelzi).
+
+**Gépelés.** Az ENTER megtartja a sor behúzását, egy blokk első sora után
+(`function`, `if ... then`, `else`, `while ... do`, nyitott zárójel ...) egy
+szinttel (4 szóközzel) beljebb. Az egyedül begépelt `end`, `else` vagy
+záró zárójel visszaugrik a blokkja behúzására. Az Edit -> Indent (EXTEND
+T) és az Unindent (EXTEND, majd CAPS+T) 4 szóközzel mozgatja a kijelölés
+sorait (vagy a kurzor sorát); az Edit -> Comment (EXTEND -) `-- ` jelet tesz
+eléjük, vagy elveszi, ha már mindegyiken ott van.
+
+**Keresés.** A Find (EXTEND F) kijelöli a találatot (gépeléssel felülírható);
+az EXTEND J és az EXTEND P a következőt és az előzőt keresi, a szöveg
+végén körbefordulva. A betűk kis- és nagybetűtől függetlenül egyeznek, hacsak
+a Search -> Match case be nincs kapcsolva. A Replace (EXTEND E) bekéri a
+keresett és az új szöveget, majd minden találatnál: az Y cseréli, az N a
+következőre lép, az A a szöveg összes találatát cseréli, a BREAK leállítja.
+A Search -> Definition (EXTEND D) a kurzor alatti szót definiáló
+`function`, `struct`, `class`, `interrupt`, `const` vagy `asset` sorra ugrik:
+ebben a fájlban, a többi nyitott fájlban, majd a program által include-olt
+fájlokban (azt új fülön nyitja meg). A Search -> Functions (EXTEND U)
+felsorolja a fájl függvényeit, struktúráit, osztályait és
+megszakításkezelőit; az ENTER odaugrik. A könyvjelzőket (az EXTEND 9 be- vagy
+kikapcsol egyet, az EXTEND 0 a következőre ugrik) `>` jelöli a sorszámok
+mellett. A kurzornál álló zárójel és a párja, valamint egy blokkszó
+(`function`, `if`, `do` ... és az `end`-je) ki van emelve.
+
+A **fordítás** (Build -> Compile, EXTEND B) elmenti a változott fájlokat és
+elindítja a fordítót, amely az eredménnyel és ugyanazokkal a nyitott
+fájlokkal tér vissza az IDE-be (egy új fájl szövege is megmarad). A
+lefordított program a fő fájl, ha a nyitott fájl annak egyik include-ja,
+egyébként a nyitott fájl. Fordítás közben a képernyő továbbra is az IDE-t
+mutatja (a program nélkül), a fordító üzenetei (és az egyes lépések ideje)
+egy ablakban jelennek meg; utána az IDE is megmutatja őket (Build -> Build
+output, EXTEND L). A hiba piros, és a kurzor a hibás sorra áll
+(include-olt fájlban hibánál azt a fájlt új fülön nyitja meg). A **Compile &
+run** sikeres fordítás után el is indítja a programot.
 
 Az **Edit -> Format code** (EXTEND I) minden sort a blokkjai szerint húz be,
 szintenként 4 szóközzel: a `function`, `if`, `while` / `for` ... `do`,
@@ -1807,8 +1859,8 @@ COPY "myprog.lz80n" TO "in.lz80n"
 A hibák a `codegen.err`, `asm.err` vagy `assets.err` fájlba kerülnek; a
 `build.log` a lépések üzeneteit tartalmazza, amelyek fordítás közben egy, az
 IDE-hez hasonló képernyőn, egy ablakban is megjelennek. Egy kis program
-fordítása 28 MHz-en kb. 1,2 másodperc munka (plusz a lépések betöltése az SD
-kártyáról); egy Layer 2 modult használó programé kb. 6 másodperc. Csak azok
+fordítása 28 MHz-en kb. 2 másodperc munka (plusz a lépések betöltése az SD
+kártyáról); egy Layer 2 modult használó programé kb. 9 másodperc. Csak azok
 a függvények fordulnak le, amelyeket a program meghívhat (egy modulban sok
 olyan van, amit nem használ), a futtatókörnyezet előre lefordítva
 (`lib/rt_core.bin`), a standard modulok előre lexelve érkeznek (`lib/*.tok`),

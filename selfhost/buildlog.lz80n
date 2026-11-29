@@ -56,22 +56,26 @@ function log_time()
     log_s(" s)")
 end
 
--- The screen looks like the IDE: its menu bar, the program's first lines,
--- the status line, and a window with the log in the middle.
+-- The screen is the IDE's as it was when the compile started (ide.scr: the
+-- tilemap and the IDE's palette, written by the IDE), with a window with the
+-- log in the middle; without ide.scr, a menu bar and a status line like the
+-- IDE's. The window's colours are pairs 48..55, after the IDE's.
 const LB_X = 6              -- the window: columns 6..73, rows 8..23
 const LB_W = 68
 const LB_Y = 8
 const LB_ROWS = 14          -- log rows 9..22
 const LB_TEXT = 64          -- characters of a log row
 -- colour pairs (attribute = pair * 2)
-const LA_DIM = 40
-const LA_GUT = 42
-const LA_MENU = 44
-const LA_TITLE = 46
-const LA_STATUS = 48
-const LA_BOX = 50
-const LA_CYAN = 52
-const LA_RED = 54
+const LA_DIM = 96
+const LA_GUT = 98
+const LA_MENU = 100
+const LA_TITLE = 102
+const LA_STATUS = 104
+const LA_BOX = 106
+const LA_CYAN = 108
+const LA_RED = 110
+const IDE_PAL = 54          -- the IDE's palette entries (from index 40)
+byte ide_pal[54]
 byte log_pal[16] = {0xE3, 0x6D, 0xE3, 0x49, 0x02, 0xFF, 0x02, 0xFC, 0x49, 0xFF, 0x25, 0xFF, 0x25, 0x1F, 0x25, 0xF5}
 byte log_name[64]           -- the program's name (from ide.on)
 byte log_nlen = 0
@@ -104,8 +108,106 @@ function ltext(byte r, byte c, string t, byte a)
     end
 end
 
--- the program's name and its first lines behind the window
-function log_backdrop()
+-- the IDE's screen (ide.scr: 5120 bytes of tilemap, then its palette):
+-- false when there is none
+function log_ide_screen() -> bool
+    if not file_exists("ide.scr") then return false end
+    byte h = file_open("ide.scr", FILE_READ)
+    if h == FILE_ERROR then return false end
+    word n = file_read(h, 0x6000, 5120)
+    file_read(h, addr(ide_pal), IDE_PAL)
+    -- the mouse arrow's pattern (sprite pattern 0), through log_buf
+    word m = file_read(h, addr(log_buf), 256)
+    file_close(h)
+    if n ~= 5120 then return false end
+    if m == 256 then
+        port[0x303B] = 0
+        word i = 0
+        while i < 256 do
+            port[0x5B] = log_buf[i]
+            i += 1
+        end
+    end
+    log_mouse()
+    nextreg[0x40] = 40
+    byte k = 0
+    while k < IDE_PAL do
+        nextreg[0x41] = ide_pal[k]
+        k += 1
+    end
+    lfill(31, 0, 80, ' ', LA_STATUS)
+    ltext(31, 1, "Compiling...  the IDE comes back when it is done", LA_STATUS)
+    return true
+end
+
+-- The IDE's mouse arrow (sprite 0) moves during the compile too: the frame
+-- interrupt moves it, from where it was (ide.ptr: shown, x, y; each stage
+-- writes it again for the next one and for the IDE)
+word ms_x = 0
+word ms_y = 0
+byte ms_lx = 0
+byte ms_ly = 0
+bool ms_on = false
+byte ms_buf[5]
+
+function log_mouse()
+    if not file_exists("ide.ptr") then return end
+    byte h = file_open("ide.ptr", FILE_READ)
+    if h == FILE_ERROR then return end
+    word n = file_read(h, addr(ms_buf), 5)
+    file_close(h)
+    if n < 5 or ms_buf[0] == 0 then return end
+    ms_x = word(ms_buf[1]) | word(ms_buf[2]) << 8
+    ms_y = word(ms_buf[3]) | word(ms_buf[4]) << 8
+    ms_lx = port[0xFBDF]
+    ms_ly = port[0xFFDF]
+    nextreg[0x34] = 0
+    nextreg[0x35] = byte(ms_x & 255)
+    nextreg[0x36] = byte(ms_y & 255)
+    nextreg[0x37] = byte(ms_x >> 8) & 1
+    nextreg[0x38] = 0x80
+    nextreg[0x15] = nextreg[0x15] | 3
+    ms_on = true
+end
+
+-- where the arrow is, for the next program
+function log_mouse_save()
+    if not ms_on then return end
+    ms_on = false
+    ms_buf[0] = 1
+    ms_buf[1] = byte(ms_x & 255)
+    ms_buf[2] = byte(ms_x >> 8)
+    ms_buf[3] = byte(ms_y & 255)
+    ms_buf[4] = byte(ms_y >> 8)
+    byte h = file_open("ide.ptr", FILE_WRITE)
+    if h == FILE_ERROR then return end
+    file_write(h, addr(ms_buf), 5)
+    file_close(h)
+end
+
+interrupt frame
+    if ms_on then
+        byte mx = port[0xFBDF]
+        byte my = port[0xFFDF]
+        sword nx = sword(ms_x) + sword(sbyte(mx - ms_lx))
+        sword ny = sword(ms_y) - sword(sbyte(my - ms_ly))
+        ms_lx = mx
+        ms_ly = my
+        if nx < 0 then nx = 0 end
+        if nx > 319 then nx = 319 end
+        if ny < 0 then ny = 0 end
+        if ny > 255 then ny = 255 end
+        ms_x = word(nx)
+        ms_y = word(ny)
+        nextreg[0x34] = 0
+        nextreg[0x35] = byte(ms_x & 255)
+        nextreg[0x36] = byte(ms_y & 255)
+        nextreg[0x37] = byte(ms_x >> 8) & 1
+    end
+end
+
+-- the program's name (ide.on)
+function log_read_name()
     log_nlen = 0
     byte h = file_open("ide.on", FILE_READ)
     if h ~= FILE_ERROR then
@@ -125,10 +227,14 @@ function log_backdrop()
         end
         log_nlen = 8
     end
+end
+
+-- the program's name behind the window (no IDE screen)
+function log_backdrop()
     -- the menu bar, the status line
     lfill(0, 0, 80, ' ', LA_MENU)
-    ltext(0, 1, "File  Edit  Build  Help", LA_MENU)
-    ltext(0, 30, "LZ80N IDE", LA_TITLE)
+    ltext(0, 1, "File  Edit  Search  Build  Help", LA_MENU)
+    ltext(0, 35, "LZ80N IDE", LA_TITLE)
     word p = lcell(0, 79 - log_nlen)
     byte k = 0
     while k < log_nlen do
@@ -145,7 +251,7 @@ function log_screen()
     nextreg[0x6B] = 0xC9
     nextreg[0x6F] = 0x34
     nextreg[0x43] = 0x30
-    nextreg[0x40] = 40
+    nextreg[0x40] = 96
     byte k = 0
     while k < 16 do
         nextreg[0x41] = log_pal[k]
@@ -161,14 +267,15 @@ function log_screen()
 .c:
         ld (hl),' '
         inc hl
-        ld (hl),40
+        ld (hl),96
         inc hl
         dec bc
         ld a,b
         or c
         jr nz,.c
     end
-    log_backdrop()
+    log_read_name()
+    if not log_ide_screen() then log_backdrop() end
     -- the window: a title row, the log rows, a bottom row
     byte r = LB_Y
     while r < LB_Y + LB_ROWS + 2 do
@@ -290,6 +397,7 @@ end
 
 -- start the next program (nexload); a message when it cannot
 function log_exec(string nex)
+    log_mouse_save()
     if not file_exec("nexload " .. nex) then
         log_s("cannot start ")
         log_s(nex)

@@ -1,12 +1,48 @@
 # Changelog
 
+## 1.6.0 — 2026-11-29
+
+**LZ80N IDE**
+
+* Several files: up to four open at once, in tabs on the right of the menu
+  bar (the main program in brackets, `*` after a changed file). File -> New
+  and Open open a new tab; EXTEND W goes to the next tab, EXTEND 1-4 to a
+  tab, a click on a tab too; File -> Close (EXTEND Q), File -> Save all. A
+  compile keeps the open files (and the text of a new file).
+* Undo and redo (EXTEND Z / EXTEND Y, Edit menu): 32 KB of changes for each
+  file; typing is undone a word at a time, a run of DELETEs at once. The `*`
+  goes when the changes are undone to the saved text.
+* "Save the changes?" (Y / N / BREAK) before a file with changes is closed
+  or replaced, instead of repeating the command.
+* A new Search menu. Find selects the match and finds letters in any case
+  (Search -> Match case to change it); find next (EXTEND J) and previous
+  (EXTEND P); Replace (EXTEND E): one at a time (Y / N) or all (A).
+* ENTER indents one level more after the first line of a block; `end`,
+  `else` and a closing bracket go back by themselves.
+* Edit -> Indent / Unindent (EXTEND T, EXTEND CAPS+T) and Comment (EXTEND -)
+  for the lines of the selection.
+* Search -> Definition (EXTEND D): the definition of the word under the
+  cursor, in the open files and in the included files. Search -> Functions
+  (EXTEND U): the functions of the file. Bookmarks: EXTEND 9 sets one,
+  EXTEND 0 goes to the next.
+* The bracket at the cursor and its pair, and a block word and its `end`,
+  are highlighted.
+* File -> Recent files (the last 8, in `ide.rec`); the first save of a file
+  keeps the old one as `name.bak`.
+* The text can be 3060 lines in all the open files (2040 in one file).
+* While compiling, the stages show the IDE's screen as it was (`ide.scr`)
+  behind their window.
+* CAPS LOCK and EDIT held down do not repeat (CAPS LOCK blinked).
+* The mouse arrow moves during a compile too (the stages move it in their
+  frame interrupt) and on the splash screen (Help -> About).
+
 ## 1.5.0 — 2026-11-23
 
 **Faster compiling on the Next**
 
-* A small program (`hello`) compiles in about 1.2 seconds of work at 28 MHz
-  instead of 2.9, one with the Layer 2 module (`life`) in about 6 seconds
-  instead of 13 (without loading the stages from the SD card).
+* A small program (`hello`) compiles in 1.8 seconds instead of 4.1, one with
+  the Layer 2 module (`life`) in about 9 seconds instead of 20 (in CSpect at
+  28 MHz, without loading the stages).
 * The export lexes the standard modules (`lib/*.tok`), so the Next only
   copies their tokens. The stages read and write in blocks.
 * The assembler makes one pass: the lines with forward references are
