@@ -5756,9 +5756,13 @@ fn selfhost_ide() {
         }
         let mut stages = vec![];
         let mut next = "lexer.nex".to_string();
+        let mut backdrop = vec![];
         loop {
             stages.push(next.clone());
-            let (f, _, n) = run(&next, fs);
+            let (f, scpu, n) = run(&next, fs);
+            if backdrop.is_empty() {
+                backdrop = (0..32).map(|r| row(&scpu, r)).collect();
+            }
             fs = f;
             match n {
                 Some(n) => next = n,
@@ -5773,15 +5777,21 @@ fn selfhost_ide() {
         let (fs, cpu, next) = run("ide.nex", fs);
         assert_eq!(next, None);
         assert!(!fs.files.contains_key("ide.on"), "ide.on left behind");
-        (stages, fs, cpu)
+        // behind the stages' window: the IDE's screen (ide.scr) as it was
+        assert!(backdrop[0].contains("File  Edit  Search  Build  Help"), "{}", backdrop[0]);
+        assert!(backdrop[31].contains("Compiling..."), "{}", backdrop[31]);
+        assert!(!fs.files.contains_key("ide.scr"), "ide.scr left behind");
+        (stages, fs, cpu, backdrop)
     };
     let mut script = b"function sq(word x) -> word\rreturn x * x\rend\rprint(\"sq\", sq(1))".to_vec();
     script.extend([left, left, b'2']);
     script.extend([ext(b's')]);
     script.extend(b"prog.lz80n\r");
     script.push(ext(b'b'));
-    let (stages, fs, cpu) = edit_and_compile(script, &[]);
+    let (stages, fs, cpu, backdrop) = edit_and_compile(script, &[]);
     assert_eq!(stages, ["lexer.nex", "codegen.nex", "asm.nex"]);
+    assert_eq!(backdrop[1], "   1 function sq(word x) -> word");
+    assert!(backdrop[0].ends_with("prog.lz80n"), "{}", backdrop[0]);
     // (ENTER indents the line after `function`, `end` goes back by itself)
     let prog = "function sq(word x) -> word\n    return x * x\nend\nprint(\"sq\", sq(12))\n";
     assert_eq!(String::from_utf8_lossy(&fs.files["prog.lz80n"]), prog);
@@ -5812,7 +5822,7 @@ fn selfhost_ide() {
     script.extend([ext(up), ext(b's')]);
     script.extend(b"bad.lz80n\r");
     script.push(ext(b'b'));
-    let (stages, fs, cpu) = edit_and_compile(script, &[]);
+    let (stages, fs, cpu, _) = edit_and_compile(script, &[]);
     assert_eq!(stages, ["lexer.nex", "codegen.nex"]);
     assert!(fs.files.contains_key("codegen.err"));
     let status = row(&cpu, 31);
@@ -5828,7 +5838,7 @@ fn selfhost_ide() {
     script.extend([ext(b's')]);
     script.extend(b"main.lz80n\r");
     script.push(ext(b'b'));
-    let (_, fs, cpu) = edit_and_compile(script, &[("inc.lz80n", b"print(2)\nprint(nope)\n")]);
+    let (_, fs, cpu, _) = edit_and_compile(script, &[("inc.lz80n", b"print(2)\nprint(nope)\n")]);
     let status = row(&cpu, 31);
     assert!(status.contains("error inc.lz80n:2:7"), "status: {status}");
     assert!(status.contains("Ln     2"), "status: {status}");
@@ -5844,6 +5854,37 @@ fn selfhost_ide() {
     assert!(lines[0] == "inc.lz80n" && lines[5] == "main.lz80n" && lines[6] == "2 1", "ide.ses: {ses:?}");
     assert!(lines[7] == "main.lz80n" && lines[12] == "inc.lz80n", "ide.ses: {ses:?}");
 
+    // the mouse arrow during a compile: a stage shows it where the IDE left it
+    // (ide.ptr), the frame interrupt moves it, and it is written back
+    {
+        let mut fs = base.clone();
+        fs.files.insert("in.lz80n".into(), b"print(1)\n".to_vec());
+        fs.files.insert("ide.on".into(), b"in.lz80n\n".to_vec());
+        let mut scr = vec![b' '; 5120];
+        scr.extend(vec![0u8; 54 + 256]);
+        fs.files.insert("ide.scr".into(), scr);
+        fs.files.insert("ide.ptr".into(), vec![1, 100, 0, 80, 0]);
+        let (_, nex, _) = built.iter().find(|b| b.0 == "lexer.nex").unwrap();
+        let mut cpu = load_nex(nex).unwrap();
+        fs.exec.clear();
+        cpu.esx = Some(fs);
+        let mut n = 0u64;
+        let mut f = cpu.frame_count;
+        while cpu.esx.as_ref().unwrap().exec.is_empty() {
+            cpu.tick().unwrap();
+            n += 1;
+            assert!(n < 400_000_000, "lexer.nex did not finish");
+            if cpu.frame_count != f {
+                f = cpu.frame_count;
+                cpu.mouse[0] = cpu.mouse[0].wrapping_add(2);
+            }
+        }
+        assert!(cpu.nextreg[0x15] & 1 != 0, "sprites on");
+        let ptr = &cpu.esx.as_ref().unwrap().files["ide.ptr"];
+        let x = ptr[1] as u16 | (ptr[2] as u16) << 8;
+        assert!(ptr[0] == 1 && x > 100 && ptr[3] == 80, "ide.ptr: {ptr:?}");
+    }
+
     // a program in a folder (examples/): opened with the file browser; its
     // include and its picture are relative to that folder
     let png = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/assets/badge.png")).unwrap();
@@ -5855,7 +5896,7 @@ fn selfhost_ide() {
     ];
     // File -> Open: examples/ (the first folder), m.lz80n (the letter m), compile
     let script = vec![0x80 | b'o', 13, b'm', 13, 0x80 | b'b'];
-    let (stages, fs, cpu) = edit_and_compile(script, &extra);
+    let (stages, fs, cpu, _) = edit_and_compile(script, &extra);
     assert_eq!(stages, ["lexer.nex", "assets.nex", "codegen.nex", "asm.nex"]);
     assert!(row(&cpu, 31).contains("compiled: out.nex"), "status: {}", row(&cpu, 31));
     assert!(row(&cpu, 0).contains("examples/m.lz80n"), "{}", row(&cpu, 0));
@@ -6815,3 +6856,39 @@ fn selfhost_ide_navigate() {
     assert_eq!((ide_attr(&cpu, 2, 6), ide_attr(&cpu, 4, 5), ide_attr(&cpu, 4, 7)), (45, 45, 45));
 }
 
+
+/// CAPS LOCK (CAPS+2) held down switches once (it does not repeat); pressed
+/// again it switches back.
+#[test]
+fn selfhost_ide_caps_lock() {
+    let (mut cpu, _) = ide_cpu(&[("ide.on", b"")]);
+    let frames = |cpu: &mut crate::emu::Cpu, n: u32| {
+        let f = cpu.frame_count;
+        while cpu.frame_count < f + n {
+            cpu.tick().unwrap();
+        }
+    };
+    frames(&mut cpu, 20);
+    let caps2 = |cpu: &mut crate::emu::Cpu, down: bool| {
+        cpu.keys = [0x1F; 8];
+        if down {
+            cpu.keys[0] &= !1; // CAPS SHIFT
+            cpu.keys[3] &= !2; // 2
+        }
+    };
+    caps2(&mut cpu, true);
+    let mut seen = vec![];
+    for _ in 0..25 {
+        frames(&mut cpu, 4);
+        seen.push(ide_row(&cpu, 31).contains("CAPS"));
+    }
+    assert!(seen.iter().all(|&c| c), "CAPS while held: {seen:?}");
+    caps2(&mut cpu, false);
+    frames(&mut cpu, 5);
+    assert!(ide_row(&cpu, 31).contains("CAPS"), "{}", ide_row(&cpu, 31));
+    caps2(&mut cpu, true);
+    frames(&mut cpu, 5);
+    caps2(&mut cpu, false);
+    frames(&mut cpu, 5);
+    assert!(!ide_row(&cpu, 31).contains("CAPS"), "{}", ide_row(&cpu, 31));
+}

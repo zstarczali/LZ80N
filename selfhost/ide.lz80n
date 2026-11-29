@@ -1683,6 +1683,8 @@ function get_key() -> word
             return 0
         end
         held_t += 1
+        -- (CAPS LOCK and EDIT switch: held, they do not repeat)
+        if caps and (held == 15 or held == 16) then return 0 end
         if held_t > 20 and held_t % 3 == 0 then return finish_key(key_code(held, caps, sym), caps) end
     end
     return 0
@@ -1796,9 +1798,15 @@ word click_l = 0xFFFF
 byte click_c = 0
 
 function mouse_poll()
+    mouse_move()
+    byte mb = port[0xFADF]
+    mouse_buttons(mb)
+end
+
+-- the mouse arrow follows the mouse
+function mouse_move()
     byte mx = port[0xFBDF]
     byte my = port[0xFFDF]
-    byte mb = port[0xFADF]
     sword dx = sword(sbyte(mx - mx_last))
     sword dy = sword(sbyte(my - my_last))
     mx_last = mx
@@ -1819,6 +1827,10 @@ function mouse_poll()
         sprite[0].position(px, py)
         hover()
     end
+end
+
+-- the wheel and the buttons
+function mouse_buttons(byte mb)
     -- the wheel: 4-bit counter
     byte wh = mb >> 4
     sbyte dw = sbyte(wh - wheel_last)
@@ -4061,12 +4073,59 @@ function cmd_compile(bool run)
     set_msg("compiling...", C_STATUS)
     redraw_all = true
     redraw()
+    save_screen()
     if not file_exec("nexload lexer.nex") then
         set_msg("cannot start lexer.nex", C_ERR)
         save_session(false)
         redraw_all = true
     end
     quit_now = true
+end
+
+-- the screen as it is (the tilemap, the palette) into ide.scr: the compiler's
+-- stages show it behind their window
+function save_screen()
+    byte h = file_open("ide.scr", FILE_WRITE)
+    if h == FILE_ERROR then return end
+    file_write(h, TILEMAP, 5120)
+    byte k = 0
+    while k < NPAIRS do
+        fbuf[k * 2] = pal_paper[k]
+        fbuf[k * 2 + 1] = pal_ink[k]
+        k += 1
+    end
+    file_write(h, addr(fbuf), NPAIRS * 2)
+    file_write(h, addr(arrow), 256)
+    file_close(h)
+    -- the mouse arrow: shown, where (the stages move it on)
+    fbuf[0] = 0
+    if mouse_seen then fbuf[0] = 1 end
+    fbuf[1] = byte(px & 255)
+    fbuf[2] = byte(px >> 8)
+    fbuf[3] = byte(py & 255)
+    fbuf[4] = byte(py >> 8)
+    h = file_open("ide.ptr", FILE_WRITE)
+    if h == FILE_ERROR then return end
+    file_write(h, addr(fbuf), 5)
+    file_close(h)
+end
+
+-- after a compile: the mouse arrow where the stages left it
+function load_pointer()
+    if not file_exists("ide.ptr") then return end
+    byte h = file_open("ide.ptr", FILE_READ)
+    if h == FILE_ERROR then return end
+    word n = file_read(h, addr(fbuf), 5)
+    file_close(h)
+    file_delete("ide.ptr")
+    if n < 5 or fbuf[0] == 0 then return end
+    px = word(fbuf[1]) | word(fbuf[2]) << 8
+    py = word(fbuf[3]) | word(fbuf[4]) << 8
+    if px > 319 then px = 319 end
+    if py > 255 then py = 255 end
+    mouse_seen = true
+    sprite[0].position(px, py)
+    sprite[0].show(0)
 end
 
 function copy_file(string from, string to) -> bool
@@ -5686,6 +5745,7 @@ function splash(bool start)
     word t = 0
     while true do
         if not scripted then vsync() end
+        mouse_move()
         word k = get_key()
         if k ~= 0 then break end
         if port[0xFADF] & 3 ~= mb & 3 then break end
@@ -5726,6 +5786,8 @@ rec_load()
 bool from_compile = file_exists("ide.on")
 load_session()
 if file_exists("ide.on") then file_delete("ide.on") end
+if file_exists("ide.scr") then file_delete("ide.scr") end
+load_pointer()
 load_script()
 if not scripted and not from_compile then splash(true) end
 redraw()

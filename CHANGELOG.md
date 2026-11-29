@@ -30,6 +30,11 @@
 * File -> Recent files (the last 8, in `ide.rec`); the first save of a file
   keeps the old one as `name.bak`.
 * The text can be 3060 lines in all the open files (2040 in one file).
+* While compiling, the stages show the IDE's screen as it was (`ide.scr`)
+  behind their window.
+* CAPS LOCK and EDIT held down do not repeat (CAPS LOCK blinked).
+* The mouse arrow moves during a compile too (the stages move it in their
+  frame interrupt) and on the splash screen (Help -> About).
 
 ## 1.5.0 — 2026-11-23
 

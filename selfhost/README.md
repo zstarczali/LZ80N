@@ -203,7 +203,10 @@ resident buffer. The clipboard holds up to 32 KB.
   SD card, else the open file), writes `ide.on`, `chain.on` (and `run.on`
   for Compile & run) and the session (`ide.ses`: the open file, its cursor,
   the main file, then every open file with its cursor; a new file's text in
-  `ide.t0`..`ide.t3`), then starts `lexer.nex`. The
+  `ide.t0`..`ide.t3`), the screen (`ide.scr`: the tilemap, the palette and
+  the mouse arrow's pattern, shown behind the stages' window) and the mouse
+  arrow's place (`ide.ptr`: each stage moves the arrow in its frame
+  interrupt and writes the place again), then starts `lexer.nex`. The
   stages start `ide.nex` again when `ide.on` exists: after an error
   (`codegen.err`, `asm.err`, `assets.err`), or after `asm.nex` when
   `run.on` does not exist. The IDE reloads the file, shows the result
