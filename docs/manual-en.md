@@ -9,7 +9,7 @@ on the Next or in an emulator. There is no interpreter, no virtual machine and
 no garbage collector: what you write becomes Z80N instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.5.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.6.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -1717,12 +1717,13 @@ program's includes and assets are relative to its own folder.
 ### 25.1 The LZ80N IDE
 
 `ide.nex` is a full-screen editor in the 80-column text mode: menus (File,
-Edit, Build, Help), syntax highlighting, line numbers, a scroll bar, a
-status line, the Kempston mouse with a pointer (click, drag to select,
-double click a word, click a line number for the whole line, the right
-button opens a menu, the wheel scrolls, the scroll bar pages and drags).
-It starts with a splash screen (Help -> About shows it again). The Next
-keyboard's own cursor, DELETE, EDIT, BREAK and EXTEND keys work too.
+Edit, Search, Build, Help), up to four open files in tabs, syntax
+highlighting, line numbers, a scroll bar, a status line, the Kempston mouse
+with a pointer (click, drag to select, double click a word, click a line
+number for the whole line or a tab for its file, the right button opens a
+menu, the wheel scrolls, the scroll bar pages and drags). It starts with a
+splash screen (Help -> About shows it again). The Next keyboard's own
+cursor, DELETE, EDIT, BREAK and EXTEND keys work too.
 
 | Keys | |
 |------|---|
@@ -1732,21 +1733,69 @@ keyboard's own cursor, DELETE, EDIT, BREAK and EXTEND keys work too.
 | CAPS+1 (EDIT) | the menus |
 | CAPS+SPACE (BREAK) | cancel |
 | SYM+Q W E A S D F G X | `[` `]` `^` `~` `\|` `\` `{` `}` and the backquote |
-| EXTEND (CAPS+SYM), then S O N | save, open (the file browser), new |
-| EXTEND, then B / R | compile / compile and run |
-| EXTEND, then F G | find, go to a line |
+| EXTEND (CAPS+SYM), then N O S Q | new, open (the file browser), save, close |
+| EXTEND, then W / 1 2 3 4 | the next open file / the file of that tab |
+| EXTEND, then Z / Y | undo / redo |
 | EXTEND, then M A C X V K | mark, select all, copy, cut, paste, delete the line |
-| EXTEND, then L / H | the build output / the manual at the word under the cursor |
+| EXTEND, then T / CAPS+T / - | indent / unindent / comment the lines |
 | EXTEND, then I | format the code |
+| EXTEND, then F J P E G | find, find next, find previous, replace, go to a line |
+| EXTEND, then D / U | the definition of the word under the cursor / the functions |
+| EXTEND, then 9 / 0 | set or clear a bookmark / the next bookmark |
+| EXTEND, then B / R | compile / compile and run |
+| EXTEND, then L / H | the build output / the manual at the word under the cursor |
 
-**Compile** (Build -> Compile, EXTEND B) saves the program and starts the
-compiler; it comes back to the IDE with the result. While it works the
-screen still looks like the IDE (without the program), with the compiler's messages (and the time
-of each stage) in a window; the IDE shows them again afterwards (Build ->
-Build output, EXTEND L). An error is in red and puts the cursor on its line
-(in an included file it opens that file; the main file stays the one that
-is compiled, as the menu bar shows). **Compile & run** starts the program
-when it compiled.
+**Files.** Up to four files are open; their tabs are on the right of the
+menu bar (the open one highlighted, `*` after a file with changes, the
+main program in brackets). File -> New (EXTEND N) and Open (EXTEND O) open
+a new tab; a file that is open already just shows its tab. EXTEND W goes to
+the next tab, EXTEND 1 to 4 to that tab, a click on a tab too. File ->
+Close (EXTEND Q) closes the file. A file with changes asks first: **Save
+the changes?** Y saves it (a new file asks for a name), N drops the
+changes, BREAK cancels. With four files open, New and Open replace the open
+file, with the same question. File -> Save all saves every file with a
+name. The first save of a file in a run keeps the old file as `name.bak`.
+File -> Recent files lists the last 8 files opened (kept in `ide.rec`).
+
+**Undo.** Edit -> Undo (EXTEND Z) undoes the last change, Edit -> Redo
+(EXTEND Y) does it again; each file keeps 32 KB of its changes. Typing is
+undone a word at a time, a run of DELETEs at once, the other commands
+(paste, cut, replace all, format ...) one each. When the changes are undone
+to the saved text, the `*` goes. A change bigger than 32 KB cannot be
+undone (the status line says so).
+
+**Typing.** ENTER keeps the indentation of the line, one level (4 spaces)
+more after the first line of a block (`function`, `if ... then`, `else`,
+`while ... do`, an open bracket ...). `end`, `else` or a closing bracket
+typed alone on a line goes back to the indentation of its block. Edit ->
+Indent (EXTEND T) and Unindent (EXTEND, then CAPS+T) move the lines of the
+selection (or the cursor's line) by 4 spaces; Edit -> Comment (EXTEND -)
+puts `-- ` before them, or takes it away when they all have it.
+
+**Search.** Find (EXTEND F) selects the match (typing replaces it); EXTEND
+J and EXTEND P find the next and the previous one, around the end of the
+text. Letters match in any case unless Search -> Match case is on. Replace
+(EXTEND E) asks for the text and the new text, then at each match: Y
+replaces it, N goes to the next one, A replaces all of them in the text,
+BREAK stops. Search -> Definition (EXTEND D) goes to the `function`,
+`struct`, `class`, `interrupt`, `const` or `asset` that defines the word
+under the cursor: in this file, the other open files, then in the files the
+program includes (opened in a tab). Search -> Functions (EXTEND U) lists the
+functions, structs, classes and interrupt handlers of the file; ENTER goes
+to one. Bookmarks (EXTEND 9 sets or clears one, EXTEND 0 goes to the next)
+are shown by `>` in the line numbers. A bracket at the cursor and its pair,
+and a block word (`function`, `if`, `do` ... and its `end`), are
+highlighted.
+
+**Compile** (Build -> Compile, EXTEND B) saves the files with changes and
+starts the compiler; it comes back to the IDE with the result and the same
+files open (a new file's text is kept too). The program compiled is the main
+file when the open file is one it includes, else the open file. While it
+works the screen still looks like the IDE (without the program), with the
+compiler's messages (and the time of each stage) in a window; the IDE shows
+them again afterwards (Build -> Build output, EXTEND L). An error is in red
+and puts the cursor on its line (in an included file it opens that file in
+a tab). **Compile & run** starts the program when it compiled.
 
 **Edit -> Format code** (EXTEND I) indents every line by its blocks, 4
 spaces a level: `function`, `if`, `while` / `for` ... `do`, `struct`,

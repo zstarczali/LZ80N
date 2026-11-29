@@ -5782,7 +5782,8 @@ fn selfhost_ide() {
     script.push(ext(b'b'));
     let (stages, fs, cpu) = edit_and_compile(script, &[]);
     assert_eq!(stages, ["lexer.nex", "codegen.nex", "asm.nex"]);
-    let prog = "function sq(word x) -> word\nreturn x * x\nend\nprint(\"sq\", sq(12))\n";
+    // (ENTER indents the line after `function`, `end` goes back by itself)
+    let prog = "function sq(word x) -> word\n    return x * x\nend\nprint(\"sq\", sq(12))\n";
     assert_eq!(String::from_utf8_lossy(&fs.files["prog.lz80n"]), prog);
     assert_eq!(fs.files["in.lz80n"], fs.files["prog.lz80n"]);
     assert!(row(&cpu, 31).contains("compiled: out.nex"), "status: {}", row(&cpu, 31));
@@ -5831,10 +5832,17 @@ fn selfhost_ide() {
     let status = row(&cpu, 31);
     assert!(status.contains("error inc.lz80n:2:7"), "status: {status}");
     assert!(status.contains("Ln     2"), "status: {status}");
-    assert!(row(&cpu, 0).contains("inc.lz80n  (main: main.lz80n)"), "menu bar: {}", row(&cpu, 0));
+    // two tabs: the main program in brackets, the included file (open)
+    let bar = row(&cpu, 0);
+    assert!(bar.ends_with("[main.lz80n] inc.lz80n"), "menu bar: {bar}");
+    let at = bar.find(" inc.lz80n").unwrap() + 1;
+    let attr0 = |c: usize| cpu.mem[0x6000 + c * 2 + 1] >> 1;
+    assert_eq!((attr0(at), attr0(at - 3)), (29, 28), "the open tab highlighted");
     assert_eq!(row(&cpu, 2), "   2 print(nope)");
     let ses = String::from_utf8_lossy(&fs.files["ide.ses"]).to_string();
-    assert!(ses.starts_with("inc.lz80n\n") && ses.ends_with("main.lz80n\n"), "ide.ses: {ses:?}");
+    let lines: Vec<&str> = ses.lines().collect();
+    assert!(lines[0] == "inc.lz80n" && lines[5] == "main.lz80n" && lines[6] == "2 1", "ide.ses: {ses:?}");
+    assert!(lines[7] == "main.lz80n" && lines[12] == "inc.lz80n", "ide.ses: {ses:?}");
 
     // a program in a folder (examples/): opened with the file browser; its
     // include and its picture are relative to that folder
@@ -6070,7 +6078,8 @@ fn selfhost_ide_mouse() {
     go(&mut cpu, x, y, 2);
     go(&mut cpu, x, y, 3);
     frame(&mut cpu, 2);
-    assert!(ide_row(&cpu, 3).contains("Cut"), "the menu: {}", ide_row(&cpu, 3));
+    assert!(ide_row(&cpu, 3).contains("Undo"), "the menu: {}", ide_row(&cpu, 3));
+    assert!(ide_row(&cpu, 4).contains("Cut"), "the menu: {}", ide_row(&cpu, 4));
     let paste_row = (0..32).find(|&r| ide_row(&cpu, r).contains("Paste")).expect("no Paste in the menu");
     go(&mut cpu, x, paste_row as i32 * 8 + 3, 3);
     go(&mut cpu, x, paste_row as i32 * 8 + 3, 1);
@@ -6091,7 +6100,7 @@ fn selfhost_ide_mouse() {
     // still there after the cursor blinked (its line is under the menu)
     frame(&mut cpu, 60);
     assert!(ide_row(&cpu, 1).contains("New"), "File menu after a blink: {}", ide_row(&cpu, 1));
-    assert!(ide_row(&cpu, 4).contains("Save as"), "File menu: {}", ide_row(&cpu, 4));
+    assert!(ide_row(&cpu, 5).contains("Save as"), "File menu: {}", ide_row(&cpu, 5));
     assert!(ide_row(&cpu, 0).contains("LZ80N IDE"));
 }
 
@@ -6286,7 +6295,7 @@ fn selfhost_ide_manual() {
     assert!(rows[cur - 1].contains("upper("), "{}", rows[cur - 1]);
     assert!(ide_row(&cpu, 31).contains("Manual"), "{}", ide_row(&cpu, 31));
     // Help -> Language manual, find the contents line "9. Strings", ENTER
-    let mut k = vec![7u8, 4, 4, 4, 2, 13, b'f'];
+    let mut k = vec![7u8, 4, 4, 4, 4, 2, 13, b'f'];
     k.extend(b"9. Strings\r");
     k.push(13);
     let cpu = run(&k);
@@ -6302,6 +6311,110 @@ fn selfhost_ide_manual() {
     k2.push(10);
     let cpu = run(&k2);
     assert_eq!(ide_row(&cpu, 1), "   1");
+}
+
+/// The IDE with files and an ide.key script, until the script's end.
+fn ide_run(files: &[(&str, &[u8])], keys: &[u8]) -> crate::emu::Cpu {
+    let mut fs = files.to_vec();
+    fs.push(("ide.key", keys));
+    let (mut cpu, end) = ide_cpu(&fs);
+    let mut n = 0u64;
+    while cpu.pc != end {
+        cpu.tick().unwrap();
+        n += 1;
+        assert!(n < 3_000_000_000, "the IDE did not finish: {}", ide_row(&cpu, 31));
+    }
+    cpu
+}
+
+fn ide_file(cpu: &crate::emu::Cpu, name: &str) -> String {
+    let fs = cpu.esx.as_ref().unwrap();
+    match fs.files.get(name) {
+        Some(d) => String::from_utf8_lossy(d).to_string(),
+        None => panic!("no {name}; status: {}", ide_row(cpu, 31)),
+    }
+}
+
+const XK: u8 = 0x80; // EXTEND + the key
+const K_LEFT: u8 = 3;
+const K_RIGHT: u8 = 4;
+const K_UP: u8 = 1;
+const K_DOWN: u8 = 2;
+const K_BS: u8 = 8;
+const K_DEL: u8 = 9;
+const K_BRK: u8 = 10;
+
+/// Undo (EXT Z) and redo (EXT Y): typing is undone a word at a time, a run
+/// of DELETEs at once; cut, paste, select all + delete, format; the
+/// modified mark comes back to the saved state.
+#[test]
+fn selfhost_ide_undo() {
+    let save = |k: &mut Vec<u8>, name: &str| {
+        k.push(XK | b's');
+        k.extend(name.as_bytes());
+        k.push(13);
+    };
+    // words, then the line break and x
+    let mut k = b"abc def\rx".to_vec();
+    k.extend([XK | b'z', XK | b'z']);
+    save(&mut k, "u.txt");
+    let cpu = ide_run(&[], &k);
+    assert_eq!(ide_file(&cpu, "u.txt"), "abc def\n");
+    let mut k = b"abc def\rx".to_vec();
+    k.extend([XK | b'z', XK | b'z', XK | b'z']);
+    save(&mut k, "u.txt");
+    assert_eq!(ide_file(&ide_run(&[], &k), "u.txt"), "abc\n");
+    // all undone, two of them done again; a new change drops the rest
+    let mut k = b"abc def\rx".to_vec();
+    k.extend([XK | b'z'; 4]);
+    k.extend([XK | b'y', XK | b'y']);
+    save(&mut k, "u.txt");
+    assert_eq!(ide_file(&ide_run(&[], &k), "u.txt"), "abc def\n");
+    let mut k = b"abc def\rx".to_vec();
+    k.extend([XK | b'z', XK | b'z', b'!', XK | b'y']);
+    save(&mut k, "u.txt");
+    let cpu = ide_run(&[], &k);
+    assert_eq!(ide_file(&cpu, "u.txt"), "abc def!\n");
+    // DELETE three times: one step; delete forward too
+    let mut k = b"hello".to_vec();
+    k.extend([K_BS, K_BS, K_BS, XK | b'z']);
+    k.extend([XK | K_LEFT, K_DEL, K_DEL, XK | b'z', XK | b'y']);
+    save(&mut k, "u.txt");
+    assert_eq!(ide_file(&ide_run(&[], &k), "u.txt"), "llo\n");
+
+    // a file: select all, delete, undo; cut lines, paste them, undo both
+    let text = b"one\n  two\nthree\n";
+    let files: [(&str, &[u8]); 2] = [("p.txt", text), ("ide.ses", b"p.txt\n0\n0\n0\n0\n")];
+    let mut k = vec![XK | b'a', K_BS, XK | b'z'];
+    k.extend([K_DOWN, XK | b'x', XK | b'x', K_DOWN, XK | b'v', XK | b'z', XK | b'z', XK | b'z']);
+    k.push(XK | b's');
+    let cpu = ide_run(&files, &k);
+    assert_eq!(ide_file(&cpu, "p.txt"), "one\n  two\nthree\n", "status: {}", ide_row(&cpu, 31));
+    let mut k = vec![K_DOWN, XK | b'x', XK | b'x', K_DOWN, XK | b'v', XK | b'z', XK | b'y'];
+    k.push(XK | b's');
+    assert_eq!(ide_file(&ide_run(&files, &k), "p.txt"), "three\none\n");
+    // format, undo
+    let cpu = ide_run(&files, &[XK | b'i', XK | b'z', XK | b's']);
+    assert_eq!(ide_file(&cpu, "p.txt"), "one\n  two\nthree\n");
+    let cpu = ide_run(&files, &[XK | b'i', XK | b'z', XK | b'y', XK | b's']);
+    assert_eq!(ide_file(&cpu, "p.txt"), "one\ntwo\nthree\n");
+    // the modified mark: a change, then undone: none; saved, changed, undone
+    let cpu = ide_run(&files, b"x\x08");
+    assert!(ide_row(&cpu, 0).contains("p.txt*"), "{}", ide_row(&cpu, 0));
+    let cpu = ide_run(&files, &[b'x', XK | b'z']);
+    assert!(ide_row(&cpu, 0).ends_with("p.txt"), "{}", ide_row(&cpu, 0));
+    let cpu = ide_run(&files, &[b'x', XK | b's', b'y', XK | b'z']);
+    assert!(ide_row(&cpu, 0).ends_with("p.txt"), "{}", ide_row(&cpu, 0));
+    assert_eq!(ide_file(&cpu, "p.txt"), "xone\n  two\nthree\n");
+    let cpu = ide_run(&files, &[b'x', XK | b's', XK | b'z']);
+    assert!(ide_row(&cpu, 0).contains("p.txt*"), "{}", ide_row(&cpu, 0));
+    // nothing more to undo
+    let cpu = ide_run(&files, &[b'x', XK | b'z', XK | b'z']);
+    assert!(ide_row(&cpu, 31).contains("nothing to undo"), "{}", ide_row(&cpu, 31));
+    // the first save keeps the old file as p.txt.bak
+    let cpu = ide_run(&files, &[b'x', XK | b's', b'y', XK | b's']);
+    assert_eq!(ide_file(&cpu, "p.txt.bak"), "one\n  two\nthree\n");
+    assert_eq!(ide_file(&cpu, "p.txt"), "xyone\n  two\nthree\n");
 }
 
 /// Where a self-hosted stage spends its time: PC samples by function.
@@ -6466,3 +6579,239 @@ fn selfhost_asm_forward_refs() {
     let (r, _) = selfhost_assemble(&nex, &syms, "    ORG $8000\n    call later\n    jp nosuch\nlater: ret\n");
     assert_eq!(r.err().as_deref().map(str::trim_end), Some("3: undefined symbol `nosuch`"));
 }
+
+
+/// Several files open: tabs in the menu bar, EXT N / O open new tabs, EXT 1-4
+/// and EXT W switch; EXT Q closes, asking about the changes first (Y saves,
+/// a new file through Save as; N drops them; BREAK cancels); the session
+/// keeps the open files, a new file's text too.
+#[test]
+fn selfhost_ide_files() {
+    let files: [(&str, &[u8]); 3] = [("a.txt", b"aaa\n"), ("b.txt", b"bbb\n"), ("ide.ses", b"a.txt\n0\n0\n0\n0\n")];
+    // a new tab with text, b.txt opened by its name
+    let open_b = [XK | b'o', K_UP, 13, b'b', b'.', b't', b'x', b't', 13];
+    let mut k = vec![XK | b'n'];
+    k.extend(b"new");
+    k.extend(open_b);
+    let cpu = ide_run(&files, &k);
+    assert!(ide_row(&cpu, 0).ends_with("a.txt (new)* b.txt"), "{}", ide_row(&cpu, 0));
+    assert_eq!(ide_row(&cpu, 1), "   1 bbb");
+    let at = ide_row(&cpu, 0).find("b.txt").unwrap();
+    assert_eq!(ide_attr(&cpu, 0, at), 29, "the open tab");
+    // EXT 2: the new file; EXT W: the next one (b.txt), again: a.txt
+    let mut k2 = k.clone();
+    k2.extend([XK | b'2']);
+    assert_eq!(ide_row(&ide_run(&files, &k2), 1), "   1 new");
+    let mut k2 = k.clone();
+    k2.extend([XK | b'2', XK | b'w', XK | b'w']);
+    assert_eq!(ide_row(&ide_run(&files, &k2), 1), "   1 aaa");
+    // the session: the three files, the new one's text in ide.t1
+    let cpu = ide_run(&files, &k);
+    let ses = ide_file(&cpu, "ide.ses");
+    let lines: Vec<&str> = ses.lines().collect();
+    assert_eq!(&lines[6..], ["3 2", "a.txt", "0", "0", "0", "0", "", "0", "3", "0", "2", "b.txt", "0", "0", "0", "0"], "{ses}");
+    assert_eq!(ide_file(&cpu, "ide.t1"), "new\n");
+    // ... and back: the same tabs, the new file with its text and changed
+    let fs = cpu.esx.as_ref().unwrap();
+    let ses_b = fs.files["ide.ses"].clone();
+    let t1 = fs.files["ide.t1"].clone();
+    let files2: [(&str, &[u8]); 4] = [("a.txt", b"aaa\n"), ("b.txt", b"bbb\n"), ("ide.ses", &ses_b), ("ide.t1", &t1)];
+    let cpu = ide_run(&files2, &[XK | b'2']);
+    assert!(ide_row(&cpu, 0).ends_with("a.txt (new)* b.txt"), "{}", ide_row(&cpu, 0));
+    assert_eq!(ide_row(&cpu, 1), "   1 new");
+    // (the session at the end of the script keeps it again)
+    assert_eq!(ide_file(&cpu, "ide.t1"), "new\n");
+
+    // EXT Q on the new file: the question
+    let mut k2 = k.clone();
+    k2.extend([XK | b'2', XK | b'q']);
+    let cpu = ide_run(&files, &k2);
+    assert!(ide_row(&cpu, 13).contains("Save the changes to (new)?"), "{}", ide_row(&cpu, 13));
+    assert!(ide_row(&cpu, 15).contains("[Y] Yes   [N] No   [BREAK] Cancel"), "{}", ide_row(&cpu, 15));
+    // N: dropped (b.txt opens, the next one)
+    let mut k3 = k2.clone();
+    k3.push(b'n');
+    let cpu = ide_run(&files, &k3);
+    assert!(ide_row(&cpu, 0).ends_with("a.txt b.txt"), "{}", ide_row(&cpu, 0));
+    assert_eq!(ide_row(&cpu, 1), "   1 bbb");
+    // BREAK: nothing happens
+    let mut k3 = k2.clone();
+    k3.push(K_BRK);
+    let cpu = ide_run(&files, &k3);
+    assert!(ide_row(&cpu, 0).ends_with("a.txt (new)* b.txt"), "{}", ide_row(&cpu, 0));
+    assert_eq!(ide_row(&cpu, 13), "~", "the question closed");
+    // Y: Save as, then closed
+    let mut k3 = k2.clone();
+    k3.push(b'y');
+    k3.extend(b"c.txt\r");
+    let cpu = ide_run(&files, &k3);
+    assert_eq!(ide_file(&cpu, "c.txt"), "new\n");
+    assert!(ide_row(&cpu, 0).ends_with("a.txt b.txt"), "{}", ide_row(&cpu, 0));
+    // a changed file with a name: Y saves it; no changes: closed at once
+    let mut k3 = vec![b'X', XK | b'q', b'y'];
+    k3.extend([XK | b'q']);
+    let cpu = ide_run(&files, &k3);
+    assert_eq!(ide_file(&cpu, "a.txt"), "Xaaa\n");
+    assert!(ide_row(&cpu, 0).contains("(new)"), "{}", ide_row(&cpu, 0));
+    // a file open already: its tab
+    let mut k3 = k.clone();
+    k3.extend([XK | b'o', K_UP, 13, b'a', b'.', b't', b'x', b't', 13]);
+    let cpu = ide_run(&files, &k3);
+    assert!(ide_row(&cpu, 0).ends_with("a.txt (new)* b.txt"), "{}", ide_row(&cpu, 0));
+    assert_eq!(ide_row(&cpu, 1), "   1 aaa");
+    // four open: EXT N replaces this one, asking first
+    let mut k3 = k.clone();
+    k3.extend([XK | b'n', b'4', XK | b'n']);
+    let cpu = ide_run(&files, &k3);
+    assert!(ide_row(&cpu, 13).contains("Save the changes to (new)?"), "{}", ide_row(&cpu, 13));
+    k3.push(b'n');
+    let cpu = ide_run(&files, &k3);
+    assert!(ide_row(&cpu, 0).ends_with("a.txt (new)* b.txt (new)"), "{}", ide_row(&cpu, 0));
+    // Save all; the recent files (File -> Recent files)
+    let mut k3 = vec![b'1', XK | b'o', K_UP, 13, b'b', b'.', b't', b'x', b't', 13, b'2'];
+    k3.push(XK | b'n');
+    k3.extend([7, 2, 2, 2, 2, 2, 13]);
+    let cpu = ide_run(&files, &k3);
+    assert_eq!(ide_file(&cpu, "a.txt"), "1aaa\n");
+    assert_eq!(ide_file(&cpu, "b.txt"), "2bbb\n");
+    assert_eq!(ide_file(&cpu, "ide.rec"), "b.txt\n");
+    let files3: [(&str, &[u8]); 3] = [("a.txt", b"aaa\n"), ("b.txt", b"bbb\n"), ("ide.rec", b"b.txt\nsub/z.txt\n")];
+    let cpu = ide_run(&files3, &[7, 2, 2, 13]);
+    assert!(ide_row(&cpu, 2).contains("Recent files"), "{}", ide_row(&cpu, 2));
+    assert!(ide_row(&cpu, 3).contains("b.txt") && ide_row(&cpu, 4).contains("sub/z.txt"), "{}", ide_row(&cpu, 4));
+    let cpu = ide_run(&files3, &[7, 2, 2, 13, 13]);
+    assert_eq!(ide_row(&cpu, 1), "   1 bbb");
+}
+
+/// Find (any case unless Search -> Match case), the match selected; EXT J /
+/// EXT P next and previous; Replace (EXT E) one at a time or all.
+#[test]
+fn selfhost_ide_find() {
+    let text = b"Alpha beta\nalpha BETA\ngamma alpha\n";
+    let files: [(&str, &[u8]); 2] = [("p.txt", text), ("ide.ses", b"p.txt\n0\n0\n0\n0\n")];
+    let status = |keys: &[u8]| ide_row(&ide_run(&files, keys), 31);
+    let mut k = vec![XK | b'f'];
+    k.extend(b"alpha\r");
+    assert!(status(&k).contains("Ln     1 Col   6"), "{}", status(&k));
+    let cpu = ide_run(&files, &k);
+    assert_eq!((ide_attr(&cpu, 1, 5), ide_attr(&cpu, 1, 9), ide_attr(&cpu, 1, 10), ide_attr(&cpu, 1, 11)), (36, 36, 31, 20), "the match selected");
+    let mut k2 = k.clone();
+    k2.extend([XK | b'j', XK | b'j']);
+    assert!(status(&k2).contains("Ln     3 Col  12"), "{}", status(&k2));
+    k2.push(XK | b'p');
+    assert!(status(&k2).contains("Ln     2 Col   6"), "{}", status(&k2));
+    k2.extend([XK | b'j', XK | b'j']);
+    assert!(status(&k2).contains("Ln     1 Col   6"), "around the end: {}", status(&k2));
+    // match case: Search -> Match case
+    let mut k2 = vec![7, K_RIGHT, K_RIGHT, K_DOWN, K_DOWN, K_DOWN, K_DOWN, 13, XK | b'f'];
+    k2.extend(b"alpha\r");
+    assert!(status(&k2).contains("Ln     2 Col   6"), "{}", status(&k2));
+    // typing replaces the match
+    let mut k2 = vec![XK | b'f'];
+    k2.extend(b"BETA\rX");
+    k2.push(XK | b's');
+    assert_eq!(ide_file(&ide_run(&files, &k2), "p.txt"), "Alpha X\nalpha BETA\ngamma alpha\n");
+    // replace: yes, no, yes, stop
+    let mut k2 = vec![XK | b'e'];
+    k2.extend(b"alpha\rZ\r");
+    k2.extend([b'y', b'n', b'y', K_BRK, XK | b's']);
+    let cpu = ide_run(&files, &k2);
+    assert_eq!(ide_file(&cpu, "p.txt"), "Z beta\nalpha BETA\ngamma Z\n", "status: {}", ide_row(&cpu, 31));
+    // all: a -> aa (the text gets longer, every one once)
+    let mut k2 = vec![XK | b'e'];
+    k2.extend(b"a\raa\ra");
+    k2.push(XK | b's');
+    let cpu = ide_run(&files, &k2);
+    assert_eq!(ide_file(&cpu, "p.txt"), "aalphaa betaa\naalphaa BETaa\ngaammaa aalphaa\n");
+    k2.pop();
+    let cpu = ide_run(&files, &k2);
+    assert!(ide_row(&cpu, 31).contains("replaced: 10"), "{}", ide_row(&cpu, 31));
+    // ... one undo step
+    let mut k2 = vec![XK | b'e'];
+    k2.extend(b"a\raa\ra");
+    k2.extend([XK | b'z', XK | b's']);
+    assert_eq!(ide_file(&ide_run(&files, &k2), "p.txt"), "Alpha beta\nalpha BETA\ngamma alpha\n");
+}
+
+/// ENTER indents after the first line of a block, `end` / `else` / a closing
+/// bracket go back by themselves; EXT T / EXT CAPS+T indent and unindent
+/// the lines, EXT - comments them.
+#[test]
+fn selfhost_ide_lines() {
+    let typed = |text: &[u8]| {
+        let mut k = text.to_vec();
+        k.push(XK | b's');
+        k.extend(b"t.lz80n\r");
+        ide_file(&ide_run(&[], &k), "t.lz80n")
+    };
+    assert_eq!(
+        typed(b"function f(byte a)\rif a > 1 then\rprint(1)\relse\rprint(2)\rend\rend"),
+        "function f(byte a)\n    if a > 1 then\n        print(1)\n    else\n        print(2)\n    end\nend\n"
+    );
+    assert_eq!(typed(b"byte t[2] = {\r1, 2\r}\rwhile true do\rbreak\rend"), "byte t[2] = {\n    1, 2\n}\nwhile true do\n    break\nend\n");
+    // `endx` is not `end`; a block closed on its line: no indentation
+    assert_eq!(typed(b"if a then\rendx = 1\rif b then c() end\rd()"), "if a then\n    endx = 1\n    if b then c() end\n    d()\n");
+
+    let text = b"a\n  b\n\nc\n";
+    let files: [(&str, &[u8]); 2] = [("p.txt", text), ("ide.ses", b"p.txt\n0\n0\n0\n0\n")];
+    let run = |keys: &[u8]| {
+        let mut k = keys.to_vec();
+        k.push(XK | b's');
+        ide_file(&ide_run(&files, &k), "p.txt")
+    };
+    assert_eq!(run(&[XK | b'a', XK | b't']), "    a\n      b\n\n    c\n");
+    assert_eq!(run(&[XK | b'a', XK | b't', XK | b'T', XK | b'T']), "a\nb\n\nc\n");
+    assert_eq!(run(&[XK | b't', XK | b't', b'x']), "        xa\n  b\n\nc\n");
+    assert_eq!(run(&[XK | b'a', XK | b't', XK | b'z']), "a\n  b\n\nc\n");
+    assert_eq!(run(&[XK | b'a', XK | b'-']), "-- a\n--   b\n\n-- c\n");
+    assert_eq!(run(&[XK | b'a', XK | b'-', XK | b'-']), "a\n  b\n\nc\n");
+    assert_eq!(run(&[K_DOWN, XK | b'-']), "a\n  -- b\n\nc\n");
+}
+
+/// Go to the definition (EXT D: this file, an included file opened in a
+/// tab), the function list (EXT U), bookmarks (EXT 9, EXT 0), the bracket
+/// pair at the cursor.
+#[test]
+fn selfhost_ide_navigate() {
+    let main = b"include \"lib/m.lz80n\"\nfunction sq(word x) -> word\n    return x * x\nend\nprint(sq(two()))\n";
+    let files: [(&str, &[u8]); 3] = [("p.lz80n", main), ("lib/m.lz80n", b"-- m\nfunction two() -> byte\n    return 2\nend\n"), ("ide.ses", b"p.lz80n\n0\n0\n0\n0\n")];
+    let st = |cpu: &crate::emu::Cpu| ide_row(cpu, 31);
+    // `sq` in the last line
+    let to_sq = [XK | K_DOWN, K_RIGHT, K_RIGHT, K_RIGHT, K_RIGHT, K_RIGHT, K_RIGHT, K_RIGHT];
+    let mut k = to_sq.to_vec();
+    k.push(XK | b'd');
+    let cpu = ide_run(&files, &k);
+    assert!(st(&cpu).contains("Ln     2 Col  10"), "{}", st(&cpu));
+    // `two`: in lib/m.lz80n, opened in a tab
+    let mut k = to_sq.to_vec();
+    k.extend([K_RIGHT, K_RIGHT, K_RIGHT, XK | b'd']);
+    let cpu = ide_run(&files, &k);
+    assert!(ide_row(&cpu, 0).ends_with("p.lz80n lib/m.lz80n"), "{}", ide_row(&cpu, 0));
+    assert!(st(&cpu).contains("Ln     2 Col  10"), "{}", st(&cpu));
+    // the function list: sq selected (the one above the cursor), ENTER
+    let cpu = ide_run(&files, &[XK | K_DOWN, XK | b'u']);
+    assert!(ide_row(&cpu, 3).contains("function sq(word x) -> word") && ide_row(&cpu, 3).ends_with("2"), "{}", ide_row(&cpu, 3));
+    assert_eq!(ide_attr(&cpu, 3, 20), 29);
+    let cpu = ide_run(&files, &[XK | K_DOWN, XK | b'u', 13]);
+    assert!(st(&cpu).contains("Ln     2 Col  10"), "{}", st(&cpu));
+    // bookmarks: line 3 and 5; from the top: 3, then 5, then 3 again
+    let bm = [K_DOWN, K_DOWN, XK | b'9', K_DOWN, K_DOWN, XK | b'9', XK | K_UP];
+    let mut k = bm.to_vec();
+    k.push(XK | b'0');
+    let cpu = ide_run(&files, &k);
+    assert!(st(&cpu).contains("Ln     3"), "{}", st(&cpu));
+    assert_eq!((ide_row(&cpu, 3).as_bytes()[4], ide_attr(&cpu, 3, 4)), (b'>', 46));
+    k.extend([XK | b'0', XK | b'0']);
+    assert!(st(&ide_run(&files, &k)).contains("Ln     3"));
+    // a line inserted above: the marks move with their lines
+    let mut k = bm.to_vec();
+    k.extend([13, XK | b'0']);
+    assert!(st(&ide_run(&files, &k)).contains("Ln     4"));
+    // the pair at the cursor: after `print(sq(two()))`, the brackets of
+    // print; on `function`, its `end`
+    let cpu = ide_run(&files, &[XK | K_DOWN, XK | K_RIGHT]);
+    assert_eq!((ide_attr(&cpu, 5, 5 + 5), ide_attr(&cpu, 5, 5 + 15), ide_attr(&cpu, 5, 5 + 8)), (45, 45, 20));
+    let cpu = ide_run(&files, &[K_DOWN]);
+    assert_eq!((ide_attr(&cpu, 2, 6), ide_attr(&cpu, 4, 5), ide_attr(&cpu, 4, 7)), (45, 45, 45));
+}
+

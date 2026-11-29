@@ -13,7 +13,7 @@ compiler stays the stage-0 compiler that builds it.
 | 4b. Code generation (`codegen.lz80n`) | the subset the compiler itself is written in, structs and classes, assets |
 | 4c. Assets (`assets.lz80n`) | done: PNG and WAV converted like `compiler/src/assets.rs` |
 | 5. The compiler compiles itself | done: `selfhost_bootstrap` reaches a fixed point |
-| 6. The LZ80N IDE (`ide.lz80n`) | a full-screen editor with menus, the mouse, selections, highlighting, Build -> Compile |
+| 6. The LZ80N IDE (`ide.lz80n`) | a full-screen editor with menus, tabs, undo, find and replace, the mouse, selections, highlighting, Build -> Compile |
 
 ## lexer.lz80n
 
@@ -156,33 +156,54 @@ the main program larger than an 8K page).
 ## ide.lz80n: the LZ80N IDE
 
 `ide.nex`, the IDE on the Next: the 80x32 tilemap text mode (the font
-moved to $7400 above the larger map), a menu bar (File, Edit, Build, Help),
-line numbers, a scroll bar, a status line (line, column, CAPS, EXTEND,
-MARK, messages) and syntax highlighting (keywords, types, calls, numbers,
-strings, comments, `asm` blocks, which may span lines). The text is up to
-2040 lines of up to 255 characters, in 256-byte line slots in `far`
-arrays; the line being edited is in a resident buffer. The clipboard holds
-up to 32 KB.
+moved to $7400 above the larger map), a menu bar (File, Edit, Search,
+Build, Help) with the tabs of up to 4 open files, line numbers, a scroll
+bar, a status line (line, column, CAPS, EXTEND, MARK, messages) and syntax
+highlighting (keywords, types, calls, numbers, strings, comments, `asm`
+blocks, which may span lines). The text is up to 3060 lines in all the open
+files (2040 in one) of up to 255 characters, in 256-byte line slots in 12
+`far` arrays shared by the files; each file has its own line map in
+`lslot` (from line 2040 * its number); the line being edited is in a
+resident buffer. The clipboard holds up to 32 KB.
 
+* Changes: every change of the text is `ed_insert` or `ed_delete`, which
+  record it in the file's 32K undo ring (`ul0`..`ul3`): records of the
+  type, the place, the count and the text (spaces without the text), with
+  their size at the end so the ring can be walked back. A key is one undo
+  step (its records are joined); typing goes on in the last record up to a
+  word, a run of DELETEs is joined. `u_abs` counts where the ring is and
+  `u_saved` where it was saved: the modified mark is `u_abs ~= u_saved`.
 * Keys: CAPS+5..8 cursor, CAPS+3 / 4 page up / down, CAPS+0 DELETE, CAPS+9
   delete forward, CAPS+1 (EDIT) the menus, CAPS+SPACE cancel, CAPS+2 caps
   lock; SYMBOL SHIFT gives the symbols (and `[ ] ^ ~ | \ { }` on Q W E A S D
-  F G, the backquote on X). EXTEND (CAPS+SYMBOL) then S save, O open, N new,
-  B compile, R compile and run, F find, G go to line, M mark (the cursor
-  keys then select), A select all, C / X / V copy, cut, paste (the line
-  when nothing is selected), K delete a line, L the build output, H the manual at the word under
-  the cursor, I format the code (the blocks indented, 4 spaces a level); cursor left / right / up /
-  down: start / end of the line, of the text. Keys repeat when held.
-  Typing, DELETE or ENTER replaces the selection.
+  F G, the backquote on X). EXTEND (CAPS+SYMBOL) then N new, O open, S save,
+  Q close, W the next file, 1-4 a file, Z undo, Y redo, B compile, R compile
+  and run, F find, J find next, P find previous, E replace, G go to line, D
+  the definition, U the functions, 9 / 0 a bookmark / the next one, M mark
+  (the cursor keys then select), A select all, C / X / V copy, cut, paste
+  (the line when nothing is selected), K delete a line, T / CAPS+T indent /
+  unindent, - comment, L the build output, H the manual at the word under
+  the cursor, I format the code (the blocks indented, 4 spaces a level);
+  cursor left / right / up / down: start / end of the line, of the text.
+  Keys repeat when held. Typing, DELETE or ENTER replaces the selection.
+  ENTER indents after the first line of a block, `end` / `else` / a closing
+  bracket go back by themselves.
+* A file with changes asks "Save the changes?" (Y / N / BREAK) before it is
+  closed or replaced. The first save of a file in a run keeps `name.bak`;
+  `ide.rec` holds the 8 recent files.
 * The Kempston mouse: a sprite pointer. A click moves the cursor, a drag
   selects (scrolling at the top and bottom edges), a double click selects
-  a word, a click on a line number the line; the menus open and pick with
-  a click (and follow the pointer); the right button opens a menu at the
-  pointer (Cut, Copy, Paste, Select all, Find, Compile); the scroll bar
-  pages with a click and scrolls with its thumb; the wheel scrolls.
-* Build -> Compile (EXT B) saves the file and `in.lz80n`, writes
-  `ide.on`, `chain.on` (and `run.on` for Compile & run) and the session
-  (`ide.ses`: the file and the cursor), then starts `lexer.nex`. The
+  a word, a click on a line number the line, on a tab its file; the menus
+  open and pick with a click (and follow the pointer); the right button
+  opens a menu at the pointer (Undo, Cut, Copy, Paste, Select all, Find,
+  Definition, Compile); the scroll bar pages with a click and scrolls with
+  its thumb; the wheel scrolls.
+* Build -> Compile (EXT B) saves the files with changes and `in.lz80n`
+  (the main file when the open file is one of its includes, read from the
+  SD card, else the open file), writes `ide.on`, `chain.on` (and `run.on`
+  for Compile & run) and the session (`ide.ses`: the open file, its cursor,
+  the main file, then every open file with its cursor; a new file's text in
+  `ide.t0`..`ide.t3`), then starts `lexer.nex`. The
   stages start `ide.nex` again when `ide.on` exists: after an error
   (`codegen.err`, `asm.err`, `assets.err`), or after `asm.nex` when
   `run.on` does not exist. The IDE reloads the file, shows the result
@@ -306,7 +327,12 @@ up to 32 KB.
   `selfhost_ide_splash`: the splash screen (a box over the editor), the
   menu highlight; `selfhost_ide_browser`: the file browser;
   `selfhost_ide_manual`: the manual, EXT H; `selfhost_ide_scroll`: scrolling gives the same screen
-  as drawing it from scratch;
+  as drawing it from scratch; `selfhost_ide_undo`: undo and redo, the
+  modified mark, `.bak`; `selfhost_ide_files`: tabs, the save question, the
+  session of several files, the recent files; `selfhost_ide_find`: find,
+  match case, replace; `selfhost_ide_lines`: the indentation when typing,
+  indent, unindent, comment; `selfhost_ide_navigate`: the definition, the
+  functions, bookmarks, the pair at the cursor;
 * `selfhost_compiles_lexer`, `selfhost_compiles_parser_and_assembler`: the
   self-hosted compiler compiles the lexer, the parser and the assembler; they
   give byte-identical results to their lz80nc-compiled versions;
