@@ -182,7 +182,7 @@ inside a method).
 
 **Built-in functions** (implemented by the compiler)
 
-`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `nextreg` `port` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing` `music_play` `music_once` `music_stop` `music_playing`
+`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `nextreg` `port` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing` `music_play` `music_once` `music_stop` `music_playing`
 
 **Standard library names** (functions, types and constants written in LZ80N).
 They are reserved in **every** program, even one that does not use the
@@ -964,6 +964,7 @@ through.
 | `triangle(x0, y0, x1, y1, x2, y2, c)` | triangle outline |
 | `fill_triangle(x0, y0, x1, y1, x2, y2, c)` | filled triangle (corners in any order) |
 | `draw_image(img, x, y)` | draw a picture (see 16.1) |
+| `draw_image_part(img, x, y, sx, sy, w, h)` | draw the `w` × `h` part of a picture at (`sx`, `sy`), e.g. one tile (16.1) |
 | `layer2_flip()` | double buffering: show the image drawn so far, draw into the other buffer |
 | `layer2_mode(m)` | `L2_256`, `L2_320` or `L2_640` (14.1) |
 | `layer2_width()` / `layer2_height()` → word | size of the current mode |
@@ -1113,6 +1114,28 @@ const LOGO_H = image_height(logo)
   through, like with sprites. A picture without transparent pixels is
   copied with the faster plain copy.
 * `image_width` and `image_height` are constants.
+
+**Tiles from one picture.** `draw_image_part(img, x, y, sx, sy, w, h)`
+draws only the `w` × `h` rectangle of the picture whose top left corner is
+at (`sx`, `sy`) in the picture, at (`x`, `y`) on the screen. So one PNG can
+hold all the tiles of a game, 8 × 8, 16 × 16 or any size, and any of them
+can be drawn:
+
+```lua
+asset tiles = image("assets/tiles.png")         -- 16 x 16 tiles, 8 in a row
+const PER_ROW = image_width(tiles) / 16
+
+function put_tile(byte n, sword x, sword y)
+    word sx = word(n % PER_ROW) * 16
+    word sy = word(n / PER_ROW) * 16
+    draw_image_part(tiles, x, y, sx, sy, 16, 16)
+end
+```
+
+`x` and `y` are `sword`, the rest `word`. The part is clipped to the
+picture and to the screen like a whole picture, and its transparent pixels
+are skipped too. `examples/tiles.lz80n` draws a map with a flowing river
+from one tile sheet.
 
 ### 16.2 Sprites
 
@@ -1634,7 +1657,7 @@ register allocation.
 | `key`, `kempston`, `any_key`, `wait_key` | 12 |
 | `vsync`, `pause`, `frames`, `random`, `seed`, `cpu_speed` | 13 |
 | `layer2_visible`, `layer2_clear`, `layer2_flip`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
-| `draw_image`, `image_width`, `image_height` | 14, 16 |
+| `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
 | `palette`, `palette9`, `rgb9` | 15 |
 | `sprite_load`, `sprites_visible`, `sprite[n]`, `sprite_collision` | 16 |
 | `beep`, `tone`, `noise`, `volume`, `sound_off`, `sound_reset`, `play`, `play_loop`, `playing`, `note_period`, `ay_write` | 17 |
@@ -1678,6 +1701,7 @@ register allocation.
 | `life.lz80n` | Game of Life on 2-D arrays, 2-D initialisers |
 | `shapes.lz80n` | circles, ellipses, clipping, double buffering |
 | `images.lz80n` | PNG pictures on Layer 2, transparency |
+| `tiles.lz80n` | a map drawn from the tiles of one picture, `draw_image_part` |
 | `banks.lz80n` | `far` arrays: a 16 KB cave map in memory banks |
 | `bignum.lz80n` | `long` and `fixed16`: big scores, 12!, a cannonball's path |
 | `recursion.lz80n` | recursion: a fractal tree, the Towers of Hanoi, mutual recursion |

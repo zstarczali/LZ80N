@@ -3015,6 +3015,36 @@ function builtin_stmt(word e) -> bool
         os("\n    call rt_draw_image\n")
         return true
     end
+    if text_is(name, "draw_image_part") then
+        if not want_args(e, 7) then return true end
+        byte pa = asset_arg(a, AK_IMG)
+        if pa == 255 then
+            if fail_node(a) then msg("expected an image asset: `asset name = image(\"file.png\")`") end
+            return true
+        end
+        word q = nx[a]
+        gen(q, 2, true)
+        oi("ld (rt_img_x),hl")
+        q = nx[q]
+        gen(q, 2, true)
+        oi("ld (rt_img_y),hl")
+        q = nx[q]
+        gen(q, 2, false)
+        oi("ld (rt_img_px),hl")
+        q = nx[q]
+        gen(q, 2, false)
+        oi("ld (rt_img_py),hl")
+        q = nx[q]
+        gen(q, 2, false)
+        oi("ld (rt_img_pw),hl")
+        q = nx[q]
+        gen(q, 2, false)
+        oi("ld (rt_img_ph),hl")
+        os("    ld hl,")
+        o_asset(pa)
+        os("\n    call rt_draw_part\n")
+        return true
+    end
     if text_is(name, "sample_play") or text_is(name, "sample_loop") then
         if not want_args(e, 1) then return true end
         byte wa = asset_arg(a, AK_WAV)

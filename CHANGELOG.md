@@ -2,6 +2,15 @@
 
 ## 1.6.0 — 2026-12-03
 
+**Library**
+
+* `draw_image_part(img, x, y, sx, sy, w, h)`: draws the `w` x `h` part of a
+  picture whose top left corner is at (`sx`, `sy`), e.g. one tile of a tile
+  sheet; clipped to the picture and to the screen, transparent pixels
+  skipped, in every Layer 2 mode. In the compiler on the Next too.
+* New example: `tiles.lz80n`, a map with a flowing river drawn from the
+  16x16 tiles of one picture.
+
 **LZ80N IDE**
 
 * Several files: up to four open at once, in tabs on the right of the menu

@@ -45,6 +45,7 @@ const FUNCTIONS = {
   triangle: ['triangle(x0, y0, x1, y1, x2, y2, c)', 'Triangle outline.', 14],
   fill_triangle: ['fill_triangle(x0, y0, x1, y1, x2, y2, c)', 'Filled triangle (corners in any order).', 14],
   draw_image: ['draw_image(img, x, y)', 'Draw a picture declared with `asset img = image("file.png")`.', 16],
+  draw_image_part: ['draw_image_part(img, x, y, sx, sy, w, h)', 'Draw the `w` × `h` part of a picture whose top left corner is at (`sx`, `sy`) in the picture, e.g. one tile of a tile sheet. Clipped to the picture and to the screen.', 16],
   image_width: ['image_width(img)', 'Width of a picture asset (a compile-time constant).', 16],
   image_height: ['image_height(img)', 'Height of a picture asset (a compile-time constant).', 16],
   image: ['image("file.png")', 'In an `asset` declaration: convert a PNG into a Layer 2 picture at compile time.', 16],
