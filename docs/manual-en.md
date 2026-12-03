@@ -1791,8 +1791,8 @@ highlighted.
 starts the compiler; it comes back to the IDE with the result and the same
 files open (a new file's text is kept too). The program compiled is the main
 file when the open file is one it includes, else the open file. While it
-works the screen still looks like the IDE (without the program), with the
-compiler's messages (and the time of each stage) in a window; the IDE shows
+works the IDE's screen stays behind the compiler's window, with its
+messages (and the time of each stage), and the mouse arrow still moves; the IDE shows
 them again afterwards (Build -> Build output, EXTEND L). An error is in red
 and puts the cursor on its line (in an included file it opens that file in
 a tab). **Compile & run** starts the program when it compiled.
@@ -1829,8 +1829,8 @@ COPY "myprog.lz80n" TO "in.lz80n"
 ```
 
 Errors go to `codegen.err`, `asm.err` or `assets.err`; `build.log` has the
-messages of the stages, which also appear on the screen in a window that
-looks like the IDE. A small program takes about 2 seconds of work at
+messages of the stages, which also appear on the screen in a window (over the
+IDE's screen when the IDE started them). A small program takes about 2 seconds of work at
 28 MHz (plus loading the stages from the SD card); one that uses the Layer 2
 module about 9 seconds. Only the functions the program can call are
 compiled (a module has many it does not use), the runtime comes

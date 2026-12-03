@@ -1817,9 +1817,9 @@ A **fordítás** (Build -> Compile, EXTEND B) elmenti a változott fájlokat és
 elindítja a fordítót, amely az eredménnyel és ugyanazokkal a nyitott
 fájlokkal tér vissza az IDE-be (egy új fájl szövege is megmarad). A
 lefordított program a fő fájl, ha a nyitott fájl annak egyik include-ja,
-egyébként a nyitott fájl. Fordítás közben a képernyő továbbra is az IDE-t
-mutatja (a program nélkül), a fordító üzenetei (és az egyes lépések ideje)
-egy ablakban jelennek meg; utána az IDE is megmutatja őket (Build -> Build
+egyébként a nyitott fájl. Fordítás közben az IDE képernyője a fordító
+ablaka mögött marad, az ablakban a fordító üzenetei (és az egyes lépések
+ideje) jelennek meg, és az egérmutató is mozog; utána az IDE is megmutatja őket (Build -> Build
 output, EXTEND L). A hiba piros, és a kurzor a hibás sorra áll
 (include-olt fájlban hibánál azt a fájlt új fülön nyitja meg). A **Compile &
 run** sikeres fordítás után el is indítja a programot.
@@ -1857,8 +1857,8 @@ COPY "myprog.lz80n" TO "in.lz80n"
 ```
 
 A hibák a `codegen.err`, `asm.err` vagy `assets.err` fájlba kerülnek; a
-`build.log` a lépések üzeneteit tartalmazza, amelyek fordítás közben egy, az
-IDE-hez hasonló képernyőn, egy ablakban is megjelennek. Egy kis program
+`build.log` a lépések üzeneteit tartalmazza, amelyek fordítás közben egy ablakban is
+megjelennek (az IDE képernyője fölött, ha az IDE indította őket). Egy kis program
 fordítása 28 MHz-en kb. 2 másodperc munka (plusz a lépések betöltése az SD
 kártyáról); egy Layer 2 modult használó programé kb. 9 másodperc. Csak azok
 a függvények fordulnak le, amelyeket a program meghívhat (egy modulban sok
