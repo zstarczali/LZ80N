@@ -183,7 +183,7 @@ objektum a metóduson belül).
 
 **Beépített függvények** (a fordító valósítja meg őket)
 
-`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `nextreg` `port` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing` `music_play` `music_once` `music_stop` `music_playing`
+`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `nextreg` `port` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing` `music_play` `music_once` `music_stop` `music_playing`
 
 **A szabványos könyvtár nevei** (LZ80N-ben írt függvények, típusok és
 konstansok). **Minden** programban foglaltak, akkor is, ha a program nem
@@ -973,6 +973,7 @@ rétegeket.
 | `triangle(x0, y0, x1, y1, x2, y2, c)` | háromszög körvonala |
 | `fill_triangle(x0, y0, x1, y1, x2, y2, c)` | kitöltött háromszög (a csúcsok sorrendje tetszőleges) |
 | `draw_image(img, x, y)` | kép kirajzolása (lásd 16.1) |
+| `draw_image_part(img, x, y, sx, sy, w, h)` | a kép (`sx`, `sy`) kezdetű, `w` × `h` méretű részének kirajzolása, pl. egy tile (16.1) |
 | `layer2_flip()` | dupla pufferelés: megjeleníti az eddig rajzolt képet, a rajzolás a másik pufferben folytatódik |
 | `layer2_mode(m)` | `L2_256`, `L2_320` vagy `L2_640` (14.1) |
 | `layer2_width()` / `layer2_height()` → word | a pillanatnyi mód mérete |
@@ -1126,6 +1127,28 @@ const LOGO_H = image_height(logo)
   tartalma látszik, mint a sprite-oknál. Átlátszó pixel nélküli képnél a
   gyorsabb, sima másolás fut.
 * Az `image_width` és az `image_height` konstans.
+
+**Tile-ok egy képből.** A `draw_image_part(img, x, y, sx, sy, w, h)` a
+képnek csak azt a `w` × `h` méretű téglalapját rajzolja ki a képernyő
+(`x`, `y`) pontjára, amelynek bal felső sarka a képen (`sx`, `sy`). Így egy
+PNG-ben elfér egy játék összes tile-ja, 8 × 8-as, 16 × 16-os vagy bármilyen
+méretű, és bármelyik kirajzolható:
+
+```lua
+asset tiles = image("assets/tiles.png")         -- 16 x 16-os tile-ok, 8 egy sorban
+const PER_ROW = image_width(tiles) / 16
+
+function put_tile(byte n, sword x, sword y)
+    word sx = word(n % PER_ROW) * 16
+    word sy = word(n / PER_ROW) * 16
+    draw_image_part(tiles, x, y, sx, sy, 16, 16)
+end
+```
+
+Az `x` és az `y` `sword`, a többi `word`. A rész a képhez és a képernyőhöz
+vágva jelenik meg, mint egy teljes kép, és az átlátszó pixelei is
+kimaradnak. Az `examples/tiles.lz80n` egy tile-lapból rajzol ki egy térképet,
+benne egy folyó vízzel.
 
 ### 16.2 Sprite-ok
 
@@ -1656,7 +1679,7 @@ mintalejátszás és zeneimport → köztes reprezentáció és regiszteralloká
 | `key`, `kempston`, `any_key`, `wait_key` | 12 |
 | `vsync`, `pause`, `frames`, `random`, `seed`, `cpu_speed` | 13 |
 | `layer2_visible`, `layer2_clear`, `layer2_flip`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
-| `draw_image`, `image_width`, `image_height` | 14, 16 |
+| `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
 | `palette`, `palette9`, `rgb9` | 15 |
 | `sprite_load`, `sprites_visible`, `sprite[n]`, `sprite_collision` | 16 |
 | `beep`, `tone`, `noise`, `volume`, `sound_off`, `sound_reset`, `play`, `play_loop`, `playing`, `note_period`, `ay_write` | 17 |
@@ -1700,6 +1723,7 @@ mintalejátszás és zeneimport → köztes reprezentáció és regiszteralloká
 | `life.lz80n` | életjáték kétdimenziós tömbökkel, 2D kezdőértékek |
 | `shapes.lz80n` | körök, ellipszisek, vágás, dupla pufferelés |
 | `images.lz80n` | PNG képek a Layer 2-n, átlátszóság |
+| `tiles.lz80n` | térkép egyetlen kép tile-jaiból, `draw_image_part` |
 | `banks.lz80n` | `far` tömbök: 16 KB-os barlangtérkép memóriabankokban |
 | `bignum.lz80n` | `long` és `fixed16`: nagy pontszámok, 12!, ágyúgolyó pályája |
 | `recursion.lz80n` | rekurzió: fraktálfa, Hanoi tornyai, kölcsönös rekurzió |
@@ -1817,9 +1841,9 @@ A **fordítás** (Build -> Compile, EXTEND B) elmenti a változott fájlokat és
 elindítja a fordítót, amely az eredménnyel és ugyanazokkal a nyitott
 fájlokkal tér vissza az IDE-be (egy új fájl szövege is megmarad). A
 lefordított program a fő fájl, ha a nyitott fájl annak egyik include-ja,
-egyébként a nyitott fájl. Fordítás közben a képernyő továbbra is az IDE-t
-mutatja (a program nélkül), a fordító üzenetei (és az egyes lépések ideje)
-egy ablakban jelennek meg; utána az IDE is megmutatja őket (Build -> Build
+egyébként a nyitott fájl. Fordítás közben az IDE képernyője a fordító
+ablaka mögött marad, az ablakban a fordító üzenetei (és az egyes lépések
+ideje) jelennek meg, és az egérmutató is mozog; utána az IDE is megmutatja őket (Build -> Build
 output, EXTEND L). A hiba piros, és a kurzor a hibás sorra áll
 (include-olt fájlban hibánál azt a fájlt új fülön nyitja meg). A **Compile &
 run** sikeres fordítás után el is indítja a programot.
@@ -1857,8 +1881,8 @@ COPY "myprog.lz80n" TO "in.lz80n"
 ```
 
 A hibák a `codegen.err`, `asm.err` vagy `assets.err` fájlba kerülnek; a
-`build.log` a lépések üzeneteit tartalmazza, amelyek fordítás közben egy, az
-IDE-hez hasonló képernyőn, egy ablakban is megjelennek. Egy kis program
+`build.log` a lépések üzeneteit tartalmazza, amelyek fordítás közben egy ablakban is
+megjelennek (az IDE képernyője fölött, ha az IDE indította őket). Egy kis program
 fordítása 28 MHz-en kb. 2 másodperc munka (plusz a lépések betöltése az SD
 kártyáról); egy Layer 2 modult használó programé kb. 9 másodperc. Csak azok
 a függvények fordulnak le, amelyeket a program meghívhat (egy modulban sok

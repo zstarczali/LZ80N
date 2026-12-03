@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0
+
+* Follows LZ80N 1.6.0: `draw_image_part` (a part of a picture, e.g. one
+  tile) in highlighting, completion and hover help.
+* The `lz80n.sjasmplusPath` setting describes the built-in assembler as the
+  default.
+
 ## 1.5.0
 
 * Follows LZ80N 1.5.0 (faster compiling on the Next).

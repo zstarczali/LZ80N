@@ -1956,6 +1956,87 @@ fn run_draw_image() {
     assert!(err("byte n = 1\ndraw_image(n, 0, 0)").contains("image asset"));
 }
 
+/// The 100x90 test picture (see `image_pixel`) written as a PNG; its path.
+fn test_picture() -> String {
+    let (w, h) = (100usize, 90usize);
+    let mut rgba = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let a = if (x, y) == (1, 1) { 0 } else { 255 };
+            rgba.extend([((x % 8) << 5) as u8, ((y % 8) << 5) as u8, 0, a]);
+        }
+    }
+    let dir = std::env::temp_dir().join("lz80nc_assets");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("part.png");
+    std::fs::write(&path, crate::assets::encode_png(w as u32, h as u32, &rgba)).unwrap();
+    path.display().to_string().replace('\\', "/")
+}
+
+/// `draw_image_part`: parts clipped to the picture and to the screen, across
+/// the picture's 8K pages (81 rows of 100 pixels in each), transparent
+/// pixels, empty parts.
+#[test]
+fn run_draw_image_part() {
+    // (screen x, y, picture x, y, width, height)
+    let parts: [(i32, i32, i32, i32, i32, i32); 9] = [
+        (20, 30, 5, 6, 16, 16),
+        (250, 100, 90, 80, 30, 30),   // 10x10 left in the picture, 6 columns on the screen
+        (-3, -4, 40, 50, 12, 12),     // off the top left corner
+        (180, 150, 50, 75, 20, 12),   // rows 75..86: across a page
+        (60, 120, 0, 85, 300, 300),   // the bottom 5 rows
+        (150, 10, 0, 0, 4, 4),        // (1, 1) is transparent
+        (100, 60, 100, 0, 5, 5),      // nothing: left of the picture's right edge
+        (100, 60, 0, 90, 5, 5),       // nothing: below the picture
+        (100, 60, 0, 0, 0, 5),        // nothing: no width
+    ];
+    let mut src = format!("asset pic = image(\"{}\")\nlayer2_visible(true)\n", test_picture());
+    for (x, y, px, py, w, h) in parts {
+        src += &format!("draw_image_part(pic, {x}, {y}, {px}, {py}, {w}, {h})\n");
+    }
+    src += "print(1)\n";
+    let Some((out, cpu)) = run_with("r_draw_image_part", &src, |_| {}) else { return };
+    assert_eq!(out, "1\n");
+    for sy in 0..192i32 {
+        for sx in 0..256i32 {
+            let mut want = 0;
+            for (x, y, px, py, w, h) in parts {
+                let (ix, iy) = (sx - x + px, sy - y + py);
+                if sx >= x && sx < x + w && sy >= y && sy < y + h && ix < 100 && iy < 90 {
+                    let p = image_pixel(ix as usize, iy as usize);
+                    if p != 0xE3 {
+                        want = p;
+                    }
+                }
+            }
+            assert_eq!(cpu.l2_pixel(sx as usize, sy as usize), want, "pixel {sx},{sy}");
+        }
+    }
+    // 320x256: pixel by pixel, clipped at the right edge, across a page
+    let src = format!(
+        "asset pic = image(\"{}\")
+layer2_visible(true)
+layer2_mode(L2_320)
+layer2_clear(0)
+draw_image_part(pic, 300, 200, 70, 75, 30, 15)
+word bad = 0
+for y = 0, 14 do
+    for x = 0, 19 do
+        byte want = byte((70 + x) % 8) << 5 | byte((75 + y) % 8) << 2
+        if point(300 + x, 200 + y) ~= want then bad += 1 end
+    end
+end
+if point(299, 200) ~= 0 or point(300, 199) ~= 0 or point(300, 215) ~= 0 then bad += 1 end
+print(bad)
+",
+        test_picture()
+    );
+    // (run, not expect: the self-hosted compiler takes asset paths of at most
+    // 64 characters; selfhost_assets_match_rust draws parts with it)
+    assert_eq!(run("r_draw_image_part_320", &src).unwrap(), "0\n");
+    assert!(err("asset s = \"x.bin\"\ndraw_image_part(s, 0, 0, 0, 0, 8, 8)").contains("image asset"));
+}
+
 #[test]
 fn run_triangles() {
     let src = r#"
@@ -5353,6 +5434,8 @@ layer2_clear(0)
 draw_image(landscape, 0, 40)
 draw_image(badge, 100, 20)
 draw_image(badge, -10, 180)
+draw_image_part(badge, 200, 100, 8, 8, 16, 16)
+draw_image_part(landscape, -4, 150, 32, 40, 64, 48)
 print(W, image_height(badge), image_width(landscape), image_height(landscape))
 far byte big[20000]
 big[19999] = 5

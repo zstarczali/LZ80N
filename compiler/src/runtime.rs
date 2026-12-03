@@ -2015,7 +2015,8 @@ rt_note_period:
 
 "#;
 
-/// Layer 2 pictures (`asset name = image("file.png")`, `draw_image`).
+/// Layer 2 pictures (`asset name = image("file.png")`, `draw_image`,
+/// `draw_image_part`).
 pub const IMAGES: &str = r#"
 ; ---- images ----
 ; HL = descriptor: db first page, dw width, db height, db rows per page,
@@ -2024,6 +2025,65 @@ pub const IMAGES: &str = r#"
 ; the screen; its 8K pages are mapped into MMU slot 1 ($2000) one at a time
 ; and every visible row is copied with LDIR into the Layer 2 page in slot 0.
 rt_draw_image:
+    call rt_img_desc
+    jr rt_img_go
+
+; a part of the picture: its left column, top row, width and height
+; (words) in rt_img_px / rt_img_py / rt_img_pw / rt_img_ph; clipped to the
+; picture, then drawn like a whole one
+rt_draw_part:
+    call rt_img_desc
+    ld hl,(rt_img_px)
+    ld de,(rt_img_stride)
+    or a
+    sbc hl,de
+    ret nc                  ; left column outside the picture
+    ex de,hl
+    ld hl,0
+    or a
+    sbc hl,de               ; HL = columns right of it
+    ld de,(rt_img_pw)
+    push hl
+    or a
+    sbc hl,de
+    pop hl
+    jr c,.wfit
+    ex de,hl                ; the width asked fits
+.wfit:
+    ld a,h
+    or l
+    ret z
+    ld (rt_img_w),hl
+    ld hl,(rt_img_px)
+    ld (rt_img_ox),hl
+    ld hl,(rt_img_py)
+    ld a,h
+    or a
+    ret nz
+    ld a,(rt_img_h)
+    sub l
+    ret c
+    ret z                   ; top row outside the picture
+    ld c,a                  ; rows below it
+    ld hl,(rt_img_ph)
+    ld a,h
+    or a
+    jr nz,.hall
+    ld a,l
+    cp c
+    jr c,.hok
+.hall:
+    ld a,c
+.hok:
+    or a
+    ret z
+    ld (rt_img_h),a
+    ld a,(rt_img_py)
+    ld (rt_img_oy),a
+    jr rt_img_go
+
+; the descriptor at HL: the whole picture
+rt_img_desc:
     ld a,(hl)
     ld (rt_img_page),a
     inc hl
@@ -2032,6 +2092,7 @@ rt_draw_image:
     ld d,(hl)
     inc hl
     ld (rt_img_w),de
+    ld (rt_img_stride),de
     ld a,(hl)
     ld (rt_img_h),a
     inc hl
@@ -2040,6 +2101,13 @@ rt_draw_image:
     inc hl
     ld a,(hl)
     ld (rt_img_mask),a
+    ld hl,0
+    ld (rt_img_ox),hl
+    xor a
+    ld (rt_img_oy),a
+    ret
+
+rt_img_go:
     ld a,(rt_l2mode)
     or a
     jp nz,rt_img_hi
@@ -2060,7 +2128,11 @@ rt_draw_image:
     ld a,h
     or a
     ret nz                  ; x >= 256
-    ld (rt_img_sx),bc
+    push hl
+    ld hl,(rt_img_ox)
+    add hl,bc
+    ld (rt_img_sx),hl       ; first source column
+    pop hl
     ld a,l
     ld (rt_img_dx),a
     ex de,hl                ; DE = x
@@ -2124,7 +2196,9 @@ rt_draw_image:
     ld de,$2000
     add hl,de
     ld (rt_img_ptr),hl
-    ld a,b
+    ld a,(rt_img_oy)
+    add a,b                 ; rows above the part + rows above the screen
+    ld b,a
     or a
     jr z,.row
 .skip:
@@ -2176,7 +2250,7 @@ rt_draw_image:
 ; next source row
 rt_img_adv:
     ld hl,(rt_img_ptr)
-    ld de,(rt_img_w)
+    ld de,(rt_img_stride)
     add hl,de
     ld (rt_img_ptr),hl
     ld hl,rt_img_rip
@@ -2195,12 +2269,23 @@ rt_img_adv:
 
 ; 320x256 / 640x256: every pixel through rt_plot (which clips)
 rt_img_hi:
-    ld hl,0
+    ld hl,(rt_img_ox)
     ld (rt_img_sx),hl
     xor a
     ld (rt_img_rip),a
-    ld hl,$2000
+    ld de,$2000
+    add hl,de
     ld (rt_img_ptr),hl
+    ld a,(rt_img_oy)        ; the rows above the part
+    or a
+    jr z,.top
+    ld b,a
+.oskip:
+    push bc
+    call rt_img_adv
+    pop bc
+    djnz .oskip
+.top:
     ld hl,(rt_img_y)
     ld (rt_img_cy),hl
     ld a,(rt_img_h)
@@ -2279,6 +2364,13 @@ rt_img_dx:   db 0
 rt_img_dy:   db 0
 rt_img_ch:   db 0
 rt_img_mask: db 0
+rt_img_stride: dw 0
+rt_img_ox:   dw 0
+rt_img_oy:   db 0
+rt_img_px:   dw 0
+rt_img_py:   dw 0
+rt_img_pw:   dw 0
+rt_img_ph:   dw 0
 "#;
 
 /// Banked code: functions in 8K pages, called through `rt_bcall`.

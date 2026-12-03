@@ -231,7 +231,7 @@ const INTRINSICS: &[&str] = &[
     "cpu_speed", "random", "seed", "pause", "any_key", "wait_key",
     "abs", "min", "max", "clamp", "sqrt", "sin", "cos", "atan2", "round",
     "len", "sub", "find", "val", "asc", "chr", "str", "upper", "lower",
-    "ay_write", "note_period", "draw_image", "image_width", "image_height",
+    "ay_write", "note_period", "draw_image", "draw_image_part", "image_width", "image_height",
     "sample_play", "sample_loop", "sample_stop", "sample_playing",
     "music_play", "music_once", "music_stop", "music_playing",
 ];
@@ -5258,6 +5258,24 @@ impl Gen {
                 self.e("ld (rt_img_y),hl");
                 self.e(&format!("ld hl,{label}"));
                 self.e("call rt_draw_image");
+                return Ok(None);
+            }
+            "draw_image_part" => {
+                argc(7)?;
+                let (label, _, _) = self.image_arg(&args[0])?;
+                for (arg, ty, var) in [
+                    (&args[1], Ty::SWord, "rt_img_x"),
+                    (&args[2], Ty::SWord, "rt_img_y"),
+                    (&args[3], Ty::Word, "rt_img_px"),
+                    (&args[4], Ty::Word, "rt_img_py"),
+                    (&args[5], Ty::Word, "rt_img_pw"),
+                    (&args[6], Ty::Word, "rt_img_ph"),
+                ] {
+                    self.gen_expr(arg, ty)?;
+                    self.e(&format!("ld ({var}),hl"));
+                }
+                self.e(&format!("ld hl,{label}"));
+                self.e("call rt_draw_part");
                 return Ok(None);
             }
             "image_width" | "image_height" => {

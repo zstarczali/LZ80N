@@ -1,6 +1,15 @@
 # Changelog
 
-## 1.6.0 — 2026-11-29
+## 1.6.0 — 2026-12-03
+
+**Library**
+
+* `draw_image_part(img, x, y, sx, sy, w, h)`: draws the `w` x `h` part of a
+  picture whose top left corner is at (`sx`, `sy`), e.g. one tile of a tile
+  sheet; clipped to the picture and to the screen, transparent pixels
+  skipped, in every Layer 2 mode. In the compiler on the Next too.
+* New example: `tiles.lz80n`, a map with a flowing river drawn from the
+  16x16 tiles of one picture.
 
 **LZ80N IDE**
 
@@ -35,6 +44,13 @@
 * CAPS LOCK and EDIT held down do not repeat (CAPS LOCK blinked).
 * The mouse arrow moves during a compile too (the stages move it in their
   frame interrupt) and on the splash screen (Help -> About).
+
+**Compiler**
+
+* With SjASMPlus (`--sjasmplus`), long data lines (strings, array
+  initialisers) are split into several `db` / `dw` / `dd` lines: SjASMPlus
+  takes at most 128 bytes in one. The built-in assembler, the default, was
+  not affected.
 
 ## 1.5.0 — 2026-11-23
 
