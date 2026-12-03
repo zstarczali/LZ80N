@@ -7,7 +7,8 @@ name: publish
 # Uploaded: lz80n-<version>-<platform>.zip / .tar.gz (the Next package:
 # lz80n-<version>-zxnext-sdcard.zip, listed by the site's
 # downloads/LZ80N/index.php and served by download.php?file=lz80n-zxnext), README.txt,
-# CHANGELOG.md, LICENSE, SHA256SUMS.txt. Archives of older versions are
+# CHANGELOG.md, LICENSE, SHA256SUMS.txt and the PDF manuals (manual-en.pdf,
+# manual-hu.pdf, linked from the site's LZ80N page). Archives of older versions are
 # removed from the target directory, everything else there is kept.
 
 on:
