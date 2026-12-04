@@ -1819,6 +1819,567 @@ function file_getc(byte h) -> word
 end
 "#;
 
+/// Standard modules that the Agon target has.
+pub const AGON_MODULES: &[&str] = &["file", "layer2", "sprites"];
+
+/// Sprites on the Agon: the same `Sprite` class and `sprite[0..127]` as on
+/// the Next, shown by the VDP. Coordinates are the Next's: with L2_256 the
+/// 256x192 display is at (32, 32). The palette offset is not used;
+/// `sprite_collision` compares the squares of the visible sprites (as
+/// `overlaps`) instead of pixels. Changes show at the next `vsync()`.
+pub const SPRITES_AGON: &str = r#"
+class Sprite
+    word x
+    word y
+    byte id
+    byte pattern
+    byte palette
+    bool visible
+    bool mirror_x
+    bool mirror_y
+    bool rotate
+    byte scale
+
+    function position(word px, word py)
+        self.x = px
+        self.y = py
+        self.update()
+    end
+
+    function show(byte pat)
+        self.pattern = pat
+        self.visible = true
+        self.update()
+    end
+
+    function hide()
+        self.visible = false
+        self.update()
+    end
+
+    function overlaps(Sprite other) -> bool
+        if not self.visible or not other.visible then return false end
+        word a = word(16) << (self.scale & 3)
+        word b = word(16) << (other.scale & 3)
+        return self.x < other.x + b and other.x < self.x + a and self.y < other.y + b and other.y < self.y + a
+    end
+
+    function update()
+        if self.id >= sprite_top then sprite_top = self.id + 1 end
+        asm
+            push ix
+            ld ix,(p_Sprite_update_self)
+            call rt_spr_update
+            pop ix
+        end
+    end
+end
+
+Sprite sprite[128]
+byte sprite_top = 0             -- sprites 0 .. sprite_top - 1 have been used
+for i = 0, 127 do
+    sprite[i].id = i
+end
+
+-- the VDP has no border: over_border makes no difference
+function sprites_visible(bool on, bool over_border)
+    asm
+        ld a,(p_sprites_visible_on)
+        call rt_spr_show
+    end
+end
+
+-- do two visible sprites overlap? (their squares, not their pixels)
+function sprite_collision() -> bool
+    if sprite_top < 2 then return false end
+    for i = 0, sprite_top - 2 do
+        if sprite[i].visible then
+            for j = i + 1, sprite_top - 1 do
+                if sprite[i].overlaps(sprite[j]) then return true end
+            end
+        end
+    end
+    return false
+end
+"#;
+
+/// Layer 2 drawing on the Agon: the same functions as `LAYER2`, drawn by
+/// the VDP (PLOT commands). The program starts in a 64-colour graphics mode
+/// (L2_256: 256x192 in the middle of 320x240); colours are RRRGGGBB as on
+/// the Next (the VDP shows them as RRGGBB), TRANSPARENT draws black.
+/// Coordinates may be off the screen: the VDP clips.
+pub const LAYER2_AGON: &str = r#"
+const TRANSPARENT = 0xE3
+const L2_256 = 0
+const L2_320 = 1
+const L2_640 = 2
+
+layer2_mode(L2_256)
+
+-- the Next can hide Layer 2; the Agon has one screen: nothing to do
+function layer2_visible(bool on)
+end
+
+function rgb(byte r, byte g, byte b) -> byte
+    return (r & 7) << 5 | (g & 7) << 2 | b & 3
+end
+
+-- GCOL 0, c
+function l2_gcol(byte c)
+    asm
+        ld a,(p_l2_gcol_c)
+        call rt_gcol
+    end
+end
+
+-- VDU 25, code, x; y;
+function l2_vplot(byte code, sword x, sword y)
+    asm
+        ld hl,(p_l2_vplot_x)
+        ld de,(p_l2_vplot_y)
+        ld a,(p_l2_vplot_code)
+        call rt_plot_xy
+    end
+end
+
+function l2_line(sword x0, sword y0, sword x1, sword y1, byte c)
+    l2_gcol(c)
+    l2_vplot(4, x0, y0)
+    l2_vplot(5, x1, y1)
+end
+
+function vline(word x, byte y, word len, byte c)
+    if len == 0 then return end
+    l2_line(sword(x), sword(y), sword(x), sword(y) + sword(len) - 1, c)
+end
+
+function line(word x0, byte y0, word x1, byte y1, byte c)
+    l2_line(sword(x0), sword(y0), sword(x1), sword(y1), c)
+end
+
+function fill_rect(word x, byte y, word w, word h, byte c)
+    if w == 0 or h == 0 then return end
+    l2_gcol(c)
+    l2_vplot(4, sword(x), sword(y))
+    l2_vplot(101, sword(x) + sword(w) - 1, sword(y) + sword(h) - 1)
+end
+
+function rect(word x, byte y, word w, word h, byte c)
+    if w == 0 or h == 0 then return end
+    sword x1 = sword(x) + sword(w) - 1
+    sword y1 = sword(y) + sword(h) - 1
+    l2_line(sword(x), sword(y), x1, sword(y), c)
+    l2_line(x1, sword(y), x1, y1, c)
+    l2_line(x1, y1, sword(x), y1, c)
+    l2_line(sword(x), y1, sword(x), sword(y), c)
+end
+
+function circle(sword x, sword y, byte r, byte c)
+    l2_gcol(c)
+    l2_vplot(4, x, y)
+    l2_vplot(149, x + r, y)         -- outline: centre, then a point on it
+end
+
+function fill_circle(sword x, sword y, byte r, byte c)
+    l2_gcol(c)
+    l2_vplot(4, x, y)
+    l2_vplot(157, x + r, y)
+end
+
+function triangle(word x0, byte y0, word x1, byte y1, word x2, byte y2, byte c)
+    line(x0, y0, x1, y1, c)
+    line(x1, y1, x2, y2, c)
+    line(x2, y2, x0, y0, c)
+end
+
+function fill_triangle(sword x0, sword y0, sword x1, sword y1, sword x2, sword y2, byte c)
+    l2_gcol(c)
+    l2_vplot(4, x0, y0)
+    l2_vplot(4, x1, y1)
+    l2_vplot(85, x2, y2)
+end
+
+-- half width of an ellipse on row dy (0..ry): rx * sqrt(ry^2 - dy^2) / ry, rounded
+function l2_ell_w(byte rx, byte ry, byte dy) -> word
+    word rr = word(ry) * ry + ry    -- (ry + 1/2)^2: flat top and bottom runs
+    word d2 = word(dy) * dy
+    if d2 >= rr then return 0 end
+    word h = sqrt(rr - d2)
+    long w = long(rx) * h + ry / 2
+    return word(w / ry)
+end
+
+function fill_ellipse(sword x, sword y, byte rx, byte ry, byte c)
+    if ry == 0 then
+        l2_line(x - rx, y, x + rx, y, c)
+        return
+    end
+    l2_gcol(c)
+    byte dy = 0
+    while true do
+        sword w = sword(l2_ell_w(rx, ry, dy))
+        if w > rx then w = rx end
+        l2_vplot(4, x - w, y + dy)
+        l2_vplot(5, x + w, y + dy)
+        if dy > 0 then
+            l2_vplot(4, x - w, y - dy)
+            l2_vplot(5, x + w, y - dy)
+        end
+        if dy == ry then return end
+        dy += 1
+    end
+end
+
+-- each row: the runs from just outside the next row's half width to ours
+function ellipse(sword x, sword y, byte rx, byte ry, byte c)
+    if ry == 0 then
+        l2_line(x - rx, y, x + rx, y, c)
+        return
+    end
+    l2_gcol(c)
+    byte dy = 0
+    sword w = sword(l2_ell_w(rx, ry, 0))
+    if w > rx then w = rx end
+    while true do
+        sword wn = 0
+        sword inner = 0
+        if dy < ry then
+            wn = sword(l2_ell_w(rx, ry, dy + 1))
+            if wn > rx then wn = rx end
+            inner = wn + 1
+            if inner > w then inner = w end
+        end
+        l2_vplot(4, x + inner, y + dy)
+        l2_vplot(5, x + w, y + dy)
+        l2_vplot(4, x - w, y + dy)
+        l2_vplot(5, x - inner, y + dy)
+        if dy > 0 then
+            l2_vplot(4, x + inner, y - dy)
+            l2_vplot(5, x + w, y - dy)
+            l2_vplot(4, x - w, y - dy)
+            l2_vplot(5, x - inner, y - dy)
+        end
+        if dy == ry then return end
+        w = wn
+        dy += 1
+    end
+end
+"#;
+
+/// Files on the SD card of the Agon through the MOS API. The same functions
+/// as `FILE` (the esxDOS version of the Next). `file_mos` makes one MOS call
+/// from the registers below; `file_hlu` / `file_deu` are the upper bytes of
+/// HL / DE ($04: an address in the data segment, 0: a number). Buffers are
+/// in the data segment (any variable or array).
+pub const FILE_AGON: &str = r#"
+const FILE_READ = 1         -- an existing file, for reading
+const FILE_WRITE = 2        -- create (or empty) a file, for writing
+const FILE_APPEND = 3       -- open or create a file, write at its end
+const FILE_ERROR = 255      -- file_open failed: see file_status
+const FILE_EOF = 0xFFFF     -- file_getc at the end of the file
+
+byte file_status            -- MOS (FatFs) error code of the last call, 0 = ok
+
+-- registers in and out of a MOS call
+byte file_fn
+byte file_a
+byte file_c
+byte file_e
+word file_hl
+byte file_hlu
+word file_de
+byte file_deu
+byte file_t24[3]
+byte file_zname[65]         -- the file name with a 0 terminator
+byte file_info[300]         -- FatFs FILINFO (file_readdir)
+byte file_dir[64]           -- FatFs DIR (file_opendir)
+byte file_dir_open = 0
+byte file_rbuf[256]         -- file_getc buffer
+word file_rpos
+word file_rlen
+byte file_rh = 255          -- the file the buffer belongs to
+byte file_off
+long file_l32
+
+function file_mos()
+    asm
+        push ix
+        push iy
+        ld hl,(g_file_hl)
+        ld (g_file_t24),hl
+        ld a,(g_file_hlu)
+        ld (g_file_t24+2),a
+        ld.lil hl,(g_file_t24)
+        push hl
+        ld hl,(g_file_de)
+        ld (g_file_t24),hl
+        ld a,(g_file_deu)
+        ld (g_file_t24+2),a
+        ld.lil de,(g_file_t24)
+        pop hl
+        ld a,(g_file_c)
+        ld c,a
+        ld b,0
+        ld a,(g_file_e)
+        or a
+        jr z,.de                ; E is a parameter only when DE is not
+        ld e,a
+.de:
+        ld a,(g_file_fn)
+        call rt_mos
+        ld (g_file_a),a
+        ld.lil (g_file_t24),hl
+        ld hl,(g_file_t24)
+        ld (g_file_hl),hl
+        ld a,(g_file_t24+2)
+        ld (g_file_hlu),a
+        ld.lil (g_file_t24),de
+        ld hl,(g_file_t24)
+        ld (g_file_de),hl
+        ld a,(g_file_t24+2)
+        ld (g_file_deu),a
+        pop iy
+        pop ix
+    end
+end
+
+-- HL = the name (in file_zname), DE = 0
+function file_cname(string name)
+    byte n = len(name)
+    byte i = 0
+    while i < n do
+        file_zname[i] = asc(name, i)
+        i += 1
+    end
+    file_zname[n] = 0
+    file_hl = addr(file_zname)
+    file_hlu = 4
+    file_de = 0
+    file_deu = 0
+    file_e = 0
+end
+
+-- after a call that returns an FRESULT in A: error? (sets file_status)
+function file_failed() -> bool
+    file_status = file_a
+    return file_a ~= 0
+end
+
+-- open a file: FILE_READ, FILE_WRITE or FILE_APPEND; the handle or FILE_ERROR
+function file_open(string name, byte mode) -> byte
+    file_cname(name)
+    file_c = 0x01                                   -- fa_read
+    if mode == FILE_WRITE then file_c = 0x0A end    -- fa_write | fa_create_always
+    if mode == FILE_APPEND then file_c = 0x32 end   -- fa_write | fa_open_append
+    file_fn = 0x0A                                  -- mos_fopen
+    file_mos()
+    if file_a == 0 then
+        file_status = 4                             -- FR_NO_FILE
+        return FILE_ERROR
+    end
+    file_status = 0
+    return file_a
+end
+
+function file_close(byte h)
+    if h == 254 then                                -- the directory
+        if file_dir_open == 0 then return end
+        file_dir_open = 0
+        file_hl = addr(file_dir)
+        file_hlu = 4
+        file_e = 0
+        file_fn = 0x92                              -- ffs_dclose
+        file_mos()
+        file_failed()
+        return
+    end
+    if h == file_rh then file_rh = 255 end
+    file_c = h
+    file_e = 0
+    file_fn = 0x0B                                  -- mos_fclose
+    file_mos()
+    file_status = 0
+end
+
+-- HL = address (a buffer in the data segment), DE = count
+function file_block(byte fn, byte h, word address, word count) -> word
+    file_c = h
+    file_e = 0
+    file_hl = address
+    file_hlu = 4
+    file_de = count
+    file_deu = 0
+    file_fn = fn
+    file_mos()
+    file_status = 0
+    return file_de
+end
+
+-- read up to count bytes to address; the number read (0 = end)
+function file_read(byte h, word address, word count) -> word
+    return file_block(0x1A, h, address, count)      -- mos_fread
+end
+
+-- write count bytes from address; the number written
+function file_write(byte h, word address, word count) -> word
+    return file_block(0x1B, h, address, count)      -- mos_fwrite
+end
+
+-- move to byte pos from the start of the file
+function file_seek(byte h, long pos)
+    file_c = h
+    file_hl = word(pos)
+    file_hlu = byte(pos >> 16)
+    file_de = 0
+    file_deu = 0
+    file_e = byte(pos >> 24)
+    file_fn = 0x1C                                  -- mos_flseek
+    file_mos()
+    file_failed()
+    if h == file_rh then file_rh = 255 end
+end
+
+-- a long at offset off of the file's FatFs FIL structure (in MOS RAM)
+function file_fil_long(byte h, byte off) -> long
+    file_c = h
+    file_e = 0
+    file_fn = 0x19                                  -- mos_getfil -> HL(U)
+    file_mos()
+    file_status = 0
+    file_off = off
+    asm
+        ld hl,(g_file_hl)
+        ld a,(g_file_off)
+        add a,l
+        ld l,a
+        ld a,h
+        adc a,0
+        ld h,a
+        ld (g_file_t24),hl
+        ld a,(g_file_hlu)
+        adc a,0
+        ld (g_file_t24+2),a
+        ld.lil hl,(g_file_t24)
+        ld de,g_file_l32
+        ld b,4
+.c:
+        ld.lil a,(hl)
+        ld (de),a
+        inc.lil hl
+        inc de
+        djnz .c
+    end
+    return file_l32
+end
+
+-- current position (FIL.fptr)
+function file_pos(byte h) -> long
+    return file_fil_long(h, 17)
+end
+
+-- size (FIL.obj.objsize)
+function file_size(byte h) -> long
+    return file_fil_long(h, 11)
+end
+
+function file_delete(string name) -> bool
+    file_cname(name)
+    file_fn = 0x05                                  -- mos_del
+    file_mos()
+    return not file_failed()
+end
+
+-- does the file exist?
+function file_exists(string name) -> bool
+    byte h = file_open(name, FILE_READ)
+    if h == FILE_ERROR then return false end
+    file_close(h)
+    return true
+end
+
+-- run a MOS command: file_exec("cd games"); false (and file_status) when it fails
+function file_exec(string cmd) -> bool
+    file_cname(cmd)
+    file_c = 0
+    file_fn = 0x10                                  -- mos_oscli
+    file_mos()
+    return not file_failed()
+end
+
+-- open a directory ("." = the current one) to read its entries with
+-- file_readdir; a handle (close it with file_close) or FILE_ERROR.
+-- One directory can be open at a time.
+function file_opendir(string path) -> byte
+    if path == "." then
+        file_cname("")
+    else
+        file_cname(path)
+    end
+    file_de = file_hl                               -- DE = path
+    file_deu = 4
+    file_hl = addr(file_dir)                        -- HL = DIR
+    file_fn = 0x91                                  -- ffs_dopen
+    file_mos()
+    if file_failed() then return FILE_ERROR end
+    file_dir_open = 1
+    return 254
+end
+
+-- the next entry of a directory into the buffer at address (280 bytes):
+-- attributes (bit 4: a directory), the name ending with 0, time and date
+-- (2 + 2 bytes), size (4 bytes); false at the end of the directory
+function file_readdir(byte h, word address) -> bool
+    if file_dir_open == 0 then return false end
+    file_hl = addr(file_dir)
+    file_hlu = 4
+    file_de = addr(file_info)
+    file_deu = 4
+    file_e = 0
+    file_fn = 0x93                                  -- ffs_dread
+    file_mos()
+    if file_failed() then return false end
+    if file_info[22] == 0 then return false end     -- fname empty: the end
+    -- FILINFO: fsize 0..3, fdate 4..5, ftime 6..7, fattrib 8, fname 22..
+    memory[address] = file_info[8]
+    word p = address + 1
+    byte i = 22
+    while file_info[i] ~= 0 and i < 255 do
+        memory[p] = file_info[i]
+        p += 1
+        i += 1
+    end
+    memory[p] = 0
+    memory[p + 1] = file_info[6]
+    memory[p + 2] = file_info[7]
+    memory[p + 3] = file_info[4]
+    memory[p + 4] = file_info[5]
+    memory[p + 5] = file_info[0]
+    memory[p + 6] = file_info[1]
+    memory[p + 7] = file_info[2]
+    memory[p + 8] = file_info[3]
+    return true
+end
+
+-- next byte of a file read byte by byte; FILE_EOF at the end. The buffer
+-- serves one file: reading another one with file_getc starts it again
+-- (mixing file_getc and file_read on the same file skips bytes).
+function file_getc(byte h) -> word
+    if h ~= file_rh then
+        file_rh = h
+        file_rpos = 0
+        file_rlen = 0
+    end
+    if file_rpos >= file_rlen then
+        file_rlen = file_read(h, addr(file_rbuf), 256)
+        file_rpos = 0
+        if file_rlen == 0 then return FILE_EOF end
+    end
+    byte c = file_rbuf[file_rpos]
+    file_rpos += 1
+    return c
+end
+"#;
+
 pub fn uses_sound(src: &str) -> bool {
     ["play(", "play_loop(", "beep(", "tone(", "noise(", "volume(", "sound_", "playing("]
         .iter()

@@ -2429,23 +2429,50 @@ rt_stack_overflow:
 /// 32-bit runtime for `long` and `fixed16`.
 /// X = DE:HL (DE = high word), Y = DE':HL' (the shadow registers).
 pub fn long() -> String {
+    long_for(false)
+}
+
+/// The 32-bit runtime; `agon`: the multiplications keep their operands in
+/// a static work area (`rt_m32`) instead of a stack frame, whose entries
+/// are 3 bytes on the eZ80.
+pub fn long_for(agon: bool) -> String {
     let mut s = String::from(LONG_BASE);
+    if agon {
+        // rt_div_core: the divisor in rt_m32 instead of a stack frame
+        for (from, to) in [
+            ("    exx\n    push de\n    push hl                 ; divisor at ix+0..3\n    exx\n", "    exx\n    ld (rt_m32),hl          ; divisor at ix+0..3\n    ld (rt_m32+2),de\n    exx\n"),
+            ("    ld ix,0\n    add ix,sp\n    ld b,32\n", "    ld ix,rt_m32\n    ld b,32\n"),
+            (".done:\n    pop bc\n    pop bc\n    pop ix\n", ".done:\n    pop ix\n"),
+        ] {
+            assert_eq!(s.matches(from).count(), 1, "{from}");
+            s = s.replace(from, to);
+        }
+    }
     for (name, op) in [("and", "and"), ("or", "or"), ("xor", "xor")] {
         s.push_str(&format!(
             "rt_{name}32:\n    exx\n    push de\n    push hl\n    exx\n    pop bc\n    ld a,l\n    {op} c\n    ld l,a\n    ld a,h\n    {op} b\n    ld h,a\n    pop bc\n    ld a,e\n    {op} c\n    ld e,a\n    ld a,d\n    {op} b\n    ld d,a\n    ret\n"
         ));
     }
-    s.push_str(&mul_routine("rt_mul32", 0, 3));
-    s.push_str(&mul_routine("rt_umulhi32", 2, 5));
+    s.push_str(&mul_routine("rt_mul32", 0, 3, agon));
+    s.push_str(&mul_routine("rt_umulhi32", 2, 5, agon));
+    if agon {
+        s.push_str("rt_m32: ds 12\n");
+    }
     s
 }
 
 /// Unsigned X * Y with the Z80N MUL D,E: product bytes `first..=last`
 /// (0..3 = low 32 bits, 2..5 = bits 16..47) into DE:HL.
-fn mul_routine(name: &str, first: usize, last: usize) -> String {
-    let mut s = format!(
-        "; X = bytes {first}..{last} of the unsigned product X * Y\n{name}:\n    push ix\n    ld bc,0\n    push bc\n    push bc\n    exx\n    push de\n    push hl\n    exx\n    push de\n    push hl\n    ld ix,0\n    add ix,sp               ; x at ix+0..3, y at ix+4..7, result at ix+8..11\n    ld hl,0\n    ld c,0\n"
-    );
+fn mul_routine(name: &str, first: usize, last: usize, agon: bool) -> String {
+    let mut s = if agon {
+        format!(
+            "; X = bytes {first}..{last} of the unsigned product X * Y\n{name}:\n    push ix\n    ld ix,rt_m32            ; x at ix+0..3, y at ix+4..7, result at ix+8..11\n    ld (ix+0),l\n    ld (ix+1),h\n    ld (ix+2),e\n    ld (ix+3),d\n    exx\n    ld (ix+4),l\n    ld (ix+5),h\n    ld (ix+6),e\n    ld (ix+7),d\n    exx\n    xor a\n    ld (ix+8),a\n    ld (ix+9),a\n    ld (ix+10),a\n    ld (ix+11),a\n    ld hl,0\n    ld c,0\n"
+        )
+    } else {
+        format!(
+            "; X = bytes {first}..{last} of the unsigned product X * Y\n{name}:\n    push ix\n    ld bc,0\n    push bc\n    push bc\n    exx\n    push de\n    push hl\n    exx\n    push de\n    push hl\n    ld ix,0\n    add ix,sp               ; x at ix+0..3, y at ix+4..7, result at ix+8..11\n    ld hl,0\n    ld c,0\n"
+        )
+    };
     for k in 0..=last {
         let pairs: Vec<(usize, usize)> = (0..4).filter(|i| k >= *i && k - i < 4).map(|i| (i, k - i)).collect();
         if k == last {
@@ -2467,7 +2494,8 @@ fn mul_routine(name: &str, first: usize, last: usize) -> String {
             s.push_str("    ld l,h\n    ld h,c\n    ld c,0\n");
         }
     }
-    s.push_str("    ld l,(ix+8)\n    ld h,(ix+9)\n    ld e,(ix+10)\n    ld d,(ix+11)\n    ld ix,12\n    add ix,sp\n    ld sp,ix\n    pop ix\n    ret\n");
+    s.push_str("    ld l,(ix+8)\n    ld h,(ix+9)\n    ld e,(ix+10)\n    ld d,(ix+11)\n");
+    s.push_str(if agon { "    pop ix\n    ret\n" } else { "    ld ix,12\n    add ix,sp\n    ld sp,ix\n    pop ix\n    ret\n" });
     s
 }
 

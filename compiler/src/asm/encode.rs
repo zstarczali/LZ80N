@@ -37,6 +37,18 @@ pub struct Ctx<'a> {
     pub scope: &'a dyn Scope,
     /// Report range errors and undefined symbols (final pass).
     pub strict: bool,
+    /// eZ80: 24-bit immediates and addresses (ADL mode, `.LIL`/`.SIL`).
+    pub long: bool,
+    /// eZ80 16-bit addressing (`.SIS`): a 16-bit operand may also be an
+    /// address in the 64K segment `mb`:0000..FFFF, which is used as its low 16 bits.
+    pub mb: Option<u8>,
+}
+
+impl<'a> Ctx<'a> {
+    /// A Z80 / Z80N context: 16-bit immediates.
+    pub fn z80(scope: &'a dyn Scope, strict: bool) -> Self {
+        Ctx { scope, strict, long: false, mb: None }
+    }
 }
 
 impl Ctx<'_> {
@@ -61,12 +73,29 @@ impl Ctx<'_> {
         Ok(v as u8)
     }
 
-    pub fn word(&self, e: &str) -> Result<[u8; 2], String> {
+    /// An immediate or address: 2 bytes, or 3 in an eZ80 long context.
+    pub fn word(&self, e: &str) -> Result<Vec<u8>, String> {
         let v = self.val(e)?;
+        if self.long {
+            if self.strict && !(-(1i64 << 23)..(1i64 << 24)).contains(&v) {
+                return Err(format!("value {v} does not fit in 24 bits (`{}`)", e.trim()));
+            }
+            return Ok((v as u32).to_le_bytes()[..3].to_vec());
+        }
+        let v = match self.mb {
+            Some(mb) if v >> 16 == mb as i64 => v & 0xFFFF,
+            _ => v,
+        };
         if self.strict && !(-32768..=65535).contains(&v) {
+            if let Some(mb) = self.mb {
+                return Err(format!(
+                    "${v:06X} (`{}`) is outside the data segment ${mb:02X}0000-${mb:02X}FFFF: 16-bit data access cannot reach it",
+                    e.trim()
+                ));
+            }
             return Err(format!("value {v} does not fit in a word (`{}`)", e.trim()));
         }
-        Ok((v as u16).to_le_bytes())
+        Ok((v as u16).to_le_bytes().to_vec())
     }
 
     fn disp(&self, d: &Option<String>) -> Result<Vec<u8>, String> {
@@ -619,10 +648,10 @@ fn ld(ops: &[Op], c: &Ctx) -> Option<Result<Vec<u8>, String>> {
         }
         (Op::R8(R8 { code: 7, prefix: None, .. }), Op::IndBc) => r(Ok(vec![0x0A])),
         (Op::R8(R8 { code: 7, prefix: None, .. }), Op::IndDe) => r(Ok(vec![0x1A])),
-        (Op::R8(R8 { code: 7, prefix: None, .. }), Op::Mem(e)) => r(c.word(e).map(|w| vec![0x3A, w[0], w[1]])),
+        (Op::R8(R8 { code: 7, prefix: None, .. }), Op::Mem(e)) => r(c.word(e).map(|w| [vec![0x3A], w].concat())),
         (Op::IndBc, Op::R8(R8 { code: 7, prefix: None, .. })) => r(Ok(vec![0x02])),
         (Op::IndDe, Op::R8(R8 { code: 7, prefix: None, .. })) => r(Ok(vec![0x12])),
-        (Op::Mem(e), Op::R8(R8 { code: 7, prefix: None, .. })) => r(c.word(e).map(|w| vec![0x32, w[0], w[1]])),
+        (Op::Mem(e), Op::R8(R8 { code: 7, prefix: None, .. })) => r(c.word(e).map(|w| [vec![0x32], w].concat())),
         (Op::R8(R8 { code: 7, prefix: None, .. }), Op::I) => r(Ok(vec![0xED, 0x57])),
         (Op::R8(R8 { code: 7, prefix: None, .. }), Op::R) => r(Ok(vec![0xED, 0x5F])),
         (Op::I, Op::R8(R8 { code: 7, prefix: None, .. })) => r(Ok(vec![0xED, 0x47])),
@@ -633,15 +662,15 @@ fn ld(ops: &[Op], c: &Ctx) -> Option<Result<Vec<u8>, String>> {
         }
         (Op::R16(d), Op::Imm(e)) => {
             let (code, p) = rr_code(d)?;
-            r(c.word(e).map(|w| [px(p), vec![0x01 | (code << 4), w[0], w[1]]].concat()))
+            r(c.word(e).map(|w| [px(p), vec![0x01 | (code << 4)], w].concat()))
         }
         (Op::R16(d), Op::Mem(e)) => {
             let (code, p) = rr_code(d)?;
             r(c.word(e).map(|w| {
                 if code == 2 {
-                    [px(p), vec![0x2A, w[0], w[1]]].concat()
+                    [px(p), vec![0x2A], w].concat()
                 } else {
-                    vec![0xED, 0x4B | (code << 4), w[0], w[1]]
+                    [vec![0xED, 0x4B | (code << 4)], w].concat()
                 }
             }))
         }
@@ -649,9 +678,9 @@ fn ld(ops: &[Op], c: &Ctx) -> Option<Result<Vec<u8>, String>> {
             let (code, p) = rr_code(s)?;
             r(c.word(e).map(|w| {
                 if code == 2 {
-                    [px(p), vec![0x22, w[0], w[1]]].concat()
+                    [px(p), vec![0x22], w].concat()
                 } else {
-                    vec![0xED, 0x43 | (code << 4), w[0], w[1]]
+                    [vec![0xED, 0x43 | (code << 4)], w].concat()
                 }
             }))
         }
@@ -679,7 +708,7 @@ mod tests {
 
     fn enc(line: &str) -> Vec<u8> {
         let s = S(HashMap::from([("lab".to_string(), 0x8010i64), ("len".to_string(), 7)]));
-        let c = Ctx { scope: &s, strict: true };
+        let c = Ctx::z80(&s, true);
         let line = line.trim();
         let (mn, rest) = line.split_once(' ').unwrap_or((line, ""));
         encode(&mn.to_ascii_lowercase(), &split_operands(rest), 0x8000, &c)

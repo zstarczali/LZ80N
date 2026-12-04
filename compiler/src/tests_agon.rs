@@ -1,0 +1,191 @@
+//! The Agon target: the programs build into MOS executables, and the Next
+//! hardware gives clear errors. (Running them needs an Agon emulator: see
+//! docs; the built-in test emulator is a Z80N.)
+
+use crate::codegen::Target;
+use std::path::PathBuf;
+
+fn dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn agon(src: &str) -> Result<String, String> {
+    crate::compile_for(src, None, "t.bin", true, &dir(), false, Target::Agon)
+        .map_err(|e| e.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("\n"))
+}
+
+/// Compile and assemble: the MOS executable and its symbols.
+fn build(src: &str) -> (Vec<u8>, std::collections::HashMap<String, i64>) {
+    let asm = agon(src).unwrap_or_else(|e| panic!("{e}"));
+    let out = crate::asm::assemble(&asm, &dir())
+        .unwrap_or_else(|e| panic!("{}", e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n")));
+    (out.bin.expect("DEVICE AGON image"), out.symbols)
+}
+
+const CORE: &str = r#"
+function fact(byte n) -> word
+    if n <= 1 then return 1 end
+    return n * fact(n - 1)
+end
+function rev(string s) -> string
+    if len(s) <= 1 then return s end
+    return rev(sub(s, 1, len(s) - 1)) .. sub(s, 0, 1)
+end
+string s = "Hello"
+s = s .. ", world"
+print(s, len(s), upper(s), rev(s), find(s, "world"))
+sword a = -1234
+print(a / 7, a % 7, abs(a), fact(8))
+fixed f = 3.25
+print(f * 2.5, sqrt(144), sin(64))
+long big = 100000
+print(big * 3, big / 7)
+at(2, 3)
+ink(RED)
+print(frames(), random(10), key(KEY_SPACE), any_key())
+pause(1)
+vsync()
+cls()
+"#;
+
+#[test]
+fn mos_executable() {
+    let (bin, syms) = build(CORE);
+    assert_eq!(bin[0], 0xC3, "jp __init");
+    assert_eq!(&bin[0x40..0x45], b"MOS\0\x01", "MOS header, ADL");
+    assert_eq!(syms["__start"], 0x040000);
+    // data and stack in the 64K data segment, the code after them
+    assert!(syms["__stack_top"] <= 0x050000);
+    assert_eq!(syms["__main"], syms["__stack_top"]);
+    assert!(syms["rt_print_u16"] < syms["__stack_top"], "the runtime is in the data segment");
+}
+
+#[test]
+fn next_output_unchanged() {
+    let asm = crate::compile_source("print(1)", "t.nex").unwrap();
+    assert!(asm.contains("DEVICE ZXSPECTRUMNEXT"));
+    assert!(!asm.contains("DEVICE AGON"));
+}
+
+/// More than 64K of code: it runs on past the data segment.
+#[test]
+fn code_beyond_64k() {
+    let mut src = String::new();
+    for i in 0..400 {
+        src.push_str(&format!(
+            "function f{i}(word x) -> word\n    word a = x * {}\n    string s = \"f{i}\"\n    if len(s) > 10 then print(s) end\n    for k = 1, 3 do a = a + k * {} end\n    return a % 13\nend\n",
+            i % 7 + 1,
+            i % 5
+        ));
+    }
+    src.push_str("word t = 0\n");
+    for i in 0..400 {
+        src.push_str(&format!("t = t + f{i}({})\n", i % 50));
+    }
+    src.push_str("print(t)\n");
+    let (bin, syms) = build(&src);
+    assert!(syms["__program_end"] > 0x050000, "{:X}", syms["__program_end"]);
+    assert!(syms["f_f399"] > 0x050000);
+    assert_eq!(bin.len() as i64, syms["__program_end"] - 0x040000);
+}
+
+#[test]
+fn file_module() {
+    let (_, syms) = build(
+        r#"
+byte buf[16]
+byte h = file_open("t.txt", FILE_WRITE)
+file_write(h, addr(buf), 16)
+file_close(h)
+h = file_open("t.txt", FILE_READ)
+print(file_size(h), file_pos(h), file_read(h, addr(buf), 16), file_getc(h))
+file_seek(h, 3)
+file_close(h)
+byte d = file_opendir(".")
+while file_readdir(d, addr(buf)) do end
+file_close(d)
+print(file_exists("t.txt"), file_delete("t.txt"), file_exec("cd /"))
+"#,
+    );
+    assert!(syms.contains_key("f_file_mos"));
+}
+
+#[test]
+fn next_hardware_errors() {
+    for (src, msg) in [
+        ("border(1)", "`border` is not available on the Agon"),
+        ("nextreg[7] = 3", "Next hardware: not available on the Agon"),
+        ("byte x = port[254]", "Next hardware: not available on the Agon"),
+        ("beep(1, 2)", "the sound module is not available on the Agon"),
+        ("cpu_speed(3)", "`cpu_speed` is not available on the Agon"),
+        ("far byte big[100]", "`far` arrays are not available on the Agon"),
+        ("interrupt frame\n    print(1)\nend", "interrupt handlers are not available on the Agon"),
+        ("asset pic = image(\"examples/assets/x.png\")", "not available on the Agon"),
+        ("palette(PAL_LAYER2, 0, 0)", "the palette module is not available on the Agon"),
+        ("asm\n    nextreg $07,3\nend", ""),
+    ] {
+        match agon(src) {
+            Err(e) => assert!(e.contains(msg), "{src}: {e}"),
+            Ok(asm) => {
+                // Z80N instructions in inline asm: the assembler reports them
+                let e = crate::asm::assemble(&asm, &dir()).err().unwrap_or_else(|| panic!("{src}: no error"));
+                assert!(e[0].msg.contains("Z80N"), "{src}: {}", e[0]);
+            }
+        }
+    }
+}
+
+/// Layer 2 drawing through the VDP: every function of the module.
+#[test]
+fn layer2_module() {
+    let (_, syms) = build(
+        r#"
+layer2_mode(L2_320)
+layer2_clear(rgb(0, 0, 1))
+print(layer2_width(), layer2_height(), point(1, 2))
+plot(1, 2, 3)
+hline(1, 2, 30, 4)
+vline(1, 2, 30, 5)
+line(1, 2, 300, 200, 6)
+rect(1, 2, 30, 40, 7)
+fill_rect(1, 2, 30, 40, 8)
+circle(-10, 20, 30, 9)
+fill_circle(100, 100, 30, 10)
+ellipse(100, 100, 40, 20, 11)
+fill_ellipse(100, 100, 40, 20, 12)
+triangle(1, 2, 30, 40, 50, 6, 13)
+fill_triangle(1, 2, 30, 40, 50, 6, 14)
+layer2_visible(true)
+layer2_flip()
+"#,
+    );
+    assert!(syms.contains_key("rt_plot_xy"));
+    assert_eq!(syms["RT_L2_DBL"], 1, "layer2_flip: a double-buffered mode");
+}
+
+/// Sprites through the VDP: the sheet is converted to RGBA2222.
+#[test]
+fn sprites_module() {
+    let (_, syms) = build(
+        r#"
+asset sheet = "../examples/assets/sprites.png"
+sprite_load(0, sheet)
+sprites_visible(true, false)
+sprite[3].mirror_x = true
+sprite[3].scale = 2
+sprite[3].position(100, 100)
+sprite[3].show(1)
+print(sprite_collision(), sprite[3].overlaps(sprite[0]))
+sprite[3].hide()
+"#,
+    );
+    assert!(syms.contains_key("rt_spr_update"));
+    assert!(syms.contains_key("rt_l2_setmode"), "sprites need the graphics mode");
+}
+
+/// Inline asm is Z80 code: the assembler gives it `.SIS` like the rest.
+#[test]
+fn inline_asm() {
+    let (_, syms) = build("byte x = 5\nasm\n    ld a,(g_x)\n    add a,a\n    ld (g_x),a\n    mul d,e\nend\nprint(x)");
+    assert!(syms.contains_key("g_x"));
+}

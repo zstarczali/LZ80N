@@ -15,6 +15,7 @@
 
 pub mod encode;
 pub mod expr;
+pub mod ez80;
 pub mod nex;
 
 use std::collections::{HashMap, HashSet};
@@ -48,6 +49,9 @@ impl fmt::Display for AsmError {
 pub struct Assembled {
     /// (file name from `SAVENEX OPEN`, NEX bytes)
     pub nex: Option<(String, Vec<u8>)>,
+    /// `DEVICE AGON`: the memory image from $040000 to the last byte written
+    /// (a MOS executable when the program starts with its header)
+    pub bin: Option<Vec<u8>>,
     pub symbols: HashMap<String, i64>,
 }
 
@@ -85,7 +89,8 @@ pub fn assemble(src: &str, base_dir: &Path) -> Result<Assembled, Vec<AsmError>> 
         return Err(p.errors);
     }
     let nex = p.nex_out.take();
-    Ok(Assembled { nex, symbols: syms })
+    let bin = p.agon_image();
+    Ok(Assembled { nex, bin, symbols: syms })
 }
 
 /// Assemble a block of code at `ORG $8000` (bank 2, as mapped at the start)
@@ -209,6 +214,11 @@ struct Pass<'a> {
     guard: [Option<u8>; 8],
     last_write: Option<i64>,
     mem: Vec<u8>,
+    /// `DEVICE AGON`: eZ80 ADL code, a flat 24-bit address space
+    agon: bool,
+    /// Agon RAM image ($040000..) and the end of what has been written
+    amem: Vec<u8>,
+    aend: i64,
     nex: Option<nex::Nex>,
     nex_out: Option<(String, Vec<u8>)>,
     errors: Vec<AsmError>,
@@ -293,6 +303,9 @@ impl<'a> Pass<'a> {
             guard: [None; 8],
             last_write: None,
             mem: if strict { vec![0; PAGES * PAGE] } else { vec![] },
+            agon: false,
+            amem: vec![],
+            aend: ez80::RAM_START,
             nex: None,
             nex_out: None,
             errors: vec![],
@@ -371,8 +384,13 @@ impl<'a> Pass<'a> {
         match l.op.as_str() {
             "opt" | "output" | "display" | "end" => {}
             "device" => {
-                if !l.args.trim().eq_ignore_ascii_case("zxspectrumnext") {
-                    self.error(format!("only DEVICE ZXSPECTRUMNEXT is supported, not `{}`", l.args));
+                if l.args.trim().eq_ignore_ascii_case("agon") {
+                    self.agon = true;
+                    if self.strict && self.amem.is_empty() {
+                        self.amem = vec![0; (ez80::RAM_END - ez80::RAM_START) as usize];
+                    }
+                } else if !l.args.trim().eq_ignore_ascii_case("zxspectrumnext") {
+                    self.error(format!("only DEVICE ZXSPECTRUMNEXT and DEVICE AGON are supported, not `{}`", l.args));
                 }
             }
             "org" => {
@@ -382,6 +400,8 @@ impl<'a> Pass<'a> {
                     self.last_write = None;
                 }
             }
+            "mmu" if self.agon => self.error("MMU: the Agon has no memory paging (DEVICE AGON)"),
+            "savenex" if self.agon => self.error("SAVENEX: an Agon program is written as a MOS executable (DEVICE AGON)"),
             "mmu" => self.mmu(&l.args),
             "db" | "defb" | "byte" | "dm" | "defm" | "dz" => {
                 for item in split_operands(&l.args) {
@@ -401,9 +421,24 @@ impl<'a> Pass<'a> {
                     self.emit(0);
                 }
             }
-            "dw" | "defw" | "word" => {
+            "dl" | "d24" | "dw24" => {
                 for item in split_operands(&l.args) {
                     let v = self.eval(&item).unwrap_or(0);
+                    if self.strict && !(-(1i64 << 23)..(1i64 << 24)).contains(&v) {
+                        self.error(format!("value {v} does not fit in 24 bits"));
+                    }
+                    for b in &(v as u32).to_le_bytes()[..3] {
+                        self.emit(*b);
+                    }
+                }
+            }
+            "dw" | "defw" | "word" => {
+                for item in split_operands(&l.args) {
+                    let mut v = self.eval(&item).unwrap_or(0);
+                    // Agon: an address in the data segment is stored as its 16-bit offset
+                    if self.agon && v >> 16 == ez80::DATA_MB as i64 {
+                        v &= 0xFFFF;
+                    }
                     if self.strict && !(-32768..=65535).contains(&v) {
                         self.error(format!("value {v} does not fit in a word"));
                     }
@@ -459,8 +494,13 @@ impl<'a> Pass<'a> {
             mn => {
                 let ops = split_operands(&l.args);
                 let ctx_view = self.view();
-                let ctx = Ctx { scope: &ctx_view, strict: self.strict };
-                match encode::encode(mn, &ops, self.line_pc, &ctx) {
+                let ctx = Ctx::z80(&ctx_view, self.strict);
+                let r = if self.agon {
+                    ez80::encode_adl(mn, &ops, self.line_pc, &ctx_view, self.strict)
+                } else {
+                    encode::encode(mn, &ops, self.line_pc, &ctx)
+                };
+                match r {
                     Ok(bytes) => {
                         for b in bytes {
                             self.emit(b);
@@ -476,6 +516,18 @@ impl<'a> Pass<'a> {
 
     /// Write one byte at `pc` through the current MMU mapping.
     fn emit(&mut self, b: u8) {
+        if self.agon {
+            if !(ez80::RAM_START..ez80::RAM_END).contains(&self.pc) {
+                self.error(format!("address ${:06X} outside the Agon's RAM ($040000-$0BFFFF)", self.pc));
+                self.pc = ez80::RAM_START;
+            }
+            if self.strict {
+                self.amem[(self.pc - ez80::RAM_START) as usize] = b;
+            }
+            self.pc += 1;
+            self.aend = self.aend.max(self.pc);
+            return;
+        }
         // crossing the end of an MMU slot guarded with `e` / `n`
         if let Some(last) = self.last_write {
             if last + 1 == self.pc && self.pc & 0x1FFF == 0 {
@@ -578,6 +630,11 @@ impl<'a> Pass<'a> {
         for &b in slice {
             self.emit(b);
         }
+    }
+
+    /// `DEVICE AGON`: the bytes from $040000 to the last one written.
+    fn agon_image(&self) -> Option<Vec<u8>> {
+        (self.agon && !self.amem.is_empty()).then(|| self.amem[..(self.aend - ez80::RAM_START) as usize].to_vec())
     }
 
     fn bank_bytes(&self, bank: u8) -> Vec<u8> {

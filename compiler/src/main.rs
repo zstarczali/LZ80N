@@ -16,6 +16,7 @@ mod peephole;
 mod prelude;
 mod pt3;
 mod runtime;
+mod runtime_agon;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -49,6 +50,19 @@ pub fn compile_main(
     base_dir: &Path,
     bank_all: bool,
 ) -> Result<String, Vec<diag::Diag>> {
+    compile_for(src, main, nex_name, optimize, base_dir, bank_all, codegen::Target::Next)
+}
+
+/// Compile for `target`: the ZX Spectrum Next (a NEX) or the Agon (a MOS executable).
+pub fn compile_for(
+    src: &str,
+    main: Option<&Path>,
+    nex_name: &str,
+    optimize: bool,
+    base_dir: &Path,
+    bank_all: bool,
+    target: codegen::Target,
+) -> Result<String, Vec<diag::Diag>> {
     let sources = include::expand(src, main, base_dir).map_err(|d| vec![d])?;
     let files = sources.files.clone();
     let name_files = |errs: Vec<diag::Diag>| -> Vec<diag::Diag> {
@@ -67,14 +81,21 @@ pub fn compile_main(
     if !reserved.is_empty() {
         return Err(name_files(reserved));
     }
-    for (used, lib_src) in [
-        (prelude::uses_sound(src), prelude::SOUND),
-        (prelude::uses_copper(src), prelude::COPPER),
-        (prelude::uses_file(src), prelude::FILE),
-        (prelude::uses_palette(src), prelude::PALETTE),
-        (prelude::uses_layer2(src), prelude::LAYER2),
-        (prelude::uses_sprites(src), prelude::SPRITES),
+    let agon = target == codegen::Target::Agon;
+    for (used, lib_src, name) in [
+        (prelude::uses_sound(src), prelude::SOUND, "sound"),
+        (prelude::uses_copper(src), prelude::COPPER, "copper"),
+        (prelude::uses_file(src), if agon { prelude::FILE_AGON } else { prelude::FILE }, "file"),
+        (prelude::uses_palette(src), prelude::PALETTE, "palette"),
+        (prelude::uses_layer2(src) || agon && prelude::uses_sprites(src), if agon { prelude::LAYER2_AGON } else { prelude::LAYER2 }, "layer2"),
+        (prelude::uses_sprites(src), if agon { prelude::SPRITES_AGON } else { prelude::SPRITES }, "sprites"),
     ] {
+        if used && agon && !prelude::AGON_MODULES.contains(&name) {
+            return Err(vec![diag::Diag::new(
+                diag::Pos::default(),
+                format!("the {name} module is not available on the Agon (yet)"),
+            )]);
+        }
         if used {
             let toks = lexer::lex(lib_src).expect("prelude lexes");
             let lib = parser::parse(toks).expect("prelude parses");
@@ -88,6 +109,7 @@ pub fn compile_main(
         file_dirs: sources.dirs,
         bank_all,
         l2_hires: src.contains("layer2_mode"),
+        target,
     };
     let out = codegen::compile(&prog, &opts).map_err(name_files)?;
     Ok(out.asm)
@@ -387,9 +409,12 @@ fn assemble_builtin(asm: &str, asm_path: &Path, nex: &Path, base_dir: &Path, sym
             return ExitCode::FAILURE;
         }
     };
-    let Some((_, bytes)) = &out.nex else {
-        eprintln!("{}: no SAVENEX in the assembly", asm_path.display());
-        return ExitCode::FAILURE;
+    let bytes = match (&out.nex, &out.bin) {
+        (Some((_, b)), _) | (None, Some(b)) => b,
+        (None, None) => {
+            eprintln!("{}: no SAVENEX (or DEVICE AGON) in the assembly", asm_path.display());
+            return ExitCode::FAILURE;
+        }
     };
     if let Err(e) = std::fs::write(nex, bytes) {
         eprintln!("{}: {e}", nex.display());
@@ -407,7 +432,7 @@ fn assemble_builtin(asm: &str, asm_path: &Path, nex: &Path, base_dir: &Path, sym
     ExitCode::SUCCESS
 }
 
-const USAGE: &str = "usage: lz80nc <input.lz80n> [-o out.nex] [-S] [-O0] [--bank-all] [--sym] [--sjasmplus PATH|auto]
+const USAGE: &str = "usage: lz80nc <input.lz80n> [-o out.nex] [--target next|agon] [-S] [-O0] [--bank-all] [--sym] [--sjasmplus PATH|auto]
        lz80nc --export-selfhost DIR
        lz80nc --help | --version";
 
@@ -421,6 +446,10 @@ usage:
 options:
   -o FILE           the NEX to write (default: the input with a .nex extension);
                     the assembly (.asm) goes next to it
+  --target next|agon
+                    the machine: the ZX Spectrum Next (default) or the Agon
+                    Light / Console8 (eZ80 ADL code in a MOS executable, .bin;
+                    text, keys, files and the language; no Next hardware)
   -S                stop after writing the assembly (.asm), no NEX
   -O0               no peephole optimisation of the generated assembly
   --bank-all        every function in its own 8K code page (to try code banking;
@@ -432,6 +461,9 @@ options:
   --sjasmplus PATH  assemble with an external SjASMPlus instead of the built-in
                     assembler (writes a .lst listing too); `auto` = $SJASMPLUS,
                     then the one next to lz80nc, then tools/sjasmplus, then the PATH
+
+An input file ending in .asm is assembled as it is (DEVICE ZXSPECTRUMNEXT or
+DEVICE AGON).
 
 `include` and `asset` paths (.png .bmp .wav .pt3 ...) are relative to the source
 file that names them.
@@ -452,6 +484,7 @@ fn main() -> ExitCode {
     let mut optimize = true;
     let mut bank_all = false;
     let mut sym = false;
+    let mut target = codegen::Target::Next;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-o" | "--sjasmplus" => {
@@ -486,6 +519,14 @@ fn main() -> ExitCode {
                 };
             }
             "-S" => asm_only = true,
+            "--target" => match args.next().as_deref() {
+                Some("next") => target = codegen::Target::Next,
+                Some("agon") => target = codegen::Target::Agon,
+                v => {
+                    eprintln!("`--target` needs `next` or `agon`, not {v:?}\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
             "-O0" => optimize = false,
             "--bank-all" => bank_all = true,
             "--sym" => sym = true,
@@ -522,11 +563,20 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let nex = output.unwrap_or_else(|| input.with_extension("nex"));
+    let ext = if target == codegen::Target::Agon { "bin" } else { "nex" };
+    let nex = output.unwrap_or_else(|| input.with_extension(ext));
+    let base_dir = input.parent().map(Path::to_path_buf).unwrap_or_default();
+    // an assembly source: assemble it as it is
+    if input.extension().is_some_and(|e| e.eq_ignore_ascii_case("asm")) && sjasm.is_none() {
+        return assemble_builtin(&src, &input, &nex, &base_dir, sym);
+    }
     let asm_path = nex.with_extension("asm");
     let nex_file = nex.file_name().unwrap().to_string_lossy().to_string();
-    let base_dir = input.parent().map(Path::to_path_buf).unwrap_or_default();
-    let asm = match compile_main(&src, Some(&input), &nex_file, optimize, &base_dir, bank_all) {
+    if target == codegen::Target::Agon && sjasm.is_some() {
+        eprintln!("--sjasmplus cannot build for the Agon (eZ80): the built-in assembler does");
+        return ExitCode::from(2);
+    }
+    let asm = match compile_for(&src, Some(&input), &nex_file, optimize, &base_dir, bank_all, target) {
         Ok(a) => a,
         Err(errs) => {
             for d in &errs {
@@ -577,6 +627,9 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_agon;
 
 #[cfg(test)]
 mod emu;

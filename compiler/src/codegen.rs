@@ -125,6 +125,16 @@ enum Rhs {
     Imm(i64),
 }
 
+/// The machine the program is compiled for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Target {
+    /// ZX Spectrum Next: Z80N code in a NEX file
+    #[default]
+    Next,
+    /// Agon Light / Console8: eZ80 ADL code in a MOS executable (.bin)
+    Agon,
+}
+
 #[derive(Default)]
 pub struct Options {
     pub nex_name: String,
@@ -138,6 +148,7 @@ pub struct Options {
     /// The program switches Layer 2 to 320x256 / 640x256: its two buffers
     /// take banks 8-17, so pictures and `far` data start at bank 18.
     pub l2_hires: bool,
+    pub target: Target,
 }
 
 pub struct Output {
@@ -145,6 +156,16 @@ pub struct Output {
 }
 
 pub fn compile(prog: &Program, opts: &Options) -> Result<Output, Vec<Diag>> {
+    if opts.target == Target::Agon {
+        // no banking: ADL code can be anywhere in the 512K RAM
+        let mut g = Gen { agon: true, ..Gen::default() };
+        g.run(prog, opts);
+        if !g.errors.is_empty() {
+            return Err(g.errors);
+        }
+        g.expand_recursion();
+        return Ok(Output { asm: g.finish_agon(opts) });
+    }
     let build = |outline: bool| -> Result<String, Vec<Diag>> {
         let mut g = Gen { outline, ..Gen::default() };
         g.run(prog, opts);
@@ -165,6 +186,8 @@ pub fn compile(prog: &Program, opts: &Options) -> Result<Output, Vec<Diag>> {
 
 #[derive(Default)]
 struct Gen {
+    /// compiling for the Agon (eZ80 ADL, MOS, VDP)
+    agon: bool,
     /// move big statements of the main program into hidden functions
     outline: bool,
     outlined: u32,
@@ -224,6 +247,13 @@ struct Gen {
     /// .pt3 music is used
     uses_music: bool,
 }
+
+/// Built-in functions of the Next hardware that the Agon target lacks (so far).
+const AGON_MISSING: &[&str] = &[
+    "border", "cpu_speed", "kempston", "ay_write", "dma_copy", "dma_fill", "draw_image", "draw_image_part",
+    "image_width", "image_height", "sample_play", "sample_loop", "sample_playing", "sample_stop",
+    "music_play", "music_once", "music_playing", "music_stop",
+];
 
 const INTRINSICS: &[&str] = &[
     "print", "write", "vsync", "border", "sprite_load", "memory", "nextreg", "port",
@@ -345,9 +375,39 @@ pub(crate) fn builtin_consts() -> Vec<(String, i64)> {
 /// Code that saves (`save`) or restores a static frame on the stack.
 /// Saving checks for a stack overflow first. Restoring keeps the return
 /// value (A, HL) in the shadow registers.
-fn frame_code(frame: &[(String, u32)], save: bool) -> String {
+fn frame_code(frame: &[(String, u32)], save: bool, agon: bool) -> String {
     let mut s = String::new();
     let total: u32 = frame.iter().map(|f| if f.1 <= 2 { 2 } else { f.1 }).sum();
+    if agon {
+        // eZ80 ADL: SPL moves by 3 bytes an entry; SP arithmetic is 24-bit
+        // (ld.lil), the copies are 16-bit within the data segment
+        if save {
+            let _ = writeln!(s, "    ; save the frame for a recursive call");
+            let _ = writeln!(s, "    ld.lil hl,-({total}*2+64)\n    add hl,sp\n    ld de,__stack_bottom\n    or a\n    sbc hl,de\n    jp c,rt_stack_overflow");
+            for (l, n) in frame {
+                match n {
+                    1 => { let _ = writeln!(s, "    ld a,({l})\n    push af"); }
+                    2 => { let _ = writeln!(s, "    ld hl,({l})\n    push hl"); }
+                    _ => {
+                        let _ = writeln!(s, "    ld.lil hl,-{n}\n    add hl,sp\n    ld sp,hl\n    ex de,hl\n    ld hl,{l}\n    ld bc,{n}\n    ldir");
+                    }
+                }
+            }
+        } else {
+            let _ = writeln!(s, "    ; restore the frame after a recursive call\n    ex af,af'\n    exx");
+            for (l, n) in frame.iter().rev() {
+                match n {
+                    1 => { let _ = writeln!(s, "    pop af\n    ld ({l}),a"); }
+                    2 => { let _ = writeln!(s, "    pop hl\n    ld ({l}),hl"); }
+                    _ => {
+                        let _ = writeln!(s, "    ld.lil hl,0\n    add hl,sp\n    ld de,{l}\n    ld bc,{n}\n    ldir\n    ld.lil hl,{n}\n    add hl,sp\n    ld sp,hl");
+                    }
+                }
+            }
+            let _ = writeln!(s, "    exx\n    ex af,af'");
+        }
+        return s;
+    }
     if save {
         let _ = writeln!(s, "    ; save the frame for a recursive call ({total} bytes)");
         let _ = writeln!(s, "    ld hl,-({total}+64)\n    add hl,sp\n    ld de,__program_end\n    or a\n    sbc hl,de\n    jp c,rt_stack_overflow");
@@ -725,6 +785,7 @@ impl Gen {
 
     // ----------------------------------------------------------- top level
     fn run(&mut self, prog: &Program, opts: &Options) {
+        self.agon = opts.target == Target::Agon;
         self.base_dir = opts.base_dir.clone();
         self.file_dirs = opts.file_dirs.clone();
         self.first_page = if opts.l2_hires { 36 } else { 28 };
@@ -838,6 +899,10 @@ impl Gen {
         // relative to the file that declares the asset
         let full = self.file_dirs.get(pos.file as usize).unwrap_or(&self.base_dir).join(path);
         let label = format!("a_{name}");
+        let ext = |x: &str| full.extension().is_some_and(|e| e.eq_ignore_ascii_case(x));
+        if self.agon && (image || ext("pt3") || ext("wav")) {
+            return Err(Diag::new(pos, "pictures, .pt3 music and .wav samples are not available on the Agon yet"));
+        }
         if image {
             let img = crate::assets::load_image(&full).map_err(|e| Diag::new(pos, e))?;
             // pictures live in 8K pages from 28 (16K bank 14) upwards, above
@@ -888,7 +953,13 @@ impl Gen {
             self.globals.insert(name.to_string(), Sym::Asset { label, patterns: None, image: None, sample: true, music: false });
             return Ok(());
         }
-        let a = crate::assets::load(&full).map_err(|e| Diag::new(pos, e))?;
+        let mut a = crate::assets::load(&full).map_err(|e| Diag::new(pos, e))?;
+        if self.agon && a.patterns.is_some() {
+            // sprite patterns: RRRGGGBB -> the VDP's RGBA2222 (ABBGGRR), TRANSPARENT -> alpha 0
+            for b in a.bytes.iter_mut() {
+                *b = if *b == 0xE3 { 0 } else { 0xC0 | (*b & 3) << 4 | (*b >> 3 & 3) << 2 | *b >> 6 };
+            }
+        }
         self.assets.push((label.clone(), a.bytes));
         self.globals.insert(name.to_string(), Sym::Asset { label, patterns: a.patterns, image: None, sample: false, music: false });
         Ok(())
@@ -905,6 +976,9 @@ impl Gen {
     }
 
     fn declare_far(&mut self, s: &Stmt, noinit: bool) -> R<()> {
+        if self.agon {
+            return Err(Diag::new(s.pos, "`far` arrays are not available on the Agon yet"));
+        }
         let StmtKind::VarDecl { ty: Some(tr), name, array, init, .. } = &s.kind else { unreachable!() };
         self.check_new_name(name, s.pos)?;
         let ty = match self.resolve_type(tr, s.pos)? {
@@ -1591,6 +1665,9 @@ impl Gen {
     }
 
     fn declare_interrupt(&mut self, line: Option<&Expr>, pos: Pos) -> R<()> {
+        if self.agon {
+            return Err(Diag::new(pos, "interrupt handlers are not available on the Agon yet"));
+        }
         let n = match line {
             None => None,
             Some(e) => match self.const_eval(e) {
@@ -2225,6 +2302,9 @@ impl Gen {
                 None => Err(Diag::new(e.pos, format!("undefined variable `{n}`"))),
             },
             ExprKind::Index(b, _) => {
+                if self.agon && (Self::is_hw(e, "nextreg") || Self::is_hw(e, "port")) {
+                    return Err(Diag::new(e.pos, "`nextreg[...]` and `port[...]` are ZX Spectrum Next hardware: not available on the Agon"));
+                }
                 if Self::is_hw(e, "memory") || Self::is_hw(e, "nextreg") || Self::is_hw(e, "port") {
                     return Ok(Obj::new(Lay::Prim(Ty::Byte), None));
                 }
@@ -4739,6 +4819,9 @@ impl Gen {
             }
             return Ok(Some(target));
         }
+        if self.agon && AGON_MISSING.contains(&name) && !self.funcs.contains_key(name) {
+            return Err(Diag::new(pos, format!("`{name}` is not available on the Agon (yet)")));
+        }
         match name {
             "print" | "write" => {
                 let is_print = name == "print";
@@ -5149,6 +5232,8 @@ impl Gen {
                     if !(0..64).contains(&k) || k % 8 > 4 {
                         return Err(Diag::new(args[0].pos, "invalid key code (use the KEY_ constants)"));
                     }
+                }
+                if let (Some(k), false) = (self.const_eval(&args[0]), self.agon) {
                     let row = 0xFF ^ (1 << (k / 8));
                     self.e(&format!("ld a,{row}"));
                     self.e("in a,($fe)");
@@ -5292,7 +5377,7 @@ impl Gen {
             }
             "frames" => {
                 argc(0)?;
-                self.e("ld hl,(rt_frames)");
+                self.e(if self.agon { "call rt_frames_get" } else { "ld hl,(rt_frames)" });
                 return Ok(Some(Ty::Word));
             }
             "cls" => {
@@ -5497,7 +5582,7 @@ impl Gen {
                 }
                 let Some(frame) = self.frames.get(caller) else { continue };
                 used = true;
-                out.push_str(&frame_code(frame, save));
+                out.push_str(&frame_code(frame, save, self.agon));
             }
             out
         };
@@ -5710,6 +5795,76 @@ impl Gen {
 }
 
 impl Gen {
+    /// The Agon program: a MOS executable at $040000. The runtime, the data
+    /// and the stack form the 64K data segment; the code follows them and
+    /// may run past its end.
+    fn finish_agon(&self, opts: &Options) -> String {
+        use crate::runtime_agon as rt;
+        let code = if opts.optimize { peephole::optimize(&self.code) } else { self.code.clone() };
+        let mut out = String::new();
+        let _ = writeln!(out, "; Generated by lz80nc {} (LZ80N compiler, Agon) -- do not edit", env!("CARGO_PKG_VERSION"));
+        out.push_str("    DEVICE AGON\n    ORG $040000\n\n");
+        // layer2_flip: a double-buffered screen mode
+        let uses = |what: &str| code.contains(what) || self.fn_chunks.iter().any(|c| c.2.contains(what));
+        let flips = uses("call rt_l2_flip");
+        let sprites = uses("rt_spr_") || uses("rt_sprite_upload");
+        let _ = writeln!(out, "RT_L2_DBL equ {}\n", flips as u8);
+        out.push_str(rt::STARTUP);
+        out.push_str(&rt::runtime());
+        if sprites {
+            out.push_str(rt::SPR);
+        }
+        if self.uses_recursion {
+            out.push_str(rt::RECURSION);
+        }
+        if self.uses_long {
+            out.push_str(&runtime::long_for(true));
+        }
+        if self.uses_notes {
+            out.push_str(&notes_asm());
+        }
+        if self.uses_trig {
+            out.push_str(&trig_asm());
+        }
+        out.push_str("\n; ---- data ----\n");
+        out.push_str(rt::DATA);
+        if sprites {
+            out.push_str(rt::SPR_DATA);
+        }
+        let mut strings: Vec<_> = self.strings.iter().collect();
+        strings.sort_by(|a, b| a.1.cmp(b.1));
+        for (s, l) in strings {
+            let bytes: Vec<String> = s.bytes().chain(std::iter::once(0)).map(|b| b.to_string()).collect();
+            let _ = writeln!(out, "{l}: db {}", bytes.join(","));
+        }
+        let mut ps: Vec<_> = self.pstrings.iter().collect();
+        ps.sort_by(|a, b| a.1.cmp(b.1));
+        for (s, l) in ps {
+            let mut bytes = vec![s.len().to_string()];
+            bytes.extend(s.bytes().map(|b| b.to_string()));
+            let _ = writeln!(out, "{l}: db {}", bytes.join(","));
+        }
+        for (l, bytes) in &self.assets {
+            let _ = writeln!(out, "{l}:");
+            for chunk in bytes.chunks(16) {
+                let row: Vec<String> = chunk.iter().map(|b| b.to_string()).collect();
+                let _ = writeln!(out, "    db {}", row.join(","));
+            }
+        }
+        out.push_str(&self.data);
+        let _ = write!(
+            out,
+            "\n__stack_bottom:\n    ds {}\n__stack_top:\n    ASSERT __stack_top <= $050000, \"the data (variables, arrays, strings) and the stack do not fit in the 64K data segment\"\n\n; ---- main program ----\n__main:\n",
+            rt::STACK_SIZE
+        );
+        out.push_str(&code);
+        for (_, _, chunk) in &self.fn_chunks {
+            out.push_str(&if opts.optimize { peephole::optimize(chunk) } else { chunk.clone() });
+        }
+        out.push_str("\n__program_end:\n");
+        split_data_lines(&out)
+    }
+
     /// Banked data: each 8K page assembled into MMU slot 1 at $2000.
     /// All-zero pages are not stored (SAVENEX skips empty banks, which then
     /// hold whatever was in memory); `rt_far_zero` clears them at startup.
