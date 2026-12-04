@@ -1820,7 +1820,15 @@ end
 "#;
 
 /// Standard modules that the Agon target has.
-pub const AGON_MODULES: &[&str] = &["file", "layer2", "sprites"];
+pub const AGON_MODULES: &[&str] = &["file", "layer2", "sprites", "sound"];
+
+/// The sound module on the Agon: the Next's, without switching on the
+/// TurboSound chips (the AY registers are mapped to VDP audio channels).
+pub fn sound_agon() -> String {
+    let s = SOUND.replace("nextreg[0x08] = nextreg[0x08] & 0x7F | 0x02    -- TurboSound: all three AY chips\n", "");
+    assert!(s.len() < SOUND.len(), "the TurboSound line of SOUND");
+    s
+}
 
 /// Sprites on the Agon: the same `Sprite` class and `sprite[0..127]` as on
 /// the Next, shown by the VDP. Coordinates are the Next's: with L2_256 the

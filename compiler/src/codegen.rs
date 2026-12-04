@@ -250,7 +250,7 @@ struct Gen {
 
 /// Built-in functions of the Next hardware that the Agon target lacks (so far).
 const AGON_MISSING: &[&str] = &[
-    "border", "cpu_speed", "kempston", "ay_write", "dma_copy", "dma_fill", "draw_image", "draw_image_part",
+    "border", "cpu_speed", "kempston", "draw_image", "draw_image_part",
     "image_width", "image_height", "sample_play", "sample_loop", "sample_playing", "sample_stop",
     "music_play", "music_once", "music_playing", "music_stop",
 ];
@@ -5814,6 +5814,17 @@ impl Gen {
         if sprites {
             out.push_str(rt::SPR);
         }
+        let sound = uses("call rt_ay_write");
+        if sound {
+            out.push_str(rt::SND);
+        }
+        // the sound module's driver runs from vsync
+        match self.funcs.get("sound_tick") {
+            Some(f) if sound => {
+                let _ = writeln!(out, "rt_snd_hook:\n    jp rt_snd_run\nrt_snd_tick:\n    jp {}\n", f.label);
+            }
+            _ => out.push_str("rt_snd_hook:\n    ret\n"),
+        }
         if self.uses_recursion {
             out.push_str(rt::RECURSION);
         }
@@ -5828,8 +5839,12 @@ impl Gen {
         }
         out.push_str("\n; ---- data ----\n");
         out.push_str(rt::DATA);
+        out.push_str(if flips { rt::TSH_DATA } else { rt::TSH_NONE });
         if sprites {
             out.push_str(rt::SPR_DATA);
+        }
+        if sound {
+            out.push_str(rt::SND_DATA);
         }
         let mut strings: Vec<_> = self.strings.iter().collect();
         strings.sort_by(|a, b| a.1.cmp(b.1));

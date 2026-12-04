@@ -116,7 +116,7 @@ fn next_hardware_errors() {
         ("border(1)", "`border` is not available on the Agon"),
         ("nextreg[7] = 3", "Next hardware: not available on the Agon"),
         ("byte x = port[254]", "Next hardware: not available on the Agon"),
-        ("beep(1, 2)", "the sound module is not available on the Agon"),
+        ("copper_start()", "the copper module is not available on the Agon"),
         ("cpu_speed(3)", "`cpu_speed` is not available on the Agon"),
         ("far byte big[100]", "`far` arrays are not available on the Agon"),
         ("interrupt frame\n    print(1)\nend", "interrupt handlers are not available on the Agon"),
@@ -181,6 +181,28 @@ sprite[3].hide()
     );
     assert!(syms.contains_key("rt_spr_update"));
     assert!(syms.contains_key("rt_l2_setmode"), "sprites need the graphics mode");
+}
+
+/// Sound: the AY registers go to VDP audio channels; the driver runs from vsync.
+#[test]
+fn sound_module() {
+    let (_, syms) = build(
+        r#"
+play_loop(0, "o4 l10 c d e f g")
+beep(3, 57, 20)
+tone(4, 200)
+noise(7, 10)
+volume(7, 15)
+ay_write(0, 8, 12)
+byte buf[10]
+dma_fill(addr(buf[0]), 10, 7)
+dma_copy(addr(buf[0]), addr(buf[5]), 5)
+while playing(0) do vsync() end
+sound_off(4)
+"#,
+    );
+    assert!(syms.contains_key("rt_snd_run"), "vsync runs the sound driver");
+    assert!(syms.contains_key("rt_ay_voice"));
 }
 
 /// Inline asm is Z80 code: the assembler gives it `.SIS` like the rest.

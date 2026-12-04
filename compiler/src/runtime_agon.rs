@@ -147,10 +147,18 @@ rt_putc:
 .bad:
     ld a,'?'
 .ok:
+    ld (rt_tsh_ch),a
+    ld a,(rt_tsh_on)
+    or a
+    call nz,rt_tsh_put
+    ld a,(rt_tsh_ch)
     rst.lis $10
     ret
 
 rt_newline:
+    ld a,(rt_tsh_on)
+    or a
+    call nz,rt_tsh_nl
     ld a,13
     rst.lis $10
     ld a,10
@@ -163,7 +171,12 @@ rt_cls:
     xor a
     ld (rt_row),a
     ld (rt_col),a
-    ret
+    ld (rt_tcx),a
+    ld (rt_tcy),a
+    ld a,(rt_tsh_on)
+    or a
+    ret z
+    jp rt_tsh_cls
 
 ; A = row (the column follows with rt_set_col)
 rt_set_row:
@@ -173,6 +186,9 @@ rt_set_row:
 ; A = column: VDU 31, column, row
 rt_set_col:
     ld (rt_col),a
+    ld (rt_tcx),a
+    ld a,(rt_row)
+    ld (rt_tcy),a
     ld a,31
     rst.lis $10
     ld a,(rt_col)
@@ -196,6 +212,7 @@ rt_set_ink:
     ld a,17
     rst.lis $10
     ld a,(hl)
+    ld (rt_tink),a
     rst.lis $10
     ret
 ; Spectrum colours (black, blue, red, magenta, green, cyan, yellow, white)
@@ -240,7 +257,7 @@ rt_vsync:
     pop ix
     ld a,(rt_spr_dirty)
     or a
-    ret z
+    jp z,rt_snd_hook
     xor a
     ld (rt_spr_dirty),a
     ld a,23                 ; VDU 23,27,15: the sprites' changes on screen
@@ -249,6 +266,32 @@ rt_vsync:
     rst.lis $10
     ld a,15
     rst.lis $10
+    jp rt_snd_hook
+
+; HL = source, DE = destination, BC = length (the Next's DMA copy)
+rt_dma_copy:
+    ld a,b
+    or c
+    ret z
+    ldir
+    ret
+
+; DE = destination, BC = length, A = value
+rt_dma_fill:
+    ld h,a
+    ld a,b
+    or c
+    ret z
+    ld a,h
+    ld (de),a
+    dec bc
+    ld a,b
+    or c
+    ret z
+    ld h,d
+    ld l,e
+    inc de
+    ldir
     ret
 
 ; HL = frames since the start (sysvar_time / 2, 16 bits)
@@ -520,6 +563,9 @@ rt_l2_clear:
 
 ; show the buffer drawn into (double-buffered modes; else wait for VSYNC)
 rt_l2_flip:
+    ld a,(rt_tsh_on)
+    or a
+    call nz,rt_tsh_draw
     ld a,23
     rst.lis $10
     xor a
@@ -578,6 +624,18 @@ rt_l2_setmode:
     jr c,.pal
     ld a,1
     ld (rt_gfx),a           ; text colours from the RGB222 palette now
+    ld a,23                 ; VDU 23,16,1,&FE: scroll protection (no scroll
+    rst.lis $10             ; before a character in the last column)
+    ld a,16
+    rst.lis $10
+    ld a,1
+    rst.lis $10
+    ld a,$FE
+    rst.lis $10
+    ld a,c                  ; double-buffered: the text is redrawn at each flip
+    rlca
+    and 1
+    ld (rt_tsh_on),a
     ld a,(rt_l2mode)        ; 15 bytes a mode in rt_l2_modes
     ld e,a
     add a,a
@@ -594,6 +652,13 @@ rt_l2_setmode:
     ld d,(hl)
     inc hl
     ld (rt_l2wid),de
+    ld a,(rt_l2mode)        ; 40 or 80 columns
+    cp 2
+    ld a,40
+    jr nz,.c
+    ld a,80
+.c:
+    ld (rt_tcols),a
     ld a,(hl)
     inc hl
     ld (rt_l2hmax),a
@@ -617,6 +682,186 @@ rt_l2_setmode:
     ld a,15
     call rt_set_ink
     jp rt_cls
+; ---- the text of a double-buffered screen ----
+; The VDP draws text into the buffer being drawn, so in a double-buffered
+; mode the text is kept in rt_tsh_chars / rt_tsh_inks (80x30 each) and
+; drawn again before every flip, over the graphics (as the Next's text
+; layer). rt_tcx / rt_tcy follow the text cursor; rt_tcx = columns means
+; "wrap before the next character" (scroll protection).
+
+; HL = rt_tcy * 80 + rt_tcx (rows are 80 bytes apart in every mode)
+rt_tsh_off:
+    ld a,(rt_tcy)
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl               ; * 16
+    ld d,h
+    ld e,l
+    add hl,hl
+    add hl,hl               ; * 64
+    add hl,de               ; * 80
+    ld d,0
+    ld a,(rt_tcx)
+    ld e,a
+    add hl,de
+    ret
+
+; the character in rt_tsh_ch, in ink rt_tink, at the cursor
+rt_tsh_put:
+    push bc
+    push de
+    push hl
+    ld a,(rt_tcols)
+    ld b,a
+    ld a,(rt_tcx)
+    cp b
+    call nc,rt_tsh_nl0
+    call rt_tsh_off
+    ld de,rt_tsh_chars
+    add hl,de
+    ld a,(rt_tsh_ch)
+    ld (hl),a
+    ld de,rt_tsh_inks - rt_tsh_chars
+    add hl,de
+    ld a,(rt_tink)
+    ld (hl),a
+    ld hl,rt_tcx
+    inc (hl)
+    pop hl
+    pop de
+    pop bc
+    ret
+
+; a new line: column 0, the next row; the text scrolls below the last row
+rt_tsh_nl:
+    push bc
+    push de
+    push hl
+    call rt_tsh_nl0
+    pop hl
+    pop de
+    pop bc
+    ret
+rt_tsh_nl0:
+    xor a
+    ld (rt_tcx),a
+    ld a,(rt_tcy)
+    inc a
+    cp 30
+    jr nc,.scroll
+    ld (rt_tcy),a
+    ret
+.scroll:
+    ld hl,rt_tsh_chars + 80
+    ld de,rt_tsh_chars
+    ld bc,29 * 80
+    ldir
+    ld hl,rt_tsh_inks + 80
+    ld de,rt_tsh_inks
+    ld bc,29 * 80
+    ldir
+    ld hl,rt_tsh_chars + 29 * 80   ; the last row: spaces
+    ld b,80
+.sp:
+    ld (hl),' '
+    inc hl
+    djnz .sp
+    ret
+
+rt_tsh_cls:
+    ld hl,rt_tsh_chars
+    ld de,rt_tsh_chars + 1
+    ld bc,RT_TSH_SIZE - 1
+    ld (hl),' '
+    ldir
+    ret
+
+; draw the kept text (VDU 31 at the start of every run, VDU 17 when the
+; ink changes), then put the cursor and the ink back
+rt_tsh_draw:
+    ld a,$FF
+    ld (rt_tsh_ink),a
+    ld hl,rt_tsh_chars
+    ld b,0                  ; row
+.row:
+    ld c,0                  ; column
+    ld a,1
+    ld (rt_tsh_run),a       ; 1: a new run starts at the next character
+.col:
+    ld a,(hl)
+    cp ' '
+    jr nz,.ch
+    ld a,1
+    ld (rt_tsh_run),a
+    jr .next
+.ch:
+    push hl
+    ld de,rt_tsh_inks - rt_tsh_chars
+    add hl,de
+    ld a,(rt_tsh_ink)
+    cp (hl)
+    jr z,.ink
+    ld a,(hl)
+    ld (rt_tsh_ink),a
+    ld a,17
+    rst.lis $10
+    ld a,(hl)
+    rst.lis $10
+.ink:
+    pop hl
+    ld a,(rt_tsh_run)
+    or a
+    jr z,.put
+    xor a
+    ld (rt_tsh_run),a
+    ld a,31
+    rst.lis $10
+    ld a,c
+    rst.lis $10
+    ld a,b
+    rst.lis $10
+.put:
+    ld a,(hl)
+    rst.lis $10
+.next:
+    inc hl
+    inc c
+    ld a,(rt_tcols)
+    cp c
+    jr nz,.col
+    push de                 ; skip the unused part of a 40-column row
+    ld de,80
+    sub e
+    neg
+    ld e,a
+    add hl,de
+    pop de
+    inc b
+    ld a,b
+    cp 30
+    jr c,.row
+    ld a,17
+    rst.lis $10
+    ld a,(rt_tink)
+    rst.lis $10
+    ld a,31
+    rst.lis $10
+    ld a,(rt_tcols)
+    ld b,a
+    ld a,(rt_tcx)
+    cp b
+    jr c,.x
+    ld a,b
+    dec a
+.x:
+    rst.lis $10
+    ld a,(rt_tcy)
+    rst.lis $10
+    ret
+
 ; width, height - 1, graphics origin x, y, viewport left, bottom, right, top
 ; (15 bytes a mode)
 rt_l2_modes:
@@ -1140,6 +1385,295 @@ rt_spr_refresh:
     jp rt_spr_cmd
 "#;
 
+/// Sound: the Next's AY registers on VDP audio channels 0..8 (channel =
+/// chip * 3 + voice). `rt_ay_write` keeps the registers and sends each
+/// channel's waveform (square / noise), frequency and volume when they
+/// change. The sound module's `sound_tick` runs from `vsync`, once for
+/// every frame since its last run (the VDP stream cannot be used from an
+/// interrupt).
+pub const SND: &str = r#"
+; ---- sound (VDP audio) ----
+; D = chip, A = register, E = value
+rt_ay_write:
+    ld c,a
+    ld a,(rt_ay_on)
+    or a
+    call z,rt_ay_init
+    ld a,d
+    cp 3
+    ret nc
+    ld a,c
+    and 15
+    ld c,a
+    ld a,d
+    add a,a
+    add a,a
+    add a,a
+    add a,a
+    add a,c
+    ld l,a
+    ld h,0
+    push de
+    ld de,rt_ay_regs
+    add hl,de
+    pop de
+    ld (hl),e
+    ld a,c
+    cp 6
+    jr c,.period
+    cp 8
+    jr c,.all               ; noise period, mixer: every voice of the chip
+    cp 11
+    ret nc
+    sub 8
+    ld b,a
+    jr rt_ay_voice
+.period:
+    srl a
+    ld b,a
+    jr rt_ay_voice
+.all:
+    ld b,0
+    call rt_ay_voice
+    ld b,1
+    call rt_ay_voice
+    ld b,2
+    ; fall through
+
+; D = chip, B = voice (0..2): send the channel's changes (BC, DE preserved)
+rt_ay_voice:
+    push de
+    push bc
+    ld a,d
+    add a,a
+    add a,d
+    add a,b
+    ld (rt_snd_ch),a        ; channel = chip * 3 + voice
+    ld a,d
+    add a,a
+    add a,a
+    add a,a
+    add a,a
+    ld l,a
+    ld h,0
+    ld de,rt_ay_regs
+    add hl,de
+    push hl                 ; the chip's registers
+    ld de,7
+    add hl,de
+    ld a,(hl)               ; mixer >> voice: bit 0 tone off, bit 3 noise off
+    inc b
+    jr .m2
+.m1:
+    rrca
+.m2:
+    djnz .m1
+    ld c,a
+    pop hl
+    pop de                  ; (the saved BC: D = voice)
+    push de
+    push hl
+    ld a,8
+    add a,d
+    ld e,a
+    ld d,0
+    add hl,de
+    ld a,(hl)
+    and 15
+    ld e,a                  ; E = volume
+    ld a,c
+    and 9
+    cp 9
+    jr nz,.on
+    ld e,0                  ; neither tone nor noise
+.on:
+    ld a,e
+    ld (rt_snd_v),a
+    ld a,c
+    and 1
+    jr z,.w                 ; tone: square wave (0)
+    ld a,4                  ; noise
+.w:
+    ld (rt_snd_w),a
+    pop hl
+    pop de
+    push de
+    or a
+    jr nz,.np
+    ld a,d                  ; tone period: registers 2v, 2v+1
+    add a,a
+    ld e,a
+    ld d,0
+    add hl,de
+    ld e,(hl)
+    inc hl
+    ld a,(hl)
+    and 15
+    ld d,a
+    jr .fr
+.np:
+    ld de,6                 ; noise period
+    add hl,de
+    ld a,(hl)
+    and 31
+    ld e,a
+    ld d,0
+.fr:
+    ld a,d                  ; frequency = 109375 / period (~ 2 * (54687 / period))
+    or e
+    jr nz,.p1
+    inc e
+.p1:
+    ld hl,54687
+    call rt_divu16
+    add hl,hl
+    ld (rt_snd_f),hl
+    ld a,(rt_snd_ch)        ; waveform changed?
+    ld e,a
+    ld d,0
+    ld hl,rt_snd_lw
+    add hl,de
+    ld a,(rt_snd_w)
+    cp (hl)
+    jr z,.sw
+    ld (hl),a
+    ld a,4
+    call rt_snd_cmd
+    ld a,(rt_snd_w)
+    rst.lis $10
+.sw:
+    ld a,(rt_snd_ch)        ; frequency changed?
+    ld l,a
+    ld h,0
+    add hl,hl
+    ld de,rt_snd_lf
+    add hl,de
+    ld de,(rt_snd_f)
+    ld a,(hl)
+    cp e
+    jr nz,.cf
+    inc hl
+    ld a,(hl)
+    cp d
+    jr z,.sf
+    dec hl
+.cf:
+    ld (hl),e
+    inc hl
+    ld (hl),d
+    ld a,3
+    call rt_snd_cmd
+    ld hl,(rt_snd_f)
+    call rt_vdu16
+.sf:
+    ld a,(rt_snd_ch)        ; volume changed?
+    ld e,a
+    ld d,0
+    ld hl,rt_snd_lv
+    add hl,de
+    ld a,(rt_snd_v)
+    cp (hl)
+    jr z,.sv
+    ld (hl),a
+    ld a,2
+    call rt_snd_cmd
+    ld a,(rt_snd_v)
+    ld e,a
+    ld d,0
+    ld hl,rt_ay_vol
+    add hl,de
+    ld a,(hl)
+    rst.lis $10
+.sv:
+    pop bc
+    pop de
+    ret
+
+; VDU 23,0,&85,(rt_snd_ch),A: an audio command (BC, DE, HL preserved)
+rt_snd_cmd:
+    push af
+    ld a,23
+    rst.lis $10
+    xor a
+    rst.lis $10
+    ld a,$85
+    rst.lis $10
+    ld a,(rt_snd_ch)
+    rst.lis $10
+    pop af
+    rst.lis $10
+    ret
+
+; the first AY write: channels 0..8 on, nothing sent yet (BC, DE preserved)
+rt_ay_init:
+    push bc
+    push de
+    ld a,1
+    ld (rt_ay_on),a
+    ld b,0
+.e:
+    ld a,b
+    ld (rt_snd_ch),a
+    ld a,8                  ; enable the channel
+    call rt_snd_cmd
+    inc b
+    ld a,b
+    cp 9
+    jr c,.e
+    ld hl,rt_snd_lw
+    ld b,9 + 9 + 18
+.u:
+    ld (hl),$FE             ; (never sent: the first value always goes)
+    inc hl
+    djnz .u
+    pop de
+    pop bc
+    ret
+
+; from rt_vsync: sound_tick once for every frame since the last time (at most 8)
+rt_snd_run:
+    call rt_frames_get
+    ld de,(rt_snd_last)
+    ld (rt_snd_last),hl
+    or a
+    sbc hl,de
+    ld a,h
+    or a
+    jr nz,.cap
+    ld a,l
+    cp 9
+    jr c,.n
+.cap:
+    ld a,8
+.n:
+    or a
+    ret z
+.l:
+    push af
+    call rt_snd_tick
+    pop af
+    dec a
+    jr nz,.l
+    ret
+
+; AY volume 0..15 (about 3 dB a step) -> VDP volume 0..127
+rt_ay_vol:  db 0,1,2,2,3,4,6,8,12,17,24,34,48,68,96,127
+"#;
+
+/// Sound work areas.
+pub const SND_DATA: &str = r#"
+rt_ay_on:   db 0
+rt_ay_regs: ds 48           ; 3 chips x 16 registers
+rt_snd_ch:  db 0
+rt_snd_w:   db 0
+rt_snd_v:   db 0
+rt_snd_f:   dw 0
+rt_snd_last: dw 0
+rt_snd_lw:  ds 9            ; what each channel was last sent
+rt_snd_lv:  ds 9
+rt_snd_lf:  ds 18
+"#;
+
 /// Variables of the runtime (in the data segment).
 pub const DATA: &str = r#"
 rt_s_true:  db "true",0
@@ -1159,6 +1693,28 @@ rt_l2mode:  db 0
 rt_l2wid:   dw 0
 rt_l2hmax:  db 0
 rt_spr_dirty: db 0          ; sprites changed since the last VDU 23,27,15
+rt_tsh_on:  db 0            ; 1: the text is kept for a double-buffered screen
+rt_tsh_ch:  db 0
+rt_tsh_ink: db 0
+rt_tsh_run: db 0
+rt_tink:    db 15
+rt_tcx:     db 0
+rt_tcy:     db 0
+rt_tcols:   db 40
+"#;
+
+/// The text of a double-buffered screen (programs that use `layer2_flip`).
+pub const TSH_DATA: &str = r#"
+RT_TSH_SIZE equ 80 * 30
+rt_tsh_chars: ds RT_TSH_SIZE, ' '
+rt_tsh_inks:  ds RT_TSH_SIZE
+"#;
+
+/// Without `layer2_flip` the text is never kept.
+pub const TSH_NONE: &str = r#"
+RT_TSH_SIZE equ 0
+rt_tsh_chars equ 0
+rt_tsh_inks equ 0
 "#;
 
 /// Sprite work areas (only in programs that use sprites).

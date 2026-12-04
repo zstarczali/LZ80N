@@ -82,8 +82,9 @@ pub fn compile_for(
         return Err(name_files(reserved));
     }
     let agon = target == codegen::Target::Agon;
+    let sound_agon = prelude::sound_agon();
     for (used, lib_src, name) in [
-        (prelude::uses_sound(src), prelude::SOUND, "sound"),
+        (prelude::uses_sound(src), if agon { sound_agon.as_str() } else { prelude::SOUND }, "sound"),
         (prelude::uses_copper(src), prelude::COPPER, "copper"),
         (prelude::uses_file(src), if agon { prelude::FILE_AGON } else { prelude::FILE }, "file"),
         (prelude::uses_palette(src), prelude::PALETTE, "palette"),
