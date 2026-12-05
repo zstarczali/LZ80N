@@ -83,8 +83,83 @@ rt_exit:
     pop de
     pop bc
     pop af
-    ld hl,0                 ; no error
+    ld.lil hl,0             ; no error (all 24 bits: MOS 3 reports HL)
     ret
+
+; Start the program in the file HL (LZ80N string) in place of this one, as
+; if MOS had started it: a small routine copied to RT_TR (above the
+; programs: $0AF000..$0AFFFF is kept for it) leaves this program as rt_exit does, loads the file to
+; $040000 (mos_load) and jumps there. A load error goes back to MOS.
+RT_TR       equ $0AF000
+RT_TR_SP    equ RT_TR + $80     ; MOS's SP when this program started
+RT_TR_ARGS  equ RT_TR + $8F     ; (no arguments: an empty string)
+RT_TR_NAME  equ RT_TR + $90
+rt_run:
+    ld a,(hl)               ; the name, as a C string
+    or a
+    ret z
+    inc hl
+    call rt_hl24
+    ld.lil bc,0
+    ld c,a
+    ld.lil de,RT_TR_NAME
+    ldir.lil
+    xor a
+    ld.lil (de),a
+    ld.lil (RT_TR_ARGS),a
+    ld.lil hl,(rt_mos_sp)
+    ld.lil (RT_TR_SP),hl
+    ld.lil hl,rt_tr_code
+    ld.lil de,RT_TR
+    ld.lil bc,rt_tr_end - rt_tr_code
+    ldir.lil
+    ld a,23                 ; the text cursor back on
+    rst.lis $10
+    ld a,1
+    rst.lis $10
+    ld a,1
+    rst.lis $10
+    jp RT_TR
+; (runs at RT_TR: no labels inside)
+rt_tr_code:
+    ld.lil sp,(RT_TR_SP)    ; the stack as this program found it, with the
+    xor a                   ; registers it saved still on it: MOS's calls
+    ld mb,a                 ; below may change IX / IY (MOS 3 returns
+    ld.lil hl,RT_TR_NAME    ; through IY)
+    ld c,1
+    ld a,$0A                ; mos_fopen
+    rst.lis $08
+    or a
+    jr z,.err
+    ld c,a
+    push bc
+    ld.lil hl,$040000
+    ld.lil de,RT_TR - $040000
+    ld a,$1A                ; mos_fread
+    rst.lis $08
+    pop bc
+    ld a,$0B                ; mos_fclose
+    rst.lis $08
+    pop af                  ; now as at the start: MOS's registers
+    ld mb,a
+    pop iy
+    pop ix
+    pop de
+    pop bc
+    pop af
+    ld.lil hl,RT_TR_ARGS
+    jp $040000              ; (relative jumps only above: this code is moved)
+.err:
+    pop af
+    ld mb,a
+    pop iy
+    pop ix
+    pop de
+    pop bc
+    pop af
+    ld.lil hl,4             ; "Could not find file"
+    ret
+rt_tr_end:
 
 ; MOS API call: A = function, other registers as it takes them (24-bit
 ; pointers, see rt_hl24). MB is 0 during the call. Returns what MOS returns.
@@ -250,6 +325,28 @@ rt_sysix:
 rt_vsync:
     push ix
     call rt_sysix
+    ld a,(rt_gfx)           ; graphics: first let the VDP catch up (a cursor
+    or a                    ; position request is answered after everything
+    jr z,.t                 ; sent before it), so what is drawn after the
+    ld.lil a,(ix+4)         ; frame starts is drawn at once, not while the
+    and $FE                 ; frame is being shown
+    ld.lil (ix+4),a
+    ld a,23
+    rst.lis $10
+    xor a
+    rst.lis $10
+    ld a,$82
+    rst.lis $10
+    ld bc,0
+.s:
+    ld.lil a,(ix+4)
+    rrca
+    jr c,.t
+    dec bc
+    ld a,b
+    or c
+    jr nz,.s
+.t:
     ld.lil a,(ix+0)
 .w:
     cp.lil (ix+0)
@@ -267,6 +364,29 @@ rt_vsync:
     ld a,15
     rst.lis $10
     jp rt_snd_hook
+
+; `far` arrays: HL = offset (16 bits), DE = the array (24 bits) -> HL =
+; the element's 24-bit address
+rt_far_addr:
+    ld (rt_far_t),hl
+    xor a
+    ld (rt_far_t + 2),a
+    ld.lil hl,(rt_far_t)
+    add.lil hl,de
+    ret
+
+; HL = 24-bit address, BC = length (1..65536): clear
+rt_zero24:
+    ld.lil (hl),0
+    push hl
+    pop de
+    inc.lil de
+    dec.lil bc
+    ld a,b
+    or c
+    ret z
+    ldir.lil
+    ret
 
 ; HL = source, DE = destination, BC = length (the Next's DMA copy)
 rt_dma_copy:
@@ -862,6 +982,42 @@ rt_tsh_draw:
     rst.lis $10
     ret
 
+; ---- bitmaps and buffers (sprites, pictures) ----
+; HL = width = height: VDU 23,27,&21,w;h;1: a bitmap from the buffer, RGBA2222
+rt_bmp_create:
+    ld a,23
+    rst.lis $10
+    ld a,27
+    rst.lis $10
+    ld a,$21
+    rst.lis $10
+    call rt_vdu16
+    call rt_vdu16
+    ld a,1
+    rst.lis $10
+    ret
+
+; VDU 23,27,&20,HL;: select bitmap HL
+rt_bmp_select:
+    ld a,23
+    rst.lis $10
+    ld a,27
+    rst.lis $10
+    ld a,$20
+    rst.lis $10
+    jp rt_vdu16
+
+; VDU 23,0,&A0,(rt_spr_buf);: a buffer command
+rt_buf_cmd:
+    ld a,23
+    rst.lis $10
+    xor a
+    rst.lis $10
+    ld a,$A0
+    rst.lis $10
+    ld hl,(rt_spr_buf)
+    jp rt_vdu16
+
 ; width, height - 1, graphics origin x, y, viewport left, bottom, right, top
 ; (15 bytes a mode)
 rt_l2_modes:
@@ -1076,10 +1232,10 @@ rt_spr_make:
 .s2:
     ld (rt_spr_rep),a
     ld (rt_spr_size),hl
-    call rt_spr_bufcmd      ; VDU 23,0,&A0,buf;2: clear the buffer
+    call rt_buf_cmd      ; VDU 23,0,&A0,buf;2: clear the buffer
     ld a,2
     rst.lis $10
-    call rt_spr_bufcmd      ; VDU 23,0,&A0,buf;0,len;data: write a block
+    call rt_buf_cmd      ; VDU 23,0,&A0,buf;0,len;data: write a block
     xor a
     rst.lis $10
     ld a,(rt_spr_var)       ; length: 256 << (2 * scale)
@@ -1124,40 +1280,7 @@ rt_spr_make:
     ld hl,(rt_spr_buf)
     call rt_bmp_select
     ld hl,(rt_spr_size)
-    ; VDU 23,27,&21,w;h;1: a bitmap from the buffer, RGBA2222
-rt_bmp_create:
-    ld a,23
-    rst.lis $10
-    ld a,27
-    rst.lis $10
-    ld a,$21
-    rst.lis $10
-    call rt_vdu16
-    call rt_vdu16
-    ld a,1
-    rst.lis $10
-    ret
-
-; VDU 23,27,&20,HL;: select bitmap HL
-rt_bmp_select:
-    ld a,23
-    rst.lis $10
-    ld a,27
-    rst.lis $10
-    ld a,$20
-    rst.lis $10
-    jp rt_vdu16
-
-; VDU 23,0,&A0,(rt_spr_buf);
-rt_spr_bufcmd:
-    ld a,23
-    rst.lis $10
-    xor a
-    rst.lis $10
-    ld a,$A0
-    rst.lis $10
-    ld hl,(rt_spr_buf)
-    jp rt_vdu16
+    jp rt_bmp_create
 
 ; VDU 23,27,A
 rt_spr_cmd:
@@ -1201,10 +1324,10 @@ rt_spr_define:
     push bc
     ld hl,SPR_BLANK         ; the blank bitmap
     ld (rt_spr_buf),hl
-    call rt_spr_bufcmd
+    call rt_buf_cmd
     ld a,2
     rst.lis $10
-    call rt_spr_bufcmd
+    call rt_buf_cmd
     xor a
     rst.lis $10
     ld hl,256
@@ -1674,6 +1797,215 @@ rt_snd_lv:  ds 9
 rt_snd_lf:  ds 18
 "#;
 
+/// A Next colour (RRRGGGBB) as a VDP RGBA2222 pixel (bits ABBGGRR);
+/// TRANSPARENT ($E3) has alpha 0.
+pub fn rgba2222(b: u8) -> u8 {
+    if b == 0xE3 {
+        0
+    } else {
+        0xC0 | (b & 3) << 4 | (b >> 3 & 3) << 2 | b >> 6
+    }
+}
+
+/// Pictures: VDP bitmaps made from the program's RGBA2222 data on first
+/// use. A descriptor: loaded (db), buffer id, width, height (dw), the
+/// pixels' 24-bit address and length (dl).
+pub const IMG: &str = r#"
+; ---- pictures (VDP bitmaps) ----
+; HL = descriptor: upload the picture if needed, select its bitmap
+rt_img_sel:
+    ld a,(hl)
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    inc hl
+    ld (rt_img_buf),de
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    inc hl
+    ld (rt_img_w),de
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    inc hl
+    ld (rt_img_h),de
+    or a
+    jr nz,.sel
+    ld de,rt_img_p          ; address and length (6 bytes)
+    ld bc,6
+    ldir
+    ld hl,(rt_img_buf)      ; VDU 23,0,&A0,buf;2: clear the buffer
+    ld (rt_spr_buf),hl
+    call rt_buf_cmd
+    ld a,2
+    rst.lis $10
+    call rt_buf_cmd         ; VDU 23,0,&A0,buf;0,length;data
+    xor a
+    rst.lis $10
+    ld hl,(rt_img_n)
+    call rt_vdu16
+    ld.lil hl,(rt_img_p)    ; the pixels, in one stream (RST $18)
+    ld.lil bc,(rt_img_n)
+    xor a
+    rst.lis $18
+    ld hl,(rt_img_buf)
+    call rt_bmp_select
+    ld hl,(rt_img_h)        ; VDU 23,27,&21,w;h;1
+    push hl
+    ld hl,(rt_img_w)
+    ld a,23
+    rst.lis $10
+    ld a,27
+    rst.lis $10
+    ld a,$21
+    rst.lis $10
+    call rt_vdu16
+    pop hl
+    call rt_vdu16
+    ld a,1
+    rst.lis $10
+    ld hl,(rt_img_desc)
+    ld (hl),1               ; loaded
+    ret
+.sel:
+    ld hl,(rt_img_buf)
+    jp rt_bmp_select
+
+; HL = descriptor; (rt_img_x), (rt_img_y): draw the picture (PLOT &ED)
+rt_draw_image:
+    ld (rt_img_desc),hl
+    call rt_img_sel
+    ld hl,(rt_img_x)
+    ld de,(rt_img_y)
+    ld a,$ED
+    jp rt_plot_xy
+
+; HL = descriptor: the part (rt_img_px), (rt_img_py), (rt_img_pw) x
+; (rt_img_ph) at (rt_img_x), (rt_img_y): the whole picture drawn through
+; a graphics viewport around the part (clipped to the screen)
+rt_draw_part:
+    ld (rt_img_desc),hl
+    call rt_img_sel
+    ld hl,(rt_img_x)        ; left = max(x, 0)
+    call rt_smax0
+    ld (rt_vp_l),hl
+    ld hl,(rt_img_y)        ; top = max(y, 0)
+    call rt_smax0
+    ld (rt_vp_t),hl
+    ld hl,(rt_img_x)        ; right = min(x + w - 1, width - 1)
+    ld de,(rt_img_pw)
+    add hl,de
+    dec hl
+    ld de,(rt_l2wid)
+    dec de
+    call rt_smin
+    ld (rt_vp_r),hl
+    ld hl,(rt_img_y)        ; bottom = min(y + h - 1, height - 1)
+    ld de,(rt_img_ph)
+    add hl,de
+    dec hl
+    ld a,(rt_l2hmax)
+    ld e,a
+    ld d,0
+    call rt_smin
+    ld (rt_vp_b),hl
+    ld de,(rt_vp_t)         ; nothing to draw?
+    call rt_slt
+    ret c
+    ld hl,(rt_vp_r)
+    ld de,(rt_vp_l)
+    call rt_slt
+    ret c
+    ld a,24                 ; VDU 24,left;bottom;right;top;
+    rst.lis $10
+    ld hl,(rt_vp_l)
+    call rt_vdu16
+    ld hl,(rt_vp_b)
+    call rt_vdu16
+    ld hl,(rt_vp_r)
+    call rt_vdu16
+    ld hl,(rt_vp_t)
+    call rt_vdu16
+    ld hl,(rt_img_x)        ; the picture at (x - px, y - py)
+    ld de,(rt_img_px)
+    or a
+    sbc hl,de
+    push hl
+    ld hl,(rt_img_y)
+    ld de,(rt_img_py)
+    or a
+    sbc hl,de
+    ex de,hl
+    pop hl
+    ld a,$ED
+    call rt_plot_xy
+    ld a,24                 ; the whole screen again
+    rst.lis $10
+    ld hl,0
+    call rt_vdu16
+    ld a,(rt_l2hmax)
+    ld l,a
+    ld h,0
+    call rt_vdu16
+    ld hl,(rt_l2wid)
+    dec hl
+    call rt_vdu16
+    ld hl,0
+    jp rt_vdu16
+
+; signed: HL = max(HL, 0)
+rt_smax0:
+    bit 7,h
+    ret z
+    ld hl,0
+    ret
+
+; signed: carry if HL < DE
+rt_slt:
+    ld a,h
+    xor $80
+    ld h,a
+    ld a,d
+    xor $80
+    ld d,a
+    or a
+    sbc hl,de
+    ret
+
+; signed: HL = min(HL, DE)
+rt_smin:
+    push hl
+    push de
+    call rt_slt
+    pop de
+    pop hl
+    ret c
+    ex de,hl
+    ret
+"#;
+
+/// Picture work areas.
+pub const IMG_DATA: &str = r#"
+rt_img_desc: dw 0
+rt_img_buf: dw 0
+rt_img_w:   dw 0
+rt_img_h:   dw 0
+rt_img_p:   dl 0            ; (address and length: copied together)
+rt_img_n:   dl 0
+rt_img_x:   dw 0
+rt_img_y:   dw 0
+rt_img_px:  dw 0
+rt_img_py:  dw 0
+rt_img_pw:  dw 0
+rt_img_ph:  dw 0
+rt_vp_l:    dw 0
+rt_vp_t:    dw 0
+rt_vp_r:    dw 0
+rt_vp_b:    dw 0
+"#;
+
 /// Variables of the runtime (in the data segment).
 pub const DATA: &str = r#"
 rt_s_true:  db "true",0
@@ -1693,6 +2025,8 @@ rt_l2mode:  db 0
 rt_l2wid:   dw 0
 rt_l2hmax:  db 0
 rt_spr_dirty: db 0          ; sprites changed since the last VDU 23,27,15
+rt_spr_buf: dw 0            ; the VDP buffer of rt_buf_cmd
+rt_far_t:   dl 0            ; rt_far_addr's offset (24 bits)
 rt_tsh_on:  db 0            ; 1: the text is kept for a double-buffered screen
 rt_tsh_ch:  db 0
 rt_tsh_ink: db 0
@@ -1724,7 +2058,6 @@ rt_spr_on:  db 0
 rt_spr_id:  db 0
 rt_spr_var: db 0
 rt_spr_rep: db 0
-rt_spr_buf: dw 0
 rt_spr_size: dw 0
 rt_spr_pat: ds 128          ; a pointer for every pattern (0: not loaded)
 rt_spr_up:  ds 256          ; uploaded variants: 32 bits a pattern

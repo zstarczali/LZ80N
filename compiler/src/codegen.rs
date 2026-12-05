@@ -224,6 +224,13 @@ struct Gen {
     assets: Vec<(String, Vec<u8>)>,
     /// Layer 2 pictures: (label, image, first 8K page).
     images: Vec<(String, crate::assets::Image, u32)>,
+    /// Agon: data kept above the 64K data segment (label, bytes), such as
+    /// pictures (RGBA2222, uploaded to the VDP on first use)
+    agon_far: Vec<(String, Vec<u8>)>,
+    /// Agon: `far` arrays without data (label, bytes, noinit), after the program
+    agon_bss: Vec<(String, usize, bool)>,
+    /// Agon: the label of every `far` array (Sym::Far's `page` is the index)
+    agon_far_arrays: Vec<String>,
     /// Contents of the banked 8K pages (pictures, far arrays): (page, bytes, note).
     far_pages: Vec<(u32, Vec<u8>, String)>,
     /// pages of `far noinit` arrays: not cleared at startup
@@ -250,8 +257,7 @@ struct Gen {
 
 /// Built-in functions of the Next hardware that the Agon target lacks (so far).
 const AGON_MISSING: &[&str] = &[
-    "border", "cpu_speed", "kempston", "draw_image", "draw_image_part",
-    "image_width", "image_height", "sample_play", "sample_loop", "sample_playing", "sample_stop",
+    "kempston", "sample_play", "sample_loop", "sample_playing", "sample_stop",
     "music_play", "music_once", "music_playing", "music_stop",
 ];
 
@@ -366,7 +372,7 @@ pub(crate) fn builtin_consts() -> Vec<(String, i64)> {
         v.push((c.to_string(), i as i64));
         v.push((format!("BRIGHT_{c}"), i as i64 + 8));
     }
-    for (n, val) in [("MHZ_3", 0), ("MHZ_7", 1), ("MHZ_14", 2), ("MHZ_28", 3), ("NOT_FOUND", 255)] {
+    for (n, val) in [("MHZ_3", 0), ("MHZ_7", 1), ("MHZ_14", 2), ("MHZ_28", 3), ("NOT_FOUND", 255), ("TARGET_NEXT", 0), ("TARGET_AGON", 1)] {
         v.push((n.to_string(), val));
     }
     v
@@ -792,6 +798,8 @@ impl Gen {
         for (n, v) in builtin_consts() {
             self.globals.insert(n, Sym::Const(v));
         }
+        // the machine the program is compiled for: TARGET_NEXT or TARGET_AGON
+        self.globals.insert("TARGET".into(), Sym::Const(self.agon as i64));
         // pass 0a: top-level constants (usable in struct array sizes) and
         // assets (so `image_width(img)` can be part of a constant), in order
         for item in &prog.items {
@@ -900,8 +908,27 @@ impl Gen {
         let full = self.file_dirs.get(pos.file as usize).unwrap_or(&self.base_dir).join(path);
         let label = format!("a_{name}");
         let ext = |x: &str| full.extension().is_some_and(|e| e.eq_ignore_ascii_case(x));
-        if self.agon && (image || ext("pt3") || ext("wav")) {
-            return Err(Diag::new(pos, "pictures, .pt3 music and .wav samples are not available on the Agon yet"));
+        if self.agon && image {
+            // a VDP bitmap: RGBA2222 pixels above the data segment and a
+            // descriptor in it (loaded flag, buffer id, width, height,
+            // 24-bit address, length)
+            let img = crate::assets::load_image(&full).map_err(|e| Diag::new(pos, e))?;
+            let px: Vec<u8> = img.pages.concat().iter().map(|&b| crate::runtime_agon::rgba2222(b)).collect();
+            let buf = 0x5000 + self.agon_far.len();
+            let _ = writeln!(
+                self.data,
+                "{label}: db 0\n    dw {buf},{},{}\n    dl {label}_px\n    dl {}",
+                img.width,
+                img.height,
+                px.len()
+            );
+            self.agon_far.push((format!("{label}_px"), px));
+            let size = Some((img.width, img.height));
+            self.globals.insert(name.to_string(), Sym::Asset { label, patterns: None, image: size, sample: false, music: false });
+            return Ok(());
+        }
+        if self.agon && (ext("pt3") || ext("wav")) {
+            return Err(Diag::new(pos, ".pt3 music and .wav samples are not available on the Agon yet"));
         }
         if image {
             let img = crate::assets::load_image(&full).map_err(|e| Diag::new(pos, e))?;
@@ -957,7 +984,7 @@ impl Gen {
         if self.agon && a.patterns.is_some() {
             // sprite patterns: RRRGGGBB -> the VDP's RGBA2222 (ABBGGRR), TRANSPARENT -> alpha 0
             for b in a.bytes.iter_mut() {
-                *b = if *b == 0xE3 { 0 } else { 0xC0 | (*b & 3) << 4 | (*b >> 3 & 3) << 2 | *b >> 6 };
+                *b = crate::runtime_agon::rgba2222(*b);
             }
         }
         self.assets.push((label.clone(), a.bytes));
@@ -976,9 +1003,6 @@ impl Gen {
     }
 
     fn declare_far(&mut self, s: &Stmt, noinit: bool) -> R<()> {
-        if self.agon {
-            return Err(Diag::new(s.pos, "`far` arrays are not available on the Agon yet"));
-        }
         let StmtKind::VarDecl { ty: Some(tr), name, array, init, .. } = &s.kind else { unreachable!() };
         self.check_new_name(name, s.pos)?;
         let ty = match self.resolve_type(tr, s.pos)? {
@@ -1010,6 +1034,20 @@ impl Gen {
             }
         } else if init.is_some() {
             return Err(Diag::new(s.pos, "a `far` array is initialised with a list: `= {1, 2, 3}`"));
+        }
+        if self.agon {
+            // 24-bit memory: an initialised array is in the program, the
+            // others follow it (cleared at the start unless `noinit`)
+            let label = format!("far_{name}");
+            let index = self.agon_far_arrays.len() as u32;
+            if init.is_some() {
+                self.agon_far.push((label.clone(), bytes));
+            } else {
+                self.agon_bss.push((label.clone(), bytes_len, noinit));
+            }
+            self.agon_far_arrays.push(label);
+            self.globals.insert(name.clone(), Sym::Far { ty, len, sub, page: index });
+            return Ok(());
         }
         let pages = bytes_len.div_ceil(8192).max(1) as u32;
         let first = self.alloc_pages(pages, s.pos)?;
@@ -1075,6 +1113,12 @@ impl Gen {
                 self.e("add hl,de");
             }
             first = false;
+        }
+        if self.agon {
+            // HL = the 24-bit address (base + offset)
+            self.e(&format!("ld.lil de,{}", self.agon_far_arrays[page as usize]));
+            self.e("call rt_far_addr");
+            return Ok(ty);
         }
         self.e(&format!("ld a,{page}"));
         self.e("call rt_far_map");
@@ -1848,6 +1892,29 @@ impl Gen {
 
     /// Does a statement leave itself other than by finishing (a `break` of
     /// an outer loop) or contain inline assembly? Then it stays in place.
+    /// A condition with a value known at compile time: `true`, `false`,
+    /// constant comparisons, `not`, `and`, `or` of those.
+    fn const_cond(&self, e: &Expr) -> Option<bool> {
+        match &e.kind {
+            ExprKind::Bool(b) => Some(*b),
+            ExprKind::Unary(UnOp::Not, x) => self.const_cond(x).map(|b| !b),
+            ExprKind::Binary(BinOp::LAnd, a, b) => Some(self.const_cond(a)? && self.const_cond(b)?),
+            ExprKind::Binary(BinOp::LOr, a, b) => Some(self.const_cond(a)? || self.const_cond(b)?),
+            ExprKind::Binary(op, a, b) if op.is_compare() => {
+                let (x, y) = (self.const_eval(a)?, self.const_eval(b)?);
+                Some(match op {
+                    BinOp::Eq => x == y,
+                    BinOp::Ne => x != y,
+                    BinOp::Lt => x < y,
+                    BinOp::Le => x <= y,
+                    BinOp::Gt => x > y,
+                    _ => x >= y,
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn pinned(s: &Stmt, in_loop: bool) -> bool {
         let all = |b: &[Stmt], l: bool| b.iter().any(|x| Self::pinned(x, l));
         match &s.kind {
@@ -2024,6 +2091,19 @@ impl Gen {
             }
             StmtKind::If { arms, otherwise } => {
                 self.comment(s.pos, "if");
+                // a condition known now (e.g. `TARGET == TARGET_AGON`): only
+                // the arm taken is compiled, so the other may use what this
+                // target lacks
+                if let Some(k) = arms.iter().position(|(c, _)| self.const_cond(c) != Some(false)) {
+                    if self.const_cond(&arms[k].0) == Some(true) && arms[..k].iter().all(|(c, _)| self.const_cond(c) == Some(false)) {
+                        return self.block(&arms[k].1);
+                    }
+                } else {
+                    return match otherwise {
+                        Some(body) => self.block(body),
+                        None => Ok(()),
+                    };
+                }
                 let end = self.new_label();
                 for (cond, body) in arms {
                     let next = self.new_label();
@@ -2585,10 +2665,11 @@ impl Gen {
         };
         if self.far_root(e).is_some() {
             self.far_element(e)?;
-            self.e("ld a,(hl)");
+            let l = if self.agon { ".lil" } else { "" };
+            self.e(&format!("ld{l} a,(hl)"));
             if ty.size() == 2 {
-                self.e("inc hl");
-                self.e("ld h,(hl)");
+                self.e(&format!("inc{l} hl"));
+                self.e(&format!("ld{l} h,(hl)"));
                 self.e("ld l,a");
             }
             return Ok(ty);
@@ -2646,14 +2727,15 @@ impl Gen {
             self.gen_expr(value, ty)?;
             self.push(ty);
             self.far_element(target)?;
+            let l = if self.agon { ".lil" } else { "" };
             if ty.size() == 1 {
                 self.e("pop af");
-                self.e("ld (hl),a");
+                self.e(&format!("ld{l} (hl),a"));
             } else {
                 self.e("pop de");
-                self.e("ld (hl),e");
-                self.e("inc hl");
-                self.e("ld (hl),d");
+                self.e(&format!("ld{l} (hl),e"));
+                self.e(&format!("inc{l} hl"));
+                self.e(&format!("ld{l} (hl),d"));
             }
             return Ok(());
         }
@@ -4819,6 +4901,13 @@ impl Gen {
             }
             return Ok(Some(target));
         }
+        if self.agon && matches!(name, "border" | "cpu_speed") && !self.funcs.contains_key(name) {
+            // the Agon has no border and one CPU speed: the argument is
+            // still evaluated, nothing else happens
+            argc(1)?;
+            self.gen_expr(&args[0], Ty::Byte)?;
+            return Ok(None);
+        }
         if self.agon && AGON_MISSING.contains(&name) && !self.funcs.contains_key(name) {
             return Err(Diag::new(pos, format!("`{name}` is not available on the Agon (yet)")));
         }
@@ -5814,6 +5903,10 @@ impl Gen {
         if sprites {
             out.push_str(rt::SPR);
         }
+        let pictures = uses("call rt_draw_image") || uses("call rt_draw_part");
+        if pictures {
+            out.push_str(rt::IMG);
+        }
         let sound = uses("call rt_ay_write");
         if sound {
             out.push_str(rt::SND);
@@ -5846,6 +5939,9 @@ impl Gen {
         if sound {
             out.push_str(rt::SND_DATA);
         }
+        if pictures {
+            out.push_str(rt::IMG_DATA);
+        }
         let mut strings: Vec<_> = self.strings.iter().collect();
         strings.sort_by(|a, b| a.1.cmp(b.1));
         for (s, l) in strings {
@@ -5872,11 +5968,34 @@ impl Gen {
             "\n__stack_bottom:\n    ds {}\n__stack_top:\n    ASSERT __stack_top <= $050000, \"the data (variables, arrays, strings) and the stack do not fit in the 64K data segment\"\n\n; ---- main program ----\n__main:\n",
             rt::STACK_SIZE
         );
+        for (label, len, noinit) in &self.agon_bss {
+            if !noinit {
+                let _ = writeln!(out, "    ld.lil hl,{label}\n    ld.lil bc,{len}\n    call rt_zero24");
+            }
+        }
         out.push_str(&code);
         for (_, _, chunk) in &self.fn_chunks {
             out.push_str(&if opts.optimize { peephole::optimize(chunk) } else { chunk.clone() });
         }
+        // pictures and other data above the 64K data segment
+        for (label, bytes) in &self.agon_far {
+            let _ = writeln!(out, "{label}:");
+            for chunk in bytes.chunks(32) {
+                let row: Vec<String> = chunk.iter().map(|b| b.to_string()).collect();
+                let _ = writeln!(out, "    db {}", row.join(","));
+            }
+        }
         out.push_str("\n__program_end:\n");
+        // `far` arrays without data: after the program, up to the MOS's area
+        let mut off = 0;
+        for (label, len, _) in &self.agon_bss {
+            let _ = writeln!(out, "{label} equ __program_end + {off}");
+            off += len;
+        }
+        let _ = writeln!(
+            out,
+            "    ASSERT __program_end + {off} <= $0AF000, \"the program and its far arrays need more than the Agon's 444K of memory\""
+        );
         split_data_lines(&out)
     }
 

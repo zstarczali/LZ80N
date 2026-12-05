@@ -1750,6 +1750,12 @@ function file_exists(string name) -> bool
     return true
 end
 
+-- start another program in place of this one: file_run("game.nex") does
+-- not come back; false when it fails (on the Agon a .bin, through MOS)
+function file_run(string name) -> bool
+    return file_exec("nexload " .. name)
+end
+
 -- run a dot command: file_exec("nexload game.nex") (does not come back when
 -- it starts another program); false (and file_status) when it fails
 function file_exec(string cmd) -> bool
@@ -2314,6 +2320,18 @@ function file_exec(string cmd) -> bool
     return not file_failed()
 end
 
+-- start another program in place of this one: file_run("lexer.bin") does not
+-- come back; false if the file is not there (as on the Next, where it is
+-- file_exec("nexload ..."))
+function file_run(string name) -> bool
+    if not file_exists(name) then return false end
+    asm
+        ld hl,(p_file_run_name)
+        jp rt_run
+    end
+    return false
+end
+
 -- open a directory ("." = the current one) to read its entries with
 -- file_readdir; a handle (close it with file_close) or FILE_ERROR.
 -- One directory can be open at a time.
@@ -2443,7 +2461,7 @@ pub const LIBRARY_NAMES: &[(&str, &[&str])] = &[
         "file",
         &[
             "file_open", "file_close", "file_read", "file_write", "file_seek", "file_pos", "file_size",
-            "file_delete", "file_getc", "file_exists", "file_exec", "file_opendir", "file_readdir", "file_status", "FILE_READ", "FILE_WRITE", "FILE_APPEND",
+            "file_delete", "file_getc", "file_exists", "file_exec", "file_run", "file_opendir", "file_readdir", "file_status", "FILE_READ", "FILE_WRITE", "FILE_APPEND",
             "FILE_ERROR", "FILE_EOF",
         ],
     ),

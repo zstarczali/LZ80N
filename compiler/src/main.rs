@@ -88,7 +88,7 @@ pub fn compile_for(
         (prelude::uses_copper(src), prelude::COPPER, "copper"),
         (prelude::uses_file(src), if agon { prelude::FILE_AGON } else { prelude::FILE }, "file"),
         (prelude::uses_palette(src), prelude::PALETTE, "palette"),
-        (prelude::uses_layer2(src) || agon && prelude::uses_sprites(src), if agon { prelude::LAYER2_AGON } else { prelude::LAYER2 }, "layer2"),
+        (prelude::uses_layer2(src) || agon && (prelude::uses_sprites(src) || src.contains("draw_image")), if agon { prelude::LAYER2_AGON } else { prelude::LAYER2 }, "layer2"),
         (prelude::uses_sprites(src), if agon { prelude::SPRITES_AGON } else { prelude::SPRITES }, "sprites"),
     ] {
         if used && agon && !prelude::AGON_MODULES.contains(&name) {
@@ -218,6 +218,7 @@ pub fn selfhost_support_files() -> Vec<(String, Vec<u8>)> {
             for (n, v) in codegen::builtin_consts() {
                 c.push_str(&format!("const {n} = {v}\n"));
             }
+            c.push_str("const TARGET = 0\n");
             c.into_bytes()
         }),
         ("expand.on".into(), b"1".to_vec()),

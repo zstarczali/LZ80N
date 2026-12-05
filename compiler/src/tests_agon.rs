@@ -113,14 +113,12 @@ print(file_exists("t.txt"), file_delete("t.txt"), file_exec("cd /"))
 #[test]
 fn next_hardware_errors() {
     for (src, msg) in [
-        ("border(1)", "`border` is not available on the Agon"),
         ("nextreg[7] = 3", "Next hardware: not available on the Agon"),
         ("byte x = port[254]", "Next hardware: not available on the Agon"),
         ("copper_start()", "the copper module is not available on the Agon"),
-        ("cpu_speed(3)", "`cpu_speed` is not available on the Agon"),
-        ("far byte big[100]", "`far` arrays are not available on the Agon"),
+        ("byte j = kempston()", "`kempston` is not available on the Agon"),
         ("interrupt frame\n    print(1)\nend", "interrupt handlers are not available on the Agon"),
-        ("asset pic = image(\"examples/assets/x.png\")", "not available on the Agon"),
+        ("asset snd = \"../examples/assets/x.wav\"", "not available on the Agon"),
         ("palette(PAL_LAYER2, 0, 0)", "the palette module is not available on the Agon"),
         ("asm\n    nextreg $07,3\nend", ""),
     ] {
@@ -203,6 +201,47 @@ sound_off(4)
     );
     assert!(syms.contains_key("rt_snd_run"), "vsync runs the sound driver");
     assert!(syms.contains_key("rt_ay_voice"));
+}
+
+/// Pictures: RGBA2222 data above the data segment, VDP bitmaps on first use.
+#[test]
+fn pictures() {
+    let (bin, syms) = build(
+        r#"
+asset land = image("../examples/assets/landscape.png")
+cpu_speed(3)
+border(1)
+draw_image(land, -10, 20)
+draw_image_part(land, 5, 6, 16, 16, 32, 24)
+print(image_width(land), image_height(land))
+"#,
+    );
+    let px = syms["a_land_px"];
+    assert!(px > syms["__stack_top"], "the pixels are after the data segment: {px:#x}");
+    assert!(bin.len() > 256 * 192, "the picture is in the program");
+    assert!(syms.contains_key("rt_draw_part"));
+}
+
+/// `far` arrays: 24-bit memory after the program (cleared at the start) or,
+/// with data, in it.
+#[test]
+fn far_arrays() {
+    let (_, syms) = build(
+        r#"
+far byte big[60000]
+far word w[30000]
+far byte init[] = {1, 2, 3}
+far noinit byte scratch[1000]
+big[59999] = init[2]
+w[29999] = word(big[59999]) * 3
+print(w[29999], scratch[5])
+"#,
+    );
+    let end = syms["__program_end"];
+    assert_eq!(syms["far_big"], end);
+    assert_eq!(syms["far_w"], end + 60000);
+    assert_eq!(syms["far_scratch"], end + 120000);
+    assert!(syms["far_init"] < end, "with data: in the program");
 }
 
 /// Inline asm is Z80 code: the assembler gives it `.SIS` like the rest.
