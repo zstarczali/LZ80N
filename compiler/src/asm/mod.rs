@@ -611,7 +611,7 @@ impl<'a> Pass<'a> {
         let mut path: PathBuf = self.base_dir.join(name);
         #[cfg(test)]
         if !path.exists() {
-            path = crate::tests::sh_support_dir().join(name);
+            path = crate::tests_selfhost::sh_support_dir().join(name);
         }
         let data = match std::fs::read(&path) {
             Ok(d) => d,

@@ -10,7 +10,7 @@ fn dir() -> PathBuf {
 }
 
 fn agon(src: &str) -> Result<String, String> {
-    crate::compile_for(src, None, "t.bin", true, &dir(), false, Target::Agon)
+    crate::compile_for(src, None, "t.bin", true, &dir())
         .map_err(|e| e.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("\n"))
 }
 
@@ -322,7 +322,7 @@ fn agon_stage(name: &str) -> Vec<u8> {
     let sh = dir().join("../selfhost");
     let path = sh.join(format!("{name}.lz80n"));
     let src = std::fs::read_to_string(&path).unwrap();
-    let asm = crate::compile_for(&src, Some(&path), &format!("{name}.bin"), true, &sh, false, Target::Agon)
+    let asm = crate::compile_for(&src, Some(&path), &format!("{name}.bin"), true, &sh)
         .unwrap_or_else(|e| panic!("{}", e.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("\n")));
     let out = crate::asm::assemble(&asm, &sh)
         .unwrap_or_else(|e| panic!("{name}: {}", e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n")));
@@ -411,7 +411,7 @@ fn agon_emu_selfhost_parser() {
     }
     let log = agon_exec(&sd, &cmds, 900);
     for (i, (name, src)) in inputs.iter().enumerate() {
-        let want = crate::tests::ast_text::of_source(src);
+        let want = crate::tests_selfhost::ast_text::of_source(src);
         let got = std::fs::read_to_string(sd.join(format!("a{i}.txt"))).unwrap_or_else(|_| panic!("{name}: no ast.txt\n{log}"));
         if got != want {
             let line = want.lines().zip(got.lines()).take_while(|(a, b)| a == b).count();

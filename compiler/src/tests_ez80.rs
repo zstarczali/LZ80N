@@ -11,7 +11,7 @@ fn dir() -> PathBuf {
 
 /// Compile and assemble for the Agon: the MOS executable.
 pub fn build(src: &str) -> Vec<u8> {
-    let asm = crate::compile_for(src, None, "t.bin", true, &dir(), false, Target::Agon)
+    let asm = crate::compile_for(src, None, "t.bin", true, &dir())
         .unwrap_or_else(|e| panic!("{}", e.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("\n")));
     let out = crate::asm::assemble(&asm, &dir())
         .unwrap_or_else(|e| panic!("{}", e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n")));
@@ -82,7 +82,7 @@ fn ez80_examples_run() {
     for n in &names {
         let path = ex.join(n);
         let src = std::fs::read_to_string(&path).unwrap();
-        let asm = match crate::compile_for(&src, Some(&path), "t.bin", true, &ex, false, Target::Agon) {
+        let asm = match crate::compile_for(&src, Some(&path), "t.bin", true, &ex) {
             Ok(a) => a,
             Err(_) => continue, // (Next only)
         };
@@ -104,8 +104,16 @@ fn ez80_examples_run() {
 }
 
 /// The SD card of the self-hosted compiler for the Agon (what
-/// --export-selfhost writes) as files.
+/// --export-selfhost writes) as files, without chain.on (each stage run
+/// on its own).
 fn selfhost_files() -> Vec<(String, Vec<u8>)> {
+    let mut f = selfhost_sd();
+    f.retain(|(n, _)| n != "chain.on");
+    f
+}
+
+/// The whole SD card --export-selfhost writes (chain.on too).
+pub(crate) fn selfhost_sd() -> Vec<(String, Vec<u8>)> {
     use std::sync::OnceLock;
     static FILES: OnceLock<Vec<(String, Vec<u8>)>> = OnceLock::new();
     FILES
@@ -127,7 +135,6 @@ fn selfhost_files() -> Vec<(String, Vec<u8>)> {
             }
             walk(&sd, &sd, &mut out);
             let _ = std::fs::remove_dir_all(&sd);
-            out.retain(|(n, _)| n != "chain.on");
             out
         })
         .clone()

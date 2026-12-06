@@ -11,7 +11,7 @@ fn examples() -> PathBuf {
 }
 
 fn compile(src: &str) -> Result<String, Vec<crate::diag::Diag>> {
-    crate::compile_for(src, None, "t.bin", true, &examples(), false, Target::Agon)
+    crate::compile_for(src, None, "t.bin", true, &examples())
 }
 
 fn ok(src: &str) -> String {
@@ -113,7 +113,7 @@ fn include_compile(name: &str, files: &[(&str, &str)]) -> (PathBuf, Result<Strin
     }
     let main = dir.join("main.lz80n");
     let src = std::fs::read_to_string(&main).unwrap();
-    let r = crate::compile_for(&src, Some(&main), "t.bin", true, &dir, false, Target::Agon);
+    let r = crate::compile_for(&src, Some(&main), "t.bin", true, &dir);
     (dir, r)
 }
 
@@ -1893,4 +1893,483 @@ fn run_text_screen() {
     assert_eq!(rows[last - 1].trim(), "39", "{t}");
     assert!(rows[0].starts_with(&format!("{}", 40 - last)[..]), "{t}");
     assert_eq!(&rows[0][5..6], "x", "{t}");
+}
+
+#[test]
+fn file_write_read_seek_size() {
+    let (out, fs) = run_sd(
+        "file_rw",
+        r#"
+byte buf[16]
+byte h = file_open("out.txt", FILE_WRITE)
+print(h ~= FILE_ERROR, file_status)
+for i = 0, 9 do buf[i] = '0' + i end
+print(file_write(h, addr(buf), 10))
+file_close(h)
+
+h = file_open("out.txt", FILE_READ)
+print(file_size(h))
+file_seek(h, 4)
+print(file_read(h, addr(buf), 16), buf[0] - '0', file_pos(h))
+print(file_read(h, addr(buf), 16))
+file_close(h)
+
+h = file_open("out.txt", FILE_APPEND)
+buf[0] = 'X'
+file_write(h, addr(buf), 1)
+file_close(h)
+
+h = file_open("missing.txt", FILE_READ)
+print(h == FILE_ERROR, file_status ~= 0)
+print(file_delete("out.txt"), file_delete("out.txt"))
+"#,
+        &[],
+    );
+    assert_eq!(out, "true 0\n10\n10\n6 4 10\n0\ntrue true\ntrue false\n");
+    assert!(fs.files.is_empty());
+    assert_eq!(fs.open_handles(), 0);
+}
+
+#[test]
+fn file_getc_and_load_into_far_array() {
+    let data: Vec<u8> = (0..3000u32).map(|i| (i * 7 + i / 256) as u8).collect();
+    let sum: u32 = data.iter().map(|&b| b as u32).sum();
+    let (out, _) = run_sd(
+        "file_getc",
+        r#"
+far byte big[20000]
+byte chunk[256]
+byte h = file_open("data.bin", FILE_READ)
+word n = 0
+word sum = 0
+word c = file_getc(h)
+while c ~= FILE_EOF do
+    sum += c
+    n += 1
+    c = file_getc(h)
+end
+file_close(h)
+print(n, sum)
+h = file_open("data.bin", FILE_READ)
+word total = 0
+word got = file_read(h, addr(chunk), 256)
+while got > 0 do
+    for i = 0, got - 1 do big[total + i] = chunk[i] end
+    total += got
+    got = file_read(h, addr(chunk), 256)
+end
+file_close(h)
+word s2 = 0
+for i = 0, total - 1 do s2 += big[i] end
+print(total, s2, big[2999])
+"#,
+        &[("data.bin", &data)],
+    );
+    assert_eq!(out, format!("3000 {}\n3000 {} {}\n", sum as u16, sum as u16, data[2999]));
+}
+
+#[test]
+fn run_recursion_methods_strings_and_ordinary_calls() {
+    expect(
+        "rec_more",
+        "class Node
+    byte value
+    function count(byte n) -> byte
+        if n == 0 then return self.value end
+        return self.value + self.count(n - 1)
+    end
+end
+Node a
+a.value = 3
+function stars(byte n) -> string
+    if n == 0 then return \"\" end
+    return \"*\" .. stars(n - 1)
+end
+word moves = 0
+function hanoi(byte n, byte from, byte to, byte via)
+    if n == 0 then return end
+    hanoi(n - 1, from, via, to)
+    moves += 1
+    hanoi(n - 1, via, to, from)
+end
+hanoi(10, 1, 3, 2)
+print(a.count(4), stars(5), moves)
+",
+        "15 ***** 1023\n",
+    );
+    // a non-recursive call gets no save/restore code
+    let asm = ok("function f(byte x) -> byte\n return x + 1\nend\nfunction g() -> byte\n return f(1)\nend\nprint(g())");
+    assert!(!asm.contains("recursive call") && !asm.contains("call rt_stack_overflow"));
+}
+
+#[test]
+fn recursion_stack_overflow_is_caught() {
+    let src = "function down(word n) -> word\n    byte pad[40]\n    pad[0] = 1\n    return down(n + 1) + 1\nend\nprint(down(0))\n";
+    let (bin, syms) = build_opts("rec_overflow", src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    let handler = syms["rt_stack_overflow"];
+    for _ in 0..20_000_000u64 {
+        if m.pc == handler {
+            return;
+        }
+        m.step().unwrap();
+    }
+    panic!("the stack overflow handler was not reached");
+}
+
+#[test]
+fn run_large_main_program() {
+    let (nblock, nline) = (60u16, 60u16);
+    let mut src = String::from("word s = 1\nbyte pass = 0\nwhile true do\n    pass += 1\n    if pass > 2 then break end\n");
+    for b in 0..nblock {
+        src += &format!("    if s ~= {} or pass > 0 then\n", 70000 % 65536 + b as u32);
+        for j in 0..nline {
+            src += &format!("        s = s * 3 + {}\n", b * 7 + j);
+        }
+        src += "    end\n";
+    }
+    src += "end\nprint(s, pass)\n";
+    let mut v: u16 = 1;
+    for _ in 0..2 {
+        for b in 0..nblock {
+            for j in 0..nline {
+                v = v.wrapping_mul(3).wrapping_add(b * 7 + j);
+            }
+        }
+    }
+    expect("r_big_main", &src, &format!("{v} 3\n"));
+}
+
+#[test]
+fn include_assets_relative_to_their_file() {
+    let dir = std::env::temp_dir().join("lz80nc_inc_asset_src_agon");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("gfx/pics")).unwrap();
+    std::fs::copy(examples().join("assets/badge.png"), dir.join("gfx/pics/badge.png")).unwrap();
+    std::fs::write(dir.join("gfx/pictures.lz80n"), "asset badge = image(\"pics/badge.png\")\n").unwrap();
+    std::fs::write(dir.join("main.lz80n"), "include \"gfx/pictures.lz80n\"\nlayer2_visible(true)\ndraw_image(badge, 10, 10)\n").unwrap();
+    let main = dir.join("main.lz80n");
+    let src = std::fs::read_to_string(&main).unwrap();
+    let r = crate::compile_for(&src, Some(&main), "t.bin", true, &dir);
+    assert!(r.is_ok(), "{:?}", r.err().map(|e| e.iter().map(|d| d.to_string()).collect::<Vec<_>>()));
+}
+
+#[test]
+fn run_dma_and_addr() {
+    let src = r#"
+byte src[8]
+byte dst[8]
+for i = 0, 7 do src[i] = i * 10 end
+dma_copy(addr(src), addr(dst), 8)
+print(dst[0], dst[3], dst[7])
+dma_fill(addr(dst[2]), 4, 99)
+print(dst[1], dst[2], dst[5], dst[6])
+struct P
+    word a
+    byte b
+end
+P p
+P q
+p.a = 1234
+p.b = 7
+dma_copy(addr(p), addr(q), 3)
+print(q.a, q.b, addr(q) - addr(p))
+dma_copy(addr(src), addr(dst), 0)
+"#;
+    expect("r_dma", src, "0 30 70\n10 99 99 60\n1234 7 3\n");
+}
+
+#[test]
+fn far_arrays_start_cleared() {
+    let src = "far byte z[20000]\nfar byte t[3] = {7, 8, 9}\nprint(z[0], z[12345], z[19999], t[1])";
+    let (bin, syms) = build_opts("r_far_zero", src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    // garbage where the far arrays go
+    let z = syms["far_z"];
+    assert!(z >= 0x040000 + bin.len() as u32, "far_z at {z:06X}");
+    for a in z..z + 20000 {
+        m.mem[a as usize] = 0xAA;
+    }
+    m.run(2_000_000_000).unwrap();
+    assert_eq!(m.printed, "0 0 0 8\n");
+}
+
+#[test]
+fn long_data_lines() {
+    let text = "r".repeat(200);
+    let nums: Vec<String> = (0..150).map(|i| (i * 400).to_string()).collect();
+    let longs: Vec<String> = (0..70).map(|i| (i * 100_000).to_string()).collect();
+    let src = format!(
+        "const T = \"{text}\"\nword w[] = {{{}}}\nlong q[] = {{{}}}\nprint(w[0], w[32], w[149], q[69])\nprint(T)",
+        nums.join(", "),
+        longs.join(", ")
+    );
+    let asm = ok(&src);
+    for line in asm.lines().filter(|l| !l.trim_start().starts_with(';')) {
+        for (d, size) in [("db ", 1), ("dw ", 2), ("dd ", 4)] {
+            let values = line.trim_start().strip_prefix(d).or_else(|| line.split_once(&format!(": {d}")).map(|x| x.1));
+            if let Some(v) = values {
+                assert!(v.split(',').count() * size <= 128, "{line}");
+            }
+        }
+    }
+    let out = run("long_data", &src).unwrap();
+    let first: Vec<&str> = out.split_whitespace().take(4).collect();
+    assert_eq!(first, ["0", "12800", "59600", "6900000"]);
+    assert_eq!(out.matches('r').count(), 200);
+}
+
+/// The AY registers the sound runtime keeps (3 chips x 16).
+fn ay_regs(m: &Agon, syms: &HashMap<String, u32>) -> [[u8; 16]; 3] {
+    let mut a = syms["rt_ay_regs"];
+    if a < 0x10000 {
+        a += 0x040000;
+    }
+    let mut r = [[0u8; 16]; 3];
+    for (c, chip) in r.iter_mut().enumerate() {
+        for (i, v) in chip.iter_mut().enumerate() {
+            *v = m.peek(a + (c * 16 + i) as u32);
+        }
+    }
+    r
+}
+
+#[test]
+fn run_sound_direct() {
+    let src = r#"
+tone(0, 500)
+volume(0, 15)
+noise(4, 20)
+volume(4, 9)
+tone(8, note_period(57))    -- A4
+print(note_period(57), note_period(69), note_period(0), playing(0))
+vsync()
+"#;
+    let (bin, syms) = build_opts("r_snd_direct", src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    m.run(2_000_000_000).unwrap();
+    assert_eq!(m.printed, "249 124 4095 false\n");
+    let ay = ay_regs(&m, &syms);
+    assert_eq!((ay[0][0], ay[0][1], ay[0][8]), (244u8, 1u8, 15u8));
+    assert_eq!(ay[0][7], 0x3F & !1, "chip 0: tone A on");
+    assert_eq!(ay[1][6], 20);
+    assert_eq!(ay[1][9], 9);
+    assert_eq!(ay[1][7], 0x3F & !(8 << 1), "chip 1: noise B on");
+    assert_eq!((ay[2][4], ay[2][5]), (249, 0));
+    assert_eq!(ay[2][7], 0x3F & !(1 << 2));
+    // the VDP was told: channels 0, 4 and 8 have a volume
+    let vol = |ch: u8| m.vdp.audio.iter().rev().find(|(_, c)| c[0] == ch && c[1] == 2).map(|(_, c)| c[2]);
+    assert!(vol(0).unwrap_or(0) > 0, "{:?}", m.vdp.audio);
+    assert!(vol(4).unwrap_or(0) > 0);
+    assert!(vol(8).is_some());
+}
+
+#[test]
+fn run_sound_play_and_beep() {
+    let src = r#"
+play(1, "o4 l4 c e8 r2 >c#")
+beep(3, 69, 3)             -- A5 on chip 1, voice A
+while true do vsync() end
+"#;
+    let (bin, syms) = build_opts("r_snd_play", src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    let mut shots = vec![];
+    for _ in 0..30 {
+        m.run_frames(1).unwrap();
+        shots.push(ay_regs(&m, &syms));
+    }
+    let period = |s: &[[u8; 16]; 3], chip: usize, v: usize| s[chip][v * 2] as u16 | (s[chip][v * 2 + 1] as u16) << 8;
+    let c4 = 1_750_000.0 / (16.0 * 440.0 * 2f64.powf((48.0 - 57.0) / 12.0));
+    let e4 = 1_750_000.0 / (16.0 * 440.0 * 2f64.powf((52.0 - 57.0) / 12.0));
+    let cs5 = 1_750_000.0 / (16.0 * 440.0 * 2f64.powf((61.0 - 57.0) / 12.0));
+    let seq: Vec<(u16, u8)> = shots.iter().map(|s| (period(s, 0, 1), s[0][9])).collect();
+    let first_c = seq.iter().position(|&(p, v)| p == c4.round() as u16 && v == 12).expect("c4 plays");
+    let at = |k: usize| seq[first_c + k];
+    assert_eq!(at(2).1, 12);
+    assert_eq!(at(3).1, 0, "gap before the next note");
+    assert_eq!(at(4).0, e4.round() as u16);
+    assert_eq!(at(4).1, 12);
+    assert_eq!(at(12).1, 0, "rest");
+    assert_eq!(at(14).0, cs5.round() as u16);
+    assert_eq!(at(14).1, 12);
+    let end = seq.iter().rposition(|&(_, v)| v != 0).unwrap();
+    assert!(seq[end + 1..].iter().all(|&(_, v)| v == 0), "silent after the tune");
+    let beep: Vec<u8> = shots.iter().map(|s| s[1][8]).collect();
+    assert_eq!(beep.iter().filter(|&&v| v == 12).count(), 3, "beep lasts 3 frames: {beep:?}");
+    assert_eq!(*beep.last().unwrap(), 0);
+    // and the VDP heard channel 1 (frequency commands)
+    assert!(m.vdp.audio.iter().any(|(_, c)| c[0] == 1 && c[1] == 3), "{:?}", &m.vdp.audio[..20.min(m.vdp.audio.len())]);
+}
+
+/// RRRGGGBB -> the VDP's colour index 00RRGGBB.
+fn rgb222(p: u8) -> u8 {
+    (p >> 6) << 4 | ((p >> 3) & 3) << 2 | (p & 3)
+}
+
+fn image_pixel(x: usize, y: usize) -> u8 {
+    if (x, y) == (1, 1) { 0xE3 } else { ((x % 8) << 5 | (y % 8) << 2) as u8 }
+}
+
+/// A 100x90 picture: R = x % 8, G = y % 8, (1, 1) transparent.
+fn test_picture() -> String {
+    let (w, h) = (100usize, 90usize);
+    let mut rgba = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let a = if (x, y) == (1, 1) { 0 } else { 255 };
+            rgba.extend([((x % 8) << 5) as u8, ((y % 8) << 5) as u8, 0, a]);
+        }
+    }
+    let dir = std::env::temp_dir().join("lz80nc_assets");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("part.png");
+    std::fs::write(&path, crate::assets::encode_png(w as u32, h as u32, &rgba)).unwrap();
+    path.display().to_string().replace('\\', "/")
+}
+
+/// The 256x192 area (L2_256) against a function of the wanted RRRGGGBB colour.
+fn check_l2_256(m: &Agon, want: impl Fn(i32, i32) -> u8) {
+    for sy in 0..192i32 {
+        for sx in 0..256i32 {
+            assert_eq!(m.vdp.pixel(sx + 32, sy + 24), rgb222(want(sx, sy)), "pixel {sx},{sy}");
+        }
+    }
+}
+
+#[test]
+fn run_draw_image() {
+    let src = format!(
+        "asset pic = image(\"{}\")\nlayer2_visible(true)\nprint(image_width(pic), image_height(pic))\n\
+         draw_image(pic, -10, 120)\ndraw_image(pic, 200, -5)\ndraw_image(pic, 300, 0)\ndraw_image(pic, 0, -200)",
+        test_picture()
+    );
+    let (out, m) = run_with("r_draw_image", &src, |_| {}).unwrap();
+    assert_eq!(out, "100 90\n");
+    check_l2_256(&m, |sx, sy| {
+        let mut want = 0;
+        for (ox, oy) in [(-10, 120), (200, -5)] {
+            let (ix, iy) = (sx - ox, sy - oy);
+            if (0..100).contains(&ix) && (0..90).contains(&iy) {
+                let p = image_pixel(ix as usize, iy as usize);
+                if p != 0xE3 {
+                    want = p;
+                }
+            }
+        }
+        want
+    });
+    assert!(err("byte n = 1\ndraw_image(n, 0, 0)").contains("image asset"));
+}
+
+#[test]
+fn run_draw_image_part() {
+    let parts: [(i32, i32, i32, i32, i32, i32); 9] = [
+        (20, 30, 5, 6, 16, 16),
+        (250, 100, 90, 80, 30, 30),
+        (-3, -4, 40, 50, 12, 12),
+        (180, 150, 50, 75, 20, 12),
+        (60, 120, 0, 85, 300, 300),
+        (150, 10, 0, 0, 4, 4),
+        (100, 60, 100, 0, 5, 5),
+        (100, 60, 0, 90, 5, 5),
+        (100, 60, 0, 0, 0, 5),
+    ];
+    let mut src = format!("asset pic = image(\"{}\")\nlayer2_visible(true)\n", test_picture());
+    for (x, y, px, py, w, h) in parts {
+        src += &format!("draw_image_part(pic, {x}, {y}, {px}, {py}, {w}, {h})\n");
+    }
+    src += "print(1)\n";
+    let (out, m) = run_with("r_draw_image_part", &src, |_| {}).unwrap();
+    assert_eq!(out, "1\n");
+    check_l2_256(&m, |sx, sy| {
+        let mut want = 0;
+        for (x, y, px, py, w, h) in parts {
+            let (ix, iy) = (sx - x + px, sy - y + py);
+            if sx >= x && sx < x + w && sy >= y && sy < y + h && ix < 100 && iy < 90 {
+                let p = image_pixel(ix as usize, iy as usize);
+                if p != 0xE3 {
+                    want = p;
+                }
+            }
+        }
+        want
+    });
+    assert!(err("asset s = \"x.bin\"\ndraw_image_part(s, 0, 0, 0, 0, 8, 8)").contains("image asset"));
+}
+
+#[test]
+fn circle_outline_is_closed() {
+    let shapes = ["circle(128, 96, 60, 0xFF)", "ellipse(128, 96, 100, 30, 0xFF)", "ellipse(128, 96, 20, 90, 0xFF)", "circle(20, 20, 3, 0xFF)"];
+    for (i, src) in shapes.iter().enumerate() {
+        let (_, m) = run_with(&format!("r_circle_closed{i}"), src, |_| {}).unwrap();
+        let px: Vec<(i32, i32)> = (0..192)
+            .flat_map(|y| (0..256).map(move |x| (x, y)))
+            .filter(|&(x, y)| m.vdp.pixel(x + 32, y + 24) == 63)
+            .collect();
+        assert!(px.len() > 10, "{src}: {} pixels", px.len());
+        let set: std::collections::HashSet<_> = px.iter().copied().collect();
+        for &(x, y) in &px {
+            let n = (-1..=1)
+                .flat_map(|dx| (-1..=1).map(move |dy| (dx, dy)))
+                .filter(|&(dx, dy)| (dx, dy) != (0, 0) && set.contains(&(x + dx, y + dy)))
+                .count();
+            assert!(n >= 2, "{src}: pixel {x},{y} has {n} neighbours");
+        }
+    }
+}
+
+#[test]
+fn run_scroll_and_at() {
+    let src = "for i = 1, 30 do print(i) end\nat(0, 5)\nprint(\"x\")\ncls()\nprint(RED, frames() < 1000)\n";
+    let (out, m) = run_with("r_scroll", src, |_| {}).unwrap();
+    let want: String = (1..=30).map(|i| format!("{i}\n")).collect::<String>() + "x\n2 true\n";
+    assert_eq!(out, want);
+    assert_eq!(m.vdp.text().trim(), "2 true");
+}
+
+#[test]
+fn run_print_fast_path() {
+    // wrapping at the last column, newlines inside a string, unprintable characters
+    let src = r#"
+at(0, 75)    -- (80 columns)
+write("abcdefgh")
+write("x\ny")
+print("")
+print(str(5) .. "!")
+at(5, 0)
+write("q\tz")
+"#;
+    let (_, m) = run_with("r_print_fast", src, |_| {}).unwrap();
+    let t = m.vdp.text();
+    let lines: Vec<&str> = t.lines().collect();
+    assert!(lines[0].trim_end().ends_with("abcde"), "{t}");
+    assert!(lines[1].starts_with("fghx"), "{t}");
+    assert!(lines[2].starts_with('y'), "{t}");
+    assert!(lines[3].starts_with("5!"), "{t}");
+    assert!(lines[5].starts_with("q?z"), "{t}");
+}
+
+#[test]
+fn run_practical_builtins() {
+    let src = r#"
+cpu_speed(MHZ_7)
+seed(1234)
+byte bucket[10]
+byte bad = 0
+for i = 1, 500 do
+    word r = random(10)
+    if r >= 10 then bad += 1 else bucket[r] += 1 end
+end
+byte empty = 0
+for i = 0, 9 do
+    if bucket[i] < 20 then empty += 1 end
+end
+print(bad, empty)
+seed(1234)
+word a = random(0)
+seed(1234)
+print(a == random(0), any_key())
+"#;
+    let (out, _) = run_with("r_practical", src, |m| m.press(65)).unwrap();
+    assert_eq!(out, "0 0\ntrue true\n");
 }

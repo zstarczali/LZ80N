@@ -12,33 +12,17 @@
 //! 24-bit pointers, which `rt_mos` and `rt_hl24` provide.
 //!
 //! The generic parts (strings, number formatting, multiplication, fixed
-//! point math) are the Next runtime's own routines, taken from
-//! `runtime::RUNTIME` by their labels: the assembler gives them `.SIS`, so
-//! they work unchanged in the data segment.
+//! point math) are Z80 code in `runtime::RUNTIME`: the assembler gives
+//! their memory accesses `.SIS`, so they work unchanged in the data segment.
 
 use crate::runtime::RUNTIME;
 
 /// Bytes reserved for the stack (in the data segment).
 pub const STACK_SIZE: u32 = 4096;
 
-/// The part of the Next runtime from the line `start` up to (not including)
-/// the line `end`.
-fn between(start: &str, end: &str) -> &'static str {
-    let a = RUNTIME.find(start).unwrap_or_else(|| panic!("runtime: `{start}` not found"));
-    let b = a + RUNTIME[a..].find(end).unwrap_or_else(|| panic!("runtime: `{end}` not found"));
-    &RUNTIME[a..b]
-}
-
-/// The generic routines of the Next runtime.
+/// The generic routines (Z80 code in the data segment).
 fn generic() -> String {
-    [
-        between("; xorshift16", "; A = 1 if any key is held"),
-        between("; HL = HL * DE (low 16 bits)", "; ---- AY sound chips"),
-        between("; ---- strings: length byte", "; HL = string: print it"),
-        between("; ---- fixed point (8.8) and math ----", "; ---- hardware sprites ----"),
-        between("; HL = zero-terminated string\nrt_print_str:", "rt_s_true:"),
-    ]
-    .join("\n")
+    RUNTIME.to_string()
 }
 
 /// From `ORG $040000` to the main program: header, startup, runtime, then

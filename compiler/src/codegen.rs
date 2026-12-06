@@ -125,16 +125,6 @@ enum Rhs {
     Imm(i64),
 }
 
-/// The machine the program is compiled for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Target {
-    /// ZX Spectrum Next: Z80N code in a NEX file
-    #[default]
-    Next,
-    /// Agon Light / Console8: eZ80 ADL code in a MOS executable (.bin)
-    Agon,
-}
-
 #[derive(Default)]
 pub struct Options {
     pub nex_name: String,
@@ -143,12 +133,6 @@ pub struct Options {
     pub base_dir: std::path::PathBuf,
     /// Directory of every source file (by `Pos::file`) for relative paths.
     pub file_dirs: Vec<std::path::PathBuf>,
-    /// Put every function into its own code page (tests of code banking).
-    pub bank_all: bool,
-    /// The program switches Layer 2 to 320x256 / 640x256: its two buffers
-    /// take banks 8-17, so pictures and `far` data start at bank 18.
-    pub l2_hires: bool,
-    pub target: Target,
 }
 
 pub struct Output {
@@ -156,40 +140,19 @@ pub struct Output {
 }
 
 pub fn compile(prog: &Program, opts: &Options) -> Result<Output, Vec<Diag>> {
-    if opts.target == Target::Agon {
-        // no banking: ADL code can be anywhere in the 512K RAM
-        let mut g = Gen { agon: true, ..Gen::default() };
-        g.run(prog, opts);
-        if !g.errors.is_empty() {
-            return Err(g.errors);
-        }
-        g.expand_recursion();
-        g.drop_dead_functions(prog);
-        return Ok(Output { asm: g.finish_agon(opts) });
+    // no banking: ADL code can be anywhere in the 512K RAM
+    let mut g = Gen::default();
+    g.run(prog, opts);
+    if !g.errors.is_empty() {
+        return Err(g.errors);
     }
-    let build = |outline: bool| -> Result<String, Vec<Diag>> {
-        let mut g = Gen { outline, ..Gen::default() };
-        g.run(prog, opts);
-        if !g.errors.is_empty() {
-            return Err(g.errors);
-        }
-        g.expand_recursion();
-        g.drop_dead_functions(prog);
-        Ok(g.finish_banked(opts))
-    };
-    let asm = build(opts.bank_all)?;
-    if opts.bank_all || resident_size(&asm) <= RESIDENT_LIMIT {
-        return Ok(Output { asm });
-    }
-    // the main program itself is too large: move its big statements into
-    // hidden functions, which can then be banked like any other
-    Ok(Output { asm: build(true)? })
+    g.expand_recursion();
+    g.drop_dead_functions(prog);
+    Ok(Output { asm: g.finish_agon(opts) })
 }
 
 #[derive(Default)]
 struct Gen {
-    /// compiling for the Agon (eZ80 ADL, MOS, VDP)
-    agon: bool,
     /// move big statements of the main program into hidden functions
     outline: bool,
     outlined: u32,
@@ -225,7 +188,6 @@ struct Gen {
     struct_ids: HashMap<String, usize>,
     assets: Vec<(String, Vec<u8>)>,
     /// Layer 2 pictures: (label, image, first 8K page).
-    images: Vec<(String, crate::assets::Image, u32)>,
     /// Agon: data kept above the 64K data segment (label, bytes), such as
     /// pictures (RGBA2222, uploaded to the VDP on first use)
     agon_far: Vec<(String, Vec<u8>)>,
@@ -383,48 +345,20 @@ pub(crate) fn builtin_consts() -> Vec<(String, i64)> {
 /// Code that saves (`save`) or restores a static frame on the stack.
 /// Saving checks for a stack overflow first. Restoring keeps the return
 /// value (A, HL) in the shadow registers.
-fn frame_code(frame: &[(String, u32)], save: bool, agon: bool) -> String {
+fn frame_code(frame: &[(String, u32)], save: bool) -> String {
     let mut s = String::new();
     let total: u32 = frame.iter().map(|f| if f.1 <= 2 { 2 } else { f.1 }).sum();
-    if agon {
-        // eZ80 ADL: SPL moves by 3 bytes an entry; SP arithmetic is 24-bit
-        // (ld.lil), the copies are 16-bit within the data segment
-        if save {
-            let _ = writeln!(s, "    ; save the frame for a recursive call");
-            let _ = writeln!(s, "    ld.lil hl,-({total}*2+64)\n    add hl,sp\n    ld de,__stack_bottom\n    or a\n    sbc hl,de\n    jp c,rt_stack_overflow");
-            for (l, n) in frame {
-                match n {
-                    1 => { let _ = writeln!(s, "    ld a,({l})\n    push af"); }
-                    2 => { let _ = writeln!(s, "    ld hl,({l})\n    push hl"); }
-                    _ => {
-                        let _ = writeln!(s, "    ld.lil hl,-{n}\n    add hl,sp\n    ld sp,hl\n    ex de,hl\n    ld hl,{l}\n    ld bc,{n}\n    ldir");
-                    }
-                }
-            }
-        } else {
-            let _ = writeln!(s, "    ; restore the frame after a recursive call\n    ex af,af'\n    exx");
-            for (l, n) in frame.iter().rev() {
-                match n {
-                    1 => { let _ = writeln!(s, "    pop af\n    ld ({l}),a"); }
-                    2 => { let _ = writeln!(s, "    pop hl\n    ld ({l}),hl"); }
-                    _ => {
-                        let _ = writeln!(s, "    ld.lil hl,0\n    add hl,sp\n    ld de,{l}\n    ld bc,{n}\n    ldir\n    ld.lil hl,{n}\n    add hl,sp\n    ld sp,hl");
-                    }
-                }
-            }
-            let _ = writeln!(s, "    exx\n    ex af,af'");
-        }
-        return s;
-    }
+    // eZ80 ADL: SPL moves by 3 bytes an entry; SP arithmetic is 24-bit
+    // (ld.lil), the copies are 16-bit within the data segment
     if save {
-        let _ = writeln!(s, "    ; save the frame for a recursive call ({total} bytes)");
-        let _ = writeln!(s, "    ld hl,-({total}+64)\n    add hl,sp\n    ld de,__program_end\n    or a\n    sbc hl,de\n    jp c,rt_stack_overflow");
+        let _ = writeln!(s, "    ; save the frame for a recursive call");
+        let _ = writeln!(s, "    ld.lil hl,-({total}*2+64)\n    add hl,sp\n    ld de,__stack_bottom\n    or a\n    sbc hl,de\n    jp c,rt_stack_overflow");
         for (l, n) in frame {
             match n {
                 1 => { let _ = writeln!(s, "    ld a,({l})\n    push af"); }
                 2 => { let _ = writeln!(s, "    ld hl,({l})\n    push hl"); }
                 _ => {
-                    let _ = writeln!(s, "    ld hl,-{n}\n    add hl,sp\n    ld sp,hl\n    ex de,hl\n    ld hl,{l}\n    ld bc,{n}\n    ldir");
+                    let _ = writeln!(s, "    ld.lil hl,-{n}\n    add hl,sp\n    ld sp,hl\n    ex de,hl\n    ld hl,{l}\n    ld bc,{n}\n    ldir");
                 }
             }
         }
@@ -435,7 +369,7 @@ fn frame_code(frame: &[(String, u32)], save: bool, agon: bool) -> String {
                 1 => { let _ = writeln!(s, "    pop af\n    ld ({l}),a"); }
                 2 => { let _ = writeln!(s, "    pop hl\n    ld ({l}),hl"); }
                 _ => {
-                    let _ = writeln!(s, "    ld hl,0\n    add hl,sp\n    ld de,{l}\n    ld bc,{n}\n    ldir\n    ld sp,hl");
+                    let _ = writeln!(s, "    ld.lil hl,0\n    add hl,sp\n    ld de,{l}\n    ld bc,{n}\n    ldir\n    ld.lil hl,{n}\n    add hl,sp\n    ld sp,hl");
                 }
             }
         }
@@ -793,15 +727,11 @@ impl Gen {
 
     // ----------------------------------------------------------- top level
     fn run(&mut self, prog: &Program, opts: &Options) {
-        self.agon = opts.target == Target::Agon;
         self.base_dir = opts.base_dir.clone();
         self.file_dirs = opts.file_dirs.clone();
-        self.first_page = if opts.l2_hires { 36 } else { 28 };
         for (n, v) in builtin_consts() {
             self.globals.insert(n, Sym::Const(v));
         }
-        // the machine the program is compiled for: TARGET_NEXT or TARGET_AGON
-        self.globals.insert("TARGET".into(), Sym::Const(self.agon as i64));
         // pass 0a: top-level constants (usable in struct array sizes) and
         // assets (so `image_width(img)` can be part of a constant), in order
         for item in &prog.items {
@@ -910,7 +840,7 @@ impl Gen {
         let full = self.file_dirs.get(pos.file as usize).unwrap_or(&self.base_dir).join(path);
         let label = format!("a_{name}");
         let ext = |x: &str| full.extension().is_some_and(|e| e.eq_ignore_ascii_case(x));
-        if self.agon && image {
+        if image {
             // a VDP bitmap: RGBA2222 pixels above the data segment and a
             // descriptor in it (loaded flag, buffer id, width, height,
             // 24-bit address, length)
@@ -929,61 +859,11 @@ impl Gen {
             self.globals.insert(name.to_string(), Sym::Asset { label, patterns: None, image: size, sample: false, music: false });
             return Ok(());
         }
-        if self.agon && (ext("pt3") || ext("wav")) {
+        if ext("pt3") || ext("wav") {
             return Err(Diag::new(pos, ".pt3 music and .wav samples are not available on the Agon yet"));
         }
-        if image {
-            let img = crate::assets::load_image(&full).map_err(|e| Diag::new(pos, e))?;
-            // pictures live in 8K pages from 28 (16K bank 14) upwards, above
-            // the two Layer 2 buffers (banks 8-13)
-            let first = self.alloc_pages(img.pages.len() as u32, pos)?;
-            for (k, p) in img.pages.iter().enumerate() {
-                self.far_pages.push((first + k as u32, p.clone(), format!("picture {name}")));
-            }
-            let size = Some((img.width, img.height));
-            self.images.push((label.clone(), img, first));
-            self.globals.insert(name.to_string(), Sym::Asset { label, patterns: None, image: size, sample: false, music: false });
-            return Ok(());
-        }
-        if full.extension().is_some_and(|e| e.eq_ignore_ascii_case("pt3")) {
-            // music: AY registers for every frame, rendered now, in 8K pages
-            let song = crate::pt3::load(&full).map_err(|e| Diag::new(pos, e))?;
-            let (bytes, loop_off) = crate::pt3::encode(&song);
-            let pages: Vec<Vec<u8>> = bytes.chunks(8192).map(|c| c.to_vec()).collect();
-            let first = self.alloc_pages(pages.len() as u32, pos)?;
-            for (k, pg) in pages.into_iter().enumerate() {
-                self.far_pages.push((first + k as u32, pg, format!("music {name}")));
-            }
-            let _ = writeln!(
-                self.data,
-                "{label}: db {first}\n    dw {}\n    db {}",
-                0x2000 + loop_off % 8192,
-                first as usize + loop_off / 8192
-            );
-            self.globals.insert(name.to_string(), Sym::Asset { label, patterns: None, image: None, sample: false, music: true });
-            return Ok(());
-        }
-        if full.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
-            // a sound: its bytes in 8K pages, a small descriptor in the program
-            let smp = crate::assets::load_wav(&full).map_err(|e| Diag::new(pos, e))?;
-            let pages: Vec<Vec<u8>> = smp.bytes.chunks(8192).map(|c| c.to_vec()).collect();
-            let first = self.alloc_pages(pages.len() as u32, pos)?;
-            for (k, pg) in pages.into_iter().enumerate() {
-                self.far_pages.push((first + k as u32, pg, format!("sample {name}")));
-            }
-            let n = smp.bytes.len();
-            let _ = writeln!(
-                self.data,
-                "{label}: db {first},{}\n    dw {}\n    db {}",
-                smp.prescaler,
-                n & 0xFFFF,
-                n >> 16
-            );
-            self.globals.insert(name.to_string(), Sym::Asset { label, patterns: None, image: None, sample: true, music: false });
-            return Ok(());
-        }
         let mut a = crate::assets::load(&full).map_err(|e| Diag::new(pos, e))?;
-        if self.agon && a.patterns.is_some() {
+        if a.patterns.is_some() {
             // sprite patterns: RRRGGGBB -> the VDP's RGBA2222 (ABBGGRR), TRANSPARENT -> alpha 0
             for b in a.bytes.iter_mut() {
                 *b = crate::runtime_agon::rgba2222(*b);
@@ -992,16 +872,6 @@ impl Gen {
         self.assets.push((label.clone(), a.bytes));
         self.globals.insert(name.to_string(), Sym::Asset { label, patterns: a.patterns, image: None, sample: false, music: false });
         Ok(())
-    }
-
-    /// `n` consecutive 8K pages from the pool above the Layer 2 buffers
-    /// (page 28 = 16K bank 14 up to the 1 MB limit).
-    fn alloc_pages(&mut self, n: u32, pos: Pos) -> R<u32> {
-        let first = self.far_pages.iter().map(|(p, _, _)| p + 1).max().unwrap_or(self.first_page);
-        if first + n > 224 {
-            return Err(Diag::new(pos, "pictures and `far` arrays need more than the Next's 1 MB of memory"));
-        }
-        Ok(first)
     }
 
     fn declare_far(&mut self, s: &Stmt, noinit: bool) -> R<()> {
@@ -1037,30 +907,17 @@ impl Gen {
         } else if init.is_some() {
             return Err(Diag::new(s.pos, "a `far` array is initialised with a list: `= {1, 2, 3}`"));
         }
-        if self.agon {
-            // 24-bit memory: an initialised array is in the program, the
-            // others follow it (cleared at the start unless `noinit`)
-            let label = format!("far_{name}");
-            let index = self.agon_far_arrays.len() as u32;
-            if init.is_some() {
-                self.agon_far.push((label.clone(), bytes));
-            } else {
-                self.agon_bss.push((label.clone(), bytes_len, noinit));
-            }
-            self.agon_far_arrays.push(label);
-            self.globals.insert(name.clone(), Sym::Far { ty, len, sub, page: index });
-            return Ok(());
+        // 24-bit memory: an initialised array is in the program, the
+        // others follow it (cleared at the start unless `noinit`)
+        let label = format!("far_{name}");
+        let index = self.agon_far_arrays.len() as u32;
+        if init.is_some() {
+            self.agon_far.push((label.clone(), bytes));
+        } else {
+            self.agon_bss.push((label.clone(), bytes_len, noinit));
         }
-        let pages = bytes_len.div_ceil(8192).max(1) as u32;
-        let first = self.alloc_pages(pages, s.pos)?;
-        for k in 0..pages as usize {
-            let chunk = bytes[k * 8192..((k + 1) * 8192).min(bytes_len)].to_vec();
-            self.far_pages.push((first + k as u32, chunk, format!("far {name}")));
-            if noinit {
-                self.noinit_pages.insert(first + k as u32);
-            }
-        }
-        self.globals.insert(name.clone(), Sym::Far { ty, len, sub, page: first });
+        self.agon_far_arrays.push(label);
+        self.globals.insert(name.clone(), Sym::Far { ty, len, sub, page: index });
         Ok(())
     }
 
@@ -1116,14 +973,9 @@ impl Gen {
             }
             first = false;
         }
-        if self.agon {
-            // HL = the 24-bit address (base + offset)
-            self.e(&format!("ld.lil de,{}", self.agon_far_arrays[page as usize]));
-            self.e("call rt_far_addr");
-            return Ok(ty);
-        }
-        self.e(&format!("ld a,{page}"));
-        self.e("call rt_far_map");
+        // HL = the 24-bit address (base + offset)
+        self.e(&format!("ld.lil de,{}", self.agon_far_arrays[page as usize]));
+        self.e("call rt_far_addr");
         Ok(ty)
     }
 
@@ -1711,7 +1563,7 @@ impl Gen {
     }
 
     fn declare_interrupt(&mut self, line: Option<&Expr>, pos: Pos) -> R<()> {
-        if self.agon && line.is_some() {
+        if line.is_some() {
             return Err(Diag::new(pos, "raster interrupts are ZX Spectrum Next hardware: not available on the Agon (`interrupt frame` is)"));
         }
         let n = match line {
@@ -1775,104 +1627,6 @@ impl Gen {
                 ));
             }
         }
-    }
-
-    /// The interrupt service routine and its startup code.
-    /// Without raster handlers the ULA frame interrupt drives everything;
-    /// with them, the ULA interrupt is switched off and the Next line
-    /// interrupt is chained through the handler lines plus line 192 (frame).
-    fn gen_isr(&self, code_banked: bool) -> (String, String) {
-        let frame = self.irqs.iter().find(|i| i.0.is_none()).map(|i| i.1.clone());
-        // background sound driver of the sound module
-        let driver = self.funcs.get("sound_tick").map(|f| f.label.clone());
-        let samples = self.uses_samples;
-        let music = self.uses_music;
-        let mut lines: Vec<(u16, String)> = self.irqs.iter().filter_map(|i| i.0.map(|n| (n, i.1.clone()))).collect();
-        let mut isr = String::from("__isr:\n    push af\n    push bc\n    push de\n    push hl\n");
-        // 32-bit arithmetic and recursive calls hold values in the shadow
-        // registers: a handler using them must not destroy them
-        // (the built-in drivers never touch them: only user handlers count)
-        let shadow = (self.uses_long || self.uses_recursion) && !self.irqs.is_empty();
-        if shadow {
-            isr.push_str("    exx\n    push bc\n    push de\n    push hl\n    exx\n    ex af,af'\n    push af\n    ex af,af'\n");
-        }
-        // slot 1 (far data, pictures) may be remapped by the handler
-        let slot1 = !self.far_pages.is_empty();
-        if slot1 {
-            isr.push_str("    ld a,(rt_farpage)\n    push af\n");
-        }
-        if code_banked {
-            isr.push_str("    ld a,(rt_codepage)\n    push af\n    ld a,(rt_bret)\n    push af\n");
-        }
-        let tick = |isr: &mut String| {
-            isr.push_str("    ld hl,(rt_frames)\n    inc hl\n    ld (rt_frames),hl\n");
-            if let Some(d) = &driver {
-                isr.push_str(&format!("    call {d}\n"));
-            }
-            if samples {
-                isr.push_str("    call rt_smp_tick\n");
-            }
-            if music {
-                isr.push_str("    call rt_mus_tick\n");
-            }
-            if let Some(f) = &frame {
-                isr.push_str(&format!("    call {f}\n"));
-            }
-        };
-        let mut init = String::new();
-        if lines.is_empty() {
-            tick(&mut isr);
-        } else {
-            const FRAME_LINE: u16 = 192;
-            lines.sort();
-            let mut entries: Vec<(u16, Vec<Option<String>>)> = Vec::new();
-            for (n, l) in lines {
-                entries.push((n, vec![Some(l)]));
-            }
-            match entries.iter_mut().find(|e| e.0 == FRAME_LINE) {
-                Some(e) => e.1.insert(0, None),
-                None => {
-                    entries.push((FRAME_LINE, vec![None]));
-                    entries.sort_by_key(|e| e.0);
-                }
-            }
-            let k = entries.len();
-            isr.push_str("    ld a,(rt_irq_idx)\n");
-            for (i, (_, hs)) in entries.iter().enumerate() {
-                isr.push_str(&format!(".e{i}:\n"));
-                if i + 1 < k {
-                    isr.push_str(&format!("    cp {i}\n    jr nz,.e{}\n", i + 1));
-                }
-                for h in hs {
-                    match h {
-                        None => tick(&mut isr),
-                        Some(l) => isr.push_str(&format!("    call {l}\n")),
-                    }
-                }
-                let (next, nline) = ((i + 1) % k, entries[(i + 1) % k].0);
-                isr.push_str(&format!("    ld a,{next}\n    ld de,{nline}\n    jp .set\n"));
-            }
-            isr.push_str(
-                ".set:\n    ld (rt_irq_idx),a\n    ld a,e\n    nextreg $23,a\n    ld a,d\n    and 1\n    or %00000110\n    nextreg $22,a\n",
-            );
-            let first = entries[0].0;
-            init = format!(
-                "    ; raster interrupts: ULA interrupt off, line interrupt at {first}\n    nextreg $23,{}\n    nextreg $22,{}\n",
-                first & 0xFF,
-                0b110 | (first >> 8)
-            );
-        }
-        if code_banked {
-            isr.push_str("    pop af\n    ld (rt_bret),a\n    pop af\n    ld (rt_codepage),a\n    nextreg $52,a\n");
-        }
-        if slot1 {
-            isr.push_str("    pop af\n    ld (rt_farpage),a\n    nextreg $51,a\n");
-        }
-        if shadow {
-            isr.push_str("    ex af,af'\n    pop af\n    ex af,af'\n    exx\n    pop hl\n    pop de\n    pop bc\n    exx\n");
-        }
-        isr.push_str("    pop hl\n    pop de\n    pop bc\n    pop af\n    ei\n    reti\n");
-        (isr, init)
     }
 
     // ---------------------------------------------------------- statements
@@ -2384,7 +2138,7 @@ impl Gen {
                 None => Err(Diag::new(e.pos, format!("undefined variable `{n}`"))),
             },
             ExprKind::Index(b, _) => {
-                if self.agon && (Self::is_hw(e, "nextreg") || Self::is_hw(e, "port")) {
+                if Self::is_hw(e, "nextreg") || Self::is_hw(e, "port") {
                     return Err(Diag::new(e.pos, "`nextreg[...]` and `port[...]` are ZX Spectrum Next hardware: not available on the Agon"));
                 }
                 if Self::is_hw(e, "memory") || Self::is_hw(e, "nextreg") || Self::is_hw(e, "port") {
@@ -2667,7 +2421,7 @@ impl Gen {
         };
         if self.far_root(e).is_some() {
             self.far_element(e)?;
-            let l = if self.agon { ".lil" } else { "" };
+            let l = ".lil";
             self.e(&format!("ld{l} a,(hl)"));
             if ty.size() == 2 {
                 self.e(&format!("inc{l} hl"));
@@ -2729,7 +2483,7 @@ impl Gen {
             self.gen_expr(value, ty)?;
             self.push(ty);
             self.far_element(target)?;
-            let l = if self.agon { ".lil" } else { "" };
+            let l = ".lil";
             if ty.size() == 1 {
                 self.e("pop af");
                 self.e(&format!("ld{l} (hl),a"));
@@ -4903,14 +4657,14 @@ impl Gen {
             }
             return Ok(Some(target));
         }
-        if self.agon && matches!(name, "border" | "cpu_speed") && !self.funcs.contains_key(name) {
+        if matches!(name, "border" | "cpu_speed") && !self.funcs.contains_key(name) {
             // the Agon has no border and one CPU speed: the argument is
             // still evaluated, nothing else happens
             argc(1)?;
             self.gen_expr(&args[0], Ty::Byte)?;
             return Ok(None);
         }
-        if self.agon && AGON_MISSING.contains(&name) && !self.funcs.contains_key(name) {
+        if AGON_MISSING.contains(&name) && !self.funcs.contains_key(name) {
             return Err(Diag::new(pos, format!("`{name}` is not available on the Agon (yet)")));
         }
         match name {
@@ -5324,20 +5078,9 @@ impl Gen {
                         return Err(Diag::new(args[0].pos, "invalid key code (use the KEY_ constants)"));
                     }
                 }
-                if let (Some(k), false) = (self.const_eval(&args[0]), self.agon) {
-                    let row = 0xFF ^ (1 << (k / 8));
-                    self.e(&format!("ld a,{row}"));
-                    self.e("in a,($fe)");
-                    self.e("cpl");
-                    self.e(&format!("and {}", 1 << (k % 8)));
-                    let done = self.new_label();
-                    self.e(&format!("jp z,{done}"));
-                    self.e("ld a,1");
-                    self.label(&done);
-                } else {
-                    self.gen_expr(&args[0], Ty::Byte)?;
-                    self.e("call rt_key");
-                }
+                self.gen_expr(&args[0], Ty::Byte)?;
+                self.e("call rt_key");
+            
                 return Ok(Some(Ty::Bool));
             }
             "sprite_load" => {
@@ -5464,12 +5207,12 @@ impl Gen {
             "kempston" => {
                 argc(0)?;
                 // (the Agon: joystick port 1, the cursor keys and space)
-                self.e(if self.agon { "call rt_kempston" } else { "in a,($1f)" });
+                self.e("call rt_kempston");
                 return Ok(Some(Ty::Byte));
             }
             "frames" => {
                 argc(0)?;
-                self.e(if self.agon { "call rt_frames_get" } else { "ld hl,(rt_frames)" });
+                self.e("call rt_frames_get");
                 return Ok(Some(Ty::Word));
             }
             "cls" => {
@@ -5725,7 +5468,7 @@ impl Gen {
                 }
                 let Some(frame) = self.frames.get(caller) else { continue };
                 used = true;
-                out.push_str(&frame_code(frame, save, self.agon));
+                out.push_str(&frame_code(frame, save));
             }
             out
         };
@@ -5745,196 +5488,6 @@ impl Gen {
         l
     }
 
-    // --------------------------------------------------------------- output
-    /// Output with automatic code banking: when the resident part would not
-    /// fit below $FD00, the largest functions move into 8K code pages.
-    fn finish_banked(&mut self, opts: &Options) -> String {
-        let bankable: Vec<usize> =
-            (0..self.fn_chunks.len()).filter(|&i| !self.fn_chunks[i].0.starts_with("interrupt")).collect();
-        if opts.bank_all {
-            let all: HashSet<String> = bankable.iter().map(|&i| self.fn_chunks[i].0.clone()).collect();
-            return self.finish(opts, &all);
-        }
-        let mut banked = HashSet::new();
-        let out = self.finish(opts, &banked);
-        let mut size = resident_size(&out);
-        if size <= RESIDENT_LIMIT {
-            return out;
-        }
-        let mut cands: Vec<(usize, String)> = bankable
-            .iter()
-            .map(|&i| (self.chunk_size(i, opts), self.fn_chunks[i].0.clone()))
-            .filter(|(sz, _)| *sz <= PAGE_CAP)
-            .collect();
-        cands.sort_by(|a, b| b.0.cmp(&a.0));
-        // the largest ones first; at the end the smallest one that is enough
-        // alone, so small (often called) functions stay resident
-        while size > RESIDENT_LIMIT && !cands.is_empty() {
-            let excess = size - RESIDENT_LIMIT;
-            let pick = cands.iter().rposition(|(sz, _)| sz.saturating_sub(STUB_SIZE) >= excess).unwrap_or(0);
-            let (sz, key) = cands.remove(pick);
-            banked.insert(key);
-            size = size.saturating_sub(sz) + STUB_SIZE;
-        }
-        self.finish(opts, &banked)
-    }
-
-    /// The code of function chunk `i` after the peephole pass.
-    fn chunk_code(&self, i: usize, opts: &Options) -> String {
-        let text = &self.fn_chunks[i].2;
-        if opts.optimize { peephole::optimize(text) } else { text.clone() }
-    }
-
-    fn chunk_size(&self, i: usize, opts: &Options) -> usize {
-        asm_size(&self.chunk_code(i, opts))
-    }
-
-    /// Resident code (main program and resident functions), the stubs of the
-    /// banked functions and the banked code pages.
-    fn code_layout(&self, opts: &Options, banked: &HashSet<String>) -> (String, String, String) {
-        let mut resident = if opts.optimize { peephole::optimize(&self.code) } else { self.code.clone() };
-        let mut stubs = String::new();
-        let mut pages_text = String::new();
-        // first fit, largest first; with bank_all one function per page
-        let mut items: Vec<(usize, usize)> = Vec::new();
-        for i in 0..self.fn_chunks.len() {
-            if banked.contains(&self.fn_chunks[i].0) {
-                items.push((self.chunk_size(i, opts), i));
-            } else {
-                resident.push_str(&self.chunk_code(i, opts));
-            }
-        }
-        if items.is_empty() {
-            return (resident, stubs, pages_text);
-        }
-        items.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        let mut pages: Vec<(usize, Vec<usize>)> = Vec::new();
-        for (sz, i) in items {
-            match pages.iter_mut().find(|p| !opts.bank_all && p.0 + sz <= PAGE_CAP) {
-                Some(p) => {
-                    p.0 += sz;
-                    p.1.push(i);
-                }
-                None => pages.push((sz, vec![i])),
-            }
-        }
-        let first = self.far_pages.iter().map(|(p, _, _)| p + 1).max().unwrap_or(self.first_page) as usize;
-        for (k, (_, members)) in pages.iter().enumerate() {
-            let page = first + k;
-            let _ = writeln!(pages_text, "; code page {page}\n    MMU 2 e, {page}\n    ORG $4000");
-            // calls between functions of the same page need no rt_bcall
-            let here: HashSet<&str> = members.iter().map(|&i| self.fn_chunks[i].1.as_str()).collect();
-            for &i in members {
-                let (_, label, _) = &self.fn_chunks[i];
-                let code = self.chunk_code(i, opts).replacen(&format!("\n{label}:\n"), &format!("\n{label}_bank:\n"), 1);
-                let code = same_page_calls(&code, &here);
-                pages_text.push_str(&code);
-                let _ = writeln!(stubs, "{label}:\n    ld hl,{label}_bank\n    ld a,{page}\n    jp rt_bcall");
-            }
-        }
-        (resident, stubs, pages_text)
-    }
-
-    fn finish(&self, opts: &Options, banked: &HashSet<String>) -> String {
-        let (code, stubs, code_pages) = self.code_layout(opts, banked);
-        let code_banked = !stubs.is_empty();
-        let mut out = String::new();
-        let _ = writeln!(out, "; Generated by lz80nc {} (LZ80N compiler) -- do not edit", env!("CARGO_PKG_VERSION"));
-        out.push_str("    OPT --zxnext\n    DEVICE ZXSPECTRUMNEXT\n    ORG $8000\n\n");
-        let (isr, irq_init) = self.gen_isr(code_banked);
-        let startup = runtime::STARTUP.trim_end();
-        let startup = startup.strip_suffix("ei").expect("startup ends with ei");
-        out.push_str(startup);
-        out.push_str(&irq_init);
-        out.push_str("    ei\n");
-        out.push_str("\n; ---- main program ----\n");
-        out.push_str(&code);
-        if code_banked {
-            out.push_str("\n; ---- stubs of the banked functions ----\n");
-            out.push_str(&stubs);
-            out.push_str(runtime::BANKED);
-        }
-        out.push_str(runtime::RUNTIME);
-        out.push_str("\n; ---- interrupt service routine ----\n");
-        out.push_str(&isr);
-        out.push_str("rt_font:
-");
-        for glyph in crate::font::bytes().chunks(8) {
-            let row: Vec<String> = glyph.iter().map(|b| format!("${b:02X}")).collect();
-            let _ = writeln!(out, "    db {}", row.join(","));
-        }
-        out.push_str("\n; ---- data ----\n");
-        let mut strings: Vec<_> = self.strings.iter().collect();
-        strings.sort_by(|a, b| a.1.cmp(b.1));
-        for (s, l) in strings {
-            let bytes: Vec<String> = s.bytes().chain(std::iter::once(0)).map(|b| b.to_string()).collect();
-            let _ = writeln!(out, "{l}: db {}", bytes.join(","));
-        }
-        let mut ps: Vec<_> = self.pstrings.iter().collect();
-        ps.sort_by(|a, b| a.1.cmp(b.1));
-        for (s, l) in ps {
-            let mut bytes = vec![s.len().to_string()];
-            bytes.extend(s.bytes().map(|b| b.to_string()));
-            let _ = writeln!(out, "{l}: db {}", bytes.join(","));
-        }
-        for (l, bytes) in &self.assets {
-            let _ = writeln!(out, "{l}:");
-            for chunk in bytes.chunks(16) {
-                let row: Vec<String> = chunk.iter().map(|b| b.to_string()).collect();
-                let _ = writeln!(out, "    db {}", row.join(","));
-            }
-        }
-        if self.uses_recursion {
-            out.push_str(runtime::RECURSION);
-        }
-        if self.uses_samples {
-            out.push_str(runtime::SAMPLES);
-        }
-        if self.uses_music {
-            out.push_str(runtime::MUSIC);
-        }
-        if self.uses_long {
-            out.push_str(&runtime::long());
-        }
-        if self.uses_notes {
-            out.push_str(&notes_asm());
-        }
-        let zero = self.zero_pages();
-        if !zero.is_empty() {
-            out.push_str(
-                "; clear the banked pages that are not stored in the .nex\nrt_far_zero:\n    ld hl,rt_far_zero_tab\n.p:\n    ld a,(hl)\n    or a\n    ret z\n    push hl\n    ld (rt_farpage),a\n    nextreg $51,a\n    xor a\n    ld de,$2000\n    ld bc,8192\n    call rt_dma_fill\n    pop hl\n    inc hl\n    jr .p\n",
-            );
-            let list: Vec<String> = zero.iter().map(|p| p.to_string()).collect();
-            let _ = writeln!(out, "rt_far_zero_tab: db {},0", list.join(","));
-        }
-        if !self.images.is_empty() {
-            out.push_str(runtime::IMAGES);
-            for (label, img, first) in &self.images {
-                let _ = writeln!(
-                    out,
-                    "{label}: db {first}\n    dw {}\n    db {},{},{}",
-                    img.width, img.height, img.rows_per_page, img.masked as u8
-                );
-            }
-        }
-        if self.uses_trig {
-            out.push_str(&trig_asm());
-        }
-        out.push_str(&self.data);
-        let _ = write!(
-            out,
-            "\n__program_end:\n    ASSERT __program_end <= $FD00, \"main program and data too large: move code into functions (banked automatically) and big arrays into far arrays\"\n\n\
-             {}\
-             \x20   SAVENEX OPEN \"{}\", __start, $FDFD\n\
-             \x20   SAVENEX CORE 3,0,0\n\
-             \x20   SAVENEX CFG 0\n\
-             \x20   SAVENEX AUTO\n\
-             \x20   SAVENEX CLOSE\n",
-            self.image_pages() + &code_pages,
-            opts.nex_name
-        );
-        split_data_lines(&out)
-    }
 }
 
 impl Gen {
@@ -6068,24 +5621,6 @@ impl Gen {
         split_data_lines(&out)
     }
 
-    /// Banked data: each 8K page assembled into MMU slot 1 at $2000.
-    /// All-zero pages are not stored (SAVENEX skips empty banks, which then
-    /// hold whatever was in memory); `rt_far_zero` clears them at startup.
-    fn image_pages(&self) -> String {
-        let mut out = String::new();
-        for (page, bytes, note) in &self.far_pages {
-            if Self::zero_page(bytes) {
-                continue;
-            }
-            let _ = writeln!(out, "; {note}\n    MMU 1 e, {page}\n    ORG $2000");
-            for chunk in bytes.chunks(32) {
-                let row: Vec<String> = chunk.iter().map(|b| b.to_string()).collect();
-                let _ = writeln!(out, "    db {}", row.join(","));
-            }
-        }
-        out
-    }
-
     fn zero_page(bytes: &[u8]) -> bool {
         bytes.iter().all(|&b| b == 0)
     }
@@ -6100,37 +5635,8 @@ impl Gen {
     }
 }
 
-/// Code banking: the resident area ends at $FD00 (32000 bytes from $8000);
-/// sizes are estimates, so leave a margin. A code page holds 8192 bytes.
-const RESIDENT_LIMIT: usize = 30500;
 /// smallest statement of the main program worth moving out (when needed)
 const OUTLINE_MIN: usize = 48;
-const PAGE_CAP: usize = 7800;
-const STUB_SIZE: usize = 8;
-
-/// `call f` -> `call f_bank` for the functions `here` (they are in the code
-/// page of the caller).
-fn same_page_calls(code: &str, here: &HashSet<&str>) -> String {
-    let mut out = String::with_capacity(code.len() + 64);
-    for line in code.split_inclusive('\n') {
-        let body = line.trim_end_matches(['\n', '\r']);
-        if let Some(target) = body.trim_start().strip_prefix("call ") {
-            if here.contains(target.trim()) {
-                out.push_str(body.trim_end());
-                out.push_str("_bank");
-                out.push_str(&line[body.len()..]);
-                continue;
-            }
-        }
-        out.push_str(line);
-    }
-    out
-}
-
-/// Estimated size of the resident part of an output (up to `__program_end`).
-pub(crate) fn resident_size(out: &str) -> usize {
-    asm_size(out.split("\n__program_end:").next().unwrap_or(out))
-}
 
 /// Estimated number of bytes the assembler makes of `text`. Exact for data,
 /// slightly high rather than low for instructions.

@@ -41,6 +41,10 @@ const MOS_STACK: u32 = 0x0BF000;
 pub const MOS_EXIT: u32 = 0x000100;
 /// MOS's own VBLANK handler (what mos_setintvector returns first).
 const MOS_VBLANK: u32 = 0x000110;
+/// Where the keyboard handler returns to (MOS's keyboard interrupt).
+const MOS_KBRET: u32 = 0x000120;
+/// The key event packet given to the keyboard handler (DE).
+const KB_PACKET: u32 = 0x0B0300;
 /// The program starts here.
 pub const LOAD_ADDR: u32 = 0x040000;
 /// A frame: 18.432 MHz / 60.
@@ -166,6 +170,10 @@ pub struct Vdp {
     cur_bitmap: u16,
     /// The colour the last VDU 23,0,&84 read.
     point_value: u8,
+    /// Audio commands (VDU 23,0,&85: channel, command, arguments), with
+    /// the frame they were sent in.
+    pub audio: Vec<(u32, Vec<u8>)>,
+    pub frame: u32,
 }
 
 /// What a VDU command asks the MOS to update (the VDP's answers).
@@ -211,6 +219,8 @@ impl Vdp {
             bitmaps: HashMap::new(),
             cur_bitmap: 0,
             point_value: 0,
+            audio: vec![],
+            frame: 0,
         };
         v.set_mode(0);
         v
@@ -535,6 +545,20 @@ impl Vdp {
                                 if c[3] == 1 { 10 } else { 4 }
                             }
                             0x88 => 8,
+                            0x89 => {
+                                // the mouse: 0 on, 1 off, 2 reset, 3 cursor;,
+                                // 4 x; y;, 5 area, 7..10 one byte
+                                if c.len() < 4 {
+                                    return Ok(None);
+                                }
+                                match c[3] {
+                                    3 => 6,
+                                    4 => 8,
+                                    5 => 12,
+                                    7..=10 => 5,
+                                    _ => 4,
+                                }
+                            }
                             0x85 => return self.audio_len(),
                             0xA0 => return self.buffer_len(),
                             s => return Err(format!("VDU 23,0,${s:02X}: not known to the test VDP")),
@@ -776,6 +800,7 @@ impl Vdp {
         match c[1] {
             0 => match c[2] {
                 0x80 => return Ok(Some(Answer::Poll)),
+                0x85 => self.audio.push((self.frame, c[3..].to_vec())),
                 0x82 => return Ok(Some(Answer::Cursor)),
                 0x84 => {
                     let v = |i: usize| (c[i] as u16 | (c[i + 1] as u16) << 8) as i16 as i32;
@@ -893,6 +918,10 @@ pub struct Agon {
     pub printed: String,
     /// Where the VBLANK handler returns (PC, SP): no new print there.
     isr_ret: Option<(u32, u32)>,
+    /// Key events waiting for the keyboard handler: (ASCII, modifiers,
+    /// virtual key, down), and DE saved while the handler runs.
+    pub key_events: std::collections::VecDeque<[u8; 4]>,
+    kb_de: Option<u32>,
 }
 
 impl Agon {
@@ -932,6 +961,8 @@ impl Agon {
             print_hooks: None,
             printed: String::new(),
             isr_ret: None,
+            key_events: Default::default(),
+            kb_de: None,
         };
         m.load(bin);
         m.sysvars_mode();
@@ -1287,6 +1318,13 @@ impl Agon {
         self.poke(a, v);
     }
 
+    /// A key pressed and released (ASCII, modifiers, virtual key): two events
+    /// for the keyboard handler.
+    pub fn key(&mut self, ascii: u8, mods: u8, vkey: u8) {
+        self.key_events.push_back([ascii, mods, vkey, 1]);
+        self.key_events.push_back([ascii, mods, vkey, 0]);
+    }
+
     /// Run until the program ends (back to MOS) or `max` cycles.
     pub fn run(&mut self, max: u64) -> Result<(), String> {
         while !self.exited {
@@ -1332,7 +1370,33 @@ impl Agon {
                 self.iff = true;
                 return Ok(());
             }
+            MOS_KBRET => {
+                // back from the keyboard handler: MOS's registers, the interrupt's end
+                self.de = self.kb_de.take().unwrap_or(self.de);
+                self.pc = self.pop24();
+                self.iff = true;
+                return Ok(());
+            }
             _ => {}
+        }
+        // a key event: MOS's keyboard interrupt calls the handler
+        if self.iff && !self.ei_delay && self.kb_de.is_none() && !self.key_events.is_empty() {
+            if let Some(h) = self.mos.kb_handler {
+                let ev = self.key_events.pop_front().unwrap();
+                for (i, b) in ev.iter().enumerate() {
+                    self.poke(KB_PACKET + i as u32, *b);
+                }
+                self.iff = false;
+                if self.isr_ret.is_none() {
+                    self.isr_ret = Some((self.pc, self.spl));
+                }
+                self.push24(self.pc);
+                self.push24(MOS_KBRET);
+                self.kb_de = Some(self.de);
+                self.de = KB_PACKET;
+                self.pc = h;
+                return Ok(());
+            }
         }
         if self.ei_delay {
             self.ei_delay = false;
@@ -1382,6 +1446,7 @@ impl Agon {
     /// A VBLANK: the time, then the program's handler (if interrupts are on).
     fn frame(&mut self) {
         self.frames += 1;
+        self.vdp.frame = self.frames;
         let t = self.peek24(SYSVARS) | (self.peek(SYSVARS + 3) as u32) << 24;
         let t = t.wrapping_add(2);
         self.poke_n(SYSVARS, t, 4);

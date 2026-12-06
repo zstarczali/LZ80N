@@ -1,13 +1,12 @@
 //! lz80nc — LZ80N compiler.
 //!
-//! Usage: lz80nc <input.lz80n> [-o out.nex] [-S] [--sym] [--sjasmplus PATH]
+//! Usage: lz80nc <input.lz80n> [-o out.bin] [-S] [--sym]
 
 mod asm;
 mod assets;
 mod ast;
 mod codegen;
 mod diag;
-mod font;
 mod helptext;
 mod include;
 mod lexer;
@@ -19,52 +18,16 @@ mod runtime;
 mod runtime_agon;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
-pub fn compile_source(src: &str, nex_name: &str) -> Result<String, Vec<diag::Diag>> {
-    compile_with(src, nex_name, true, Path::new("."))
-}
+pub use helptext::help_text;
 
-pub fn compile_with(src: &str, nex_name: &str, optimize: bool, base_dir: &Path) -> Result<String, Vec<diag::Diag>> {
-    compile_opts(src, nex_name, optimize, base_dir, false)
-}
-
-/// `bank_all`: put every function into its own code page (tests).
-pub fn compile_opts(
-    src: &str,
-    nex_name: &str,
-    optimize: bool,
-    base_dir: &Path,
-    bank_all: bool,
-) -> Result<String, Vec<diag::Diag>> {
-    compile_main(src, None, nex_name, optimize, base_dir, bank_all)
-}
-
-/// `main`: the path of the main source file (so including it again is
-/// recognised). Errors in included files carry their file name.
-pub fn compile_main(
-    src: &str,
-    main: Option<&Path>,
-    nex_name: &str,
-    optimize: bool,
-    base_dir: &Path,
-    bank_all: bool,
-) -> Result<String, Vec<diag::Diag>> {
-    compile_for(src, main, nex_name, optimize, base_dir, bank_all, codegen::Target::Next)
-}
-
-/// Compile for `target`: the ZX Spectrum Next (a NEX) or the Agon (a MOS executable).
-pub fn compile_for(
-    src: &str,
-    main: Option<&Path>,
-    nex_name: &str,
-    optimize: bool,
-    base_dir: &Path,
-    bank_all: bool,
-    target: codegen::Target,
-) -> Result<String, Vec<diag::Diag>> {
-    let target_name = if target == codegen::Target::Agon { "agon" } else { "next" };
-    let sources = include::expand(src, main, base_dir, target_name).map_err(|d| vec![d])?;
+/// Compile a program for the Agon: its assembly (a MOS executable named
+/// `bin_name` when assembled). `main`: the path of the main source file (so
+/// including it again is recognised); errors in included files carry their
+/// file name.
+pub fn compile_for(src: &str, main: Option<&Path>, bin_name: &str, optimize: bool, base_dir: &Path) -> Result<String, Vec<diag::Diag>> {
+    let sources = include::expand(src, main, base_dir, "agon").map_err(|d| vec![d])?;
     let files = sources.files.clone();
     let name_files = |errs: Vec<diag::Diag>| -> Vec<diag::Diag> {
         errs.into_iter()
@@ -82,17 +45,16 @@ pub fn compile_for(
     if !reserved.is_empty() {
         return Err(name_files(reserved));
     }
-    let agon = target == codegen::Target::Agon;
     let sound_agon = prelude::sound_agon();
     for (used, lib_src, name) in [
-        (prelude::uses_sound(src), if agon { sound_agon.as_str() } else { prelude::SOUND }, "sound"),
-        (prelude::uses_copper(src), prelude::COPPER, "copper"),
-        (prelude::uses_file(src), if agon { prelude::FILE_AGON } else { prelude::FILE }, "file"),
-        (prelude::uses_palette(src), if agon { prelude::PALETTE_AGON } else { prelude::PALETTE }, "palette"),
-        (prelude::uses_layer2(src) || agon && (prelude::uses_sprites(src) || src.contains("draw_image")), if agon { prelude::LAYER2_AGON } else { prelude::LAYER2 }, "layer2"),
-        (prelude::uses_sprites(src), if agon { prelude::SPRITES_AGON } else { prelude::SPRITES }, "sprites"),
+        (prelude::uses_sound(src), sound_agon.as_str(), "sound"),
+        (prelude::uses_copper(src), "", "copper"),
+        (prelude::uses_file(src), prelude::FILE_AGON, "file"),
+        (prelude::uses_palette(src), prelude::PALETTE_AGON, "palette"),
+        (prelude::uses_layer2(src) || prelude::uses_sprites(src) || src.contains("draw_image"), prelude::LAYER2_AGON, "layer2"),
+        (prelude::uses_sprites(src), prelude::SPRITES_AGON, "sprites"),
     ] {
-        if used && agon && !prelude::AGON_MODULES.contains(&name) {
+        if used && !prelude::AGON_MODULES.contains(&name) {
             return Err(vec![diag::Diag::new(
                 diag::Pos::default(),
                 format!("the {name} module is not available on the Agon (yet)"),
@@ -105,13 +67,10 @@ pub fn compile_for(
         }
     }
     let opts = codegen::Options {
-        nex_name: nex_name.to_string(),
+        nex_name: bin_name.to_string(),
         optimize,
         base_dir: base_dir.to_path_buf(),
         file_dirs: sources.dirs,
-        bank_all,
-        l2_hires: src.contains("layer2_mode"),
-        target,
     };
     let out = codegen::compile(&prog, &opts).map_err(name_files)?;
     Ok(out.asm)
@@ -186,64 +145,6 @@ pub const SELFHOST_SOURCES: &[(&str, &str)] = &[
     ("ide.lz80n", include_str!("../../selfhost/ide.lz80n")),
 ];
 
-/// The files the self-hosted compiler reads from the SD card besides the
-/// program: the runtime texts and the modules (in `lib/`), and `expand.on`
-/// (the lexer expands includes and modules).
-pub fn selfhost_support_files() -> Vec<(String, Vec<u8>)> {
-    let startup = runtime::STARTUP.trim_end();
-    let startup = startup.strip_suffix("ei").expect("startup ends with ei");
-    let mut font = String::from("rt_font:\n");
-    for glyph in font::bytes().chunks(8) {
-        let row: Vec<String> = glyph.iter().map(|b| format!("${b:02X}")).collect();
-        font.push_str(&format!("    db {}\n", row.join(",")));
-    }
-    let mut files: Vec<(String, Vec<u8>)> = vec![
-        ("lib/rt_start.asm".into(), startup.as_bytes().to_vec()),
-        ("lib/rt_lib.asm".into(), runtime::RUNTIME.as_bytes().to_vec()),
-        ("lib/rt_font.asm".into(), font.into_bytes()),
-        ("lib/rt_long.asm".into(), runtime::long().into_bytes()),
-        ("lib/rt_banked.asm".into(), runtime::BANKED.as_bytes().to_vec()),
-        ("lib/rt_images.asm".into(), runtime::IMAGES.as_bytes().to_vec()),
-        ("lib/rt_samples.asm".into(), runtime::SAMPLES.as_bytes().to_vec()),
-        ("lib/rt_notes.asm".into(), codegen::notes_asm().into_bytes()),
-        ("lib/rt_trig.asm".into(), codegen::trig_asm().into_bytes()),
-        ("lib/rt_music.asm".into(), runtime::MUSIC.as_bytes().to_vec()),
-        ("lib/lib_file.lz80n".into(), prelude::FILE.as_bytes().to_vec()),
-        ("lib/lib_layer2.lz80n".into(), prelude::LAYER2.as_bytes().to_vec()),
-        ("lib/lib_palette.lz80n".into(), prelude::PALETTE.as_bytes().to_vec()),
-        ("lib/lib_copper.lz80n".into(), prelude::COPPER.as_bytes().to_vec()),
-        ("lib/lib_sprites.lz80n".into(), prelude::SPRITES.as_bytes().to_vec()),
-        ("lib/lib_sound.lz80n".into(), prelude::SOUND.as_bytes().to_vec()),
-        ("lib/lib_consts.lz80n".into(), {
-            let mut c = String::from("-- the built-in constants (compiler/src/codegen.rs)\n");
-            for (n, v) in codegen::builtin_consts() {
-                c.push_str(&format!("const {n} = {v}\n"));
-            }
-            c.push_str("const TARGET = 0\n");
-            c.into_bytes()
-        }),
-        ("expand.on".into(), b"1".to_vec()),
-    ];
-    // the runtime and the font, assembled at $8000, and their labels: the
-    // self-hosted code generator puts them in with INCBIN and EQUs
-    let core_src = format!(
-        "    OPT --zxnext\n    DEVICE ZXSPECTRUMNEXT\n    ORG $8000\n{}\n{}\nrt_core_end:\n",
-        runtime::RUNTIME,
-        String::from_utf8_lossy(&files.iter().find(|f| f.0 == "lib/rt_font.asm").unwrap().1)
-    );
-    let (bin, syms) = asm::assemble_block(&core_src, Path::new("."), "rt_core_end").expect("the runtime assembles");
-    let mut names: Vec<_> = syms.iter().filter(|(n, _)| !n.contains('.') && *n != "rt_core_end").collect();
-    names.sort();
-    let mut sym = String::from("; the labels of rt_core.bin (the runtime and the font at $8000)\n");
-    for (n, v) in names {
-        sym.push_str(&format!("{n} equ ${v:04X}\n"));
-    }
-    files.extend(module_tokens(&files));
-    files.push(("lib/rt_core.bin".into(), bin));
-    files.push(("lib/rt_core.sym".into(), sym.into_bytes()));
-    files
-}
-
 /// The standard modules, lexed: the self-hosted lexer copies their
 /// records instead of lexing them (a word: the number of tokens, then the
 /// records of selfhost/lexer.lz80n without the T_EOF; lines of file 0).
@@ -269,7 +170,7 @@ fn module_tokens(files: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
 
 /// The SD card files of the self-hosted compiler on the Agon: the runtime
 /// texts (runtime_agon.rs, assembled with every program), the Agon versions
-/// of the modules, `TARGET = 1`.
+/// of the modules.
 pub fn selfhost_support_files_agon() -> Vec<(String, Vec<u8>)> {
     use runtime_agon as rt;
     let text = |s: &str| s.as_bytes().to_vec();
@@ -308,7 +209,6 @@ pub fn selfhost_support_files_agon() -> Vec<(String, Vec<u8>)> {
             for (n, v) in codegen::builtin_consts() {
                 c.push_str(&format!("const {n} = {v}\n"));
             }
-            c.push_str("const TARGET = 1\n");
             c.into_bytes()
         }),
         ("expand.on".into(), b"1".to_vec()),
@@ -364,11 +264,9 @@ pub fn token_records(src: &str) -> Vec<u8> {
 /// A program built for the SD card: (file name, NEX, symbols).
 pub type Built = (String, Vec<u8>, std::collections::HashMap<String, i64>);
 
-/// Write everything the self-hosted compiler needs on the Next into `dir`:
-/// the support files, the sources, `chain.on` (each stage starts the next)
-/// and lexer.nex, codegen.nex, asm.nex built from the sources.
-/// The self-hosted compiler for the Agon (`--target agon --export-selfhost
-/// DIR`): the stages as MOS executables, the runtime texts, the modules.
+/// The self-hosted compiler (`--export-selfhost DIR`): the stages as MOS
+/// executables, the runtime texts, the modules, the sources, `chain.on`
+/// (each stage starts the next).
 pub fn export_selfhost_agon(dir: &Path) -> Result<Vec<Built>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let write = |name: &str, data: &[u8]| {
@@ -393,104 +291,31 @@ pub fn export_selfhost_agon(dir: &Path) -> Result<Vec<Built>, String> {
         let src = SELFHOST_SOURCES.iter().find(|(n, _)| *n == file).unwrap().1;
         let bin_name = format!("{stage}.bin");
         let src_dir = dir.join("src");
-        let asm = compile_for(src, Some(&src_dir.join(&file)), &bin_name, true, &src_dir, false, codegen::Target::Agon)
+        let asm = compile_for(src, Some(&src_dir.join(&file)), &bin_name, true, &src_dir)
             .map_err(|errs| errs.iter().map(|d| format!("{file}:{d}")).collect::<Vec<_>>().join("\n"))?;
         let out = asm::assemble(&asm, dir).map_err(|e| format!("{file}: {}", e[0]))?;
         let bin = out.bin.ok_or("no DEVICE AGON image")?;
         write(&bin_name, &bin)?;
         built.push((bin_name, bin, out.symbols));
     }
+    write("README.txt", SELFHOST_README.as_bytes())?;
     Ok(built)
 }
 
-pub fn export_selfhost(dir: &Path) -> Result<Vec<Built>, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let write = |name: &str, data: &[u8]| {
-        let path = dir.join(name);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        std::fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))
-    };
-    for (name, data) in selfhost_support_files() {
-        write(&name, &data)?;
-    }
-    // the compiler's own sources (it can compile itself on the Next too)
-    for (name, src) in SELFHOST_SOURCES {
-        write(&format!("src/{name}"), src.as_bytes())?;
-    }
-    write("chain.on", b"1")?;
-    // the language manuals for the IDE's help (plain ASCII: the font has no
-    // accented letters)
-    write("lib/help.txt", help_text(&helptext::for_the_next(include_str!("../../docs/manual-en.md"))).as_bytes())?;
-    // the IDE shows it (Help -> About, the splash screen)
-    write("lib/version.txt", format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes())?;
-    let mut built = vec![];
-    for stage in ["lexer", "codegen", "assets", "asm", "ide"] {
-        let file = format!("{stage}.lz80n");
-        let src = SELFHOST_SOURCES.iter().find(|(n, _)| *n == file).unwrap().1;
-        let nex_name = format!("{stage}.nex");
-        let src_dir = dir.join("src");
-        let asm = compile_main(src, Some(&src_dir.join(&file)), &nex_name, true, &src_dir, false).map_err(|errs| {
-            errs.iter().map(|d| format!("{file}:{d}")).collect::<Vec<_>>().join("\n")
-        })?;
-        let out = asm::assemble(&asm, dir).map_err(|e| format!("{file}: {}", e[0]))?;
-        let nex = out.nex.ok_or("no SAVENEX")?.1;
-        write(&nex_name, &nex)?;
-        built.push((nex_name, nex, out.symbols));
-    }
-    write(
-        "README.txt",
-        b"LZ80N self-hosted compiler (needs a 2 MB ZX Spectrum Next)\r\n\r\n\
-Copy this folder to the SD card, then in NextBASIC:\r\n\
-  .cd /lz80n                (the folder you copied)\r\n\
-  put your program into in.lz80n (e.g. COPY \"prog.lz80n\" TO \"in.lz80n\")\r\n\
-  .nexload lexer.nex\r\n\r\n\
-Or start the LZ80N IDE: .nexload ide.nex (Build -> Compile / Compile & run\r\n\
-runs the stages below and comes back to the IDE; EXTEND+B / EXTEND+R).\r\n\
-File -> Open examples/hello.lz80n (or any example) to try it.\r\n\r\n\
-The folders: lib/ the runtime, the modules, the manuals; examples/ the\r\n\
-example programs (with their pictures, sounds and include files); src/ the\r\n\
-compiler's own sources. The compiler's work files stay here.\r\n\r\n\
-lexer.nex -> tokens.bin, then (when the program has assets) assets.nex ->\r\n\
-a_*.bin, then codegen.nex -> out.asm, then asm.nex -> out.nex. Create a file named run.on to start out.nex at the end. Errors:\r\n\
-on the screen, and in codegen.err / asm.err. Delete chain.on to run the\r\n\
-stages one by one. Supported language: see selfhost/README.md.\r\n",
-    )?;
-    Ok(built)
-}
+const SELFHOST_README: &str = "LZ80N: the self-hosted compiler for the Agon\r\n\
+\r\n\
+Copy this folder to the SD card, go into it (cd) and start the IDE:\r\n\
+\r\n\
+  load ide.bin\r\n\
+  run\r\n\
+\r\n\
+Build -> Compile runs the stages one after the other: lexer.bin ->\r\n\
+tokens.bin, then (when the program has assets) assets.bin -> a_*.bin, then\r\n\
+codegen.bin -> out.asm, then asm.bin -> out.bin, and back to the IDE.\r\n\
+Errors: codegen.err, assets.err, asm.err; build.log: the times.\r\n\
+Without the IDE: write the program to in.lz80n, then load lexer.bin and run.\r\n";
 
-pub use helptext::help_text;
-
-/// `--sjasmplus auto`: $SJASMPLUS, next to lz80nc, tools/sjasmplus, the PATH.
-fn find_sjasmplus(explicit: PathBuf) -> PathBuf {
-    if explicit.as_os_str() != "auto" {
-        return explicit;
-    }
-    if let Ok(p) = std::env::var("SJASMPLUS") {
-        return p.into();
-    }
-    let name = if cfg!(windows) { "sjasmplus.exe" } else { "sjasmplus" };
-    if let Ok(exe) = std::env::current_exe() {
-        // release packages: sjasmplus next to lz80nc
-        if let Some(dir) = exe.parent() {
-            let cand = dir.join(name);
-            if cand.exists() {
-                return cand;
-            }
-        }
-        // tools/ folder next to the compiler workspace
-        for dir in exe.ancestors() {
-            let cand = dir.join("tools/sjasmplus/sjasmplus-1.24.0.win/sjasmplus.exe");
-            if cand.exists() {
-                return cand;
-            }
-        }
-    }
-    PathBuf::from(name)
-}
-
-/// Assemble with the built-in assembler and write the NEX (and `.sym`).
+/// Assemble with the built-in assembler and write the MOS executable (and `.sym`).
 fn assemble_builtin(asm: &str, asm_path: &Path, nex: &Path, base_dir: &Path, sym: bool) -> ExitCode {
     let out = match asm::assemble(asm, base_dir) {
         Ok(o) => o,
@@ -502,12 +327,9 @@ fn assemble_builtin(asm: &str, asm_path: &Path, nex: &Path, base_dir: &Path, sym
             return ExitCode::FAILURE;
         }
     };
-    let bytes = match (&out.nex, &out.bin) {
-        (Some((_, b)), _) | (None, Some(b)) => b,
-        (None, None) => {
-            eprintln!("{}: no SAVENEX (or DEVICE AGON) in the assembly", asm_path.display());
-            return ExitCode::FAILURE;
-        }
+    let Some(bytes) = &out.bin else {
+        eprintln!("{}: no DEVICE AGON in the assembly", asm_path.display());
+        return ExitCode::FAILURE;
     };
     if let Err(e) = std::fs::write(nex, bytes) {
         eprintln!("{}: {e}", nex.display());
@@ -525,11 +347,12 @@ fn assemble_builtin(asm: &str, asm_path: &Path, nex: &Path, base_dir: &Path, sym
     ExitCode::SUCCESS
 }
 
-const USAGE: &str = "usage: lz80nc <input.lz80n> [-o out.nex] [--target next|agon] [-S] [-O0] [--bank-all] [--sym] [--sjasmplus PATH|auto]
+const USAGE: &str = "usage: lz80nc <input.lz80n> [-o out.bin] [-S] [-O0] [--sym]
        lz80nc --export-selfhost DIR
        lz80nc --help | --version";
 
-const HELP: &str = "lz80nc — the LZ80N compiler: a Lua-like language for the ZX Spectrum Next
+const HELP: &str = "lz80nc — the LZ80N compiler: a Lua-like language for the Agon Light /
+Console8 (eZ80 ADL code, a MOS executable)
 
 usage:
   lz80nc <input.lz80n> [options]
@@ -537,29 +360,19 @@ usage:
   lz80nc --version | -V
 
 options:
-  -o FILE           the NEX to write (default: the input with a .nex extension);
-                    the assembly (.asm) goes next to it
-  --target next|agon
-                    the machine: the ZX Spectrum Next (default) or the Agon
-                    Light / Console8 (eZ80 ADL code in a MOS executable, .bin;
-                    text, keys, files and the language; no Next hardware)
-  -S                stop after writing the assembly (.asm), no NEX
+  -o FILE           the MOS executable to write (default: the input with a .bin
+                    extension); the assembly (.asm) goes next to it
+  -S                stop after writing the assembly (.asm)
   -O0               no peephole optimisation of the generated assembly
-  --bank-all        every function in its own 8K code page (to try code banking;
-                    normally only when the program does not fit in the 31K area)
-  --sym             also write a symbol file (.sym, sjasmplus format)
+  --sym             also write a symbol file (.sym)
   --export-selfhost DIR
-                    write the self-hosted compiler (lexer.nex, codegen.nex,
-                    asm.nex, runtime files, sources) into DIR, for the Next
-  --sjasmplus PATH  assemble with an external SjASMPlus instead of the built-in
-                    assembler (writes a .lst listing too); `auto` = $SJASMPLUS,
-                    then the one next to lz80nc, then tools/sjasmplus, then the PATH
+                    write the self-hosted compiler and IDE (lexer.bin,
+                    codegen.bin, asm.bin, ide.bin, runtime files, sources) into DIR
 
-An input file ending in .asm is assembled as it is (DEVICE ZXSPECTRUMNEXT or
-DEVICE AGON).
+An input file ending in .asm is assembled as it is (DEVICE AGON).
 
-`include` and `asset` paths (.png .bmp .wav .pt3 ...) are relative to the source
-file that names them.
+`include` and `asset` paths (.png .bmp ...) are relative to the source file that
+names them.
 
 exit status: 0 = built, 1 = compile error (FILE:LINE:COL: error: message on stderr)
              or the assembler failed, 2 = bad usage";
@@ -573,35 +386,26 @@ fn main() -> ExitCode {
     let mut input = None;
     let mut output = None;
     let mut asm_only = false;
-    let mut sjasm = None;
     let mut optimize = true;
-    let mut bank_all = false;
     let mut sym = false;
-    let mut target = codegen::Target::Next;
     while let Some(a) = args.next() {
         match a.as_str() {
-            "-o" | "--sjasmplus" => {
+            "-o" => {
                 let Some(v) = args.next() else {
-                    eprintln!("`{a}` needs a value
-{USAGE}");
+                    eprintln!("`-o` needs a file name\n{USAGE}");
                     return ExitCode::from(2);
                 };
-                if a == "-o" {
-                    output = Some(PathBuf::from(v));
-                } else {
-                    sjasm = Some(PathBuf::from(v));
-                }
+                output = Some(PathBuf::from(v));
             }
             "--export-selfhost" => {
                 let Some(dir) = args.next() else {
                     eprintln!("`--export-selfhost` needs a directory\n{USAGE}");
                     return ExitCode::from(2);
                 };
-                let export = if target == codegen::Target::Agon { export_selfhost_agon } else { export_selfhost };
-                return match export(Path::new(&dir)) {
+                return match export_selfhost_agon(Path::new(&dir)) {
                     Ok(built) => {
-                        for (name, nex, _) in &built {
-                            println!("wrote {}/{name} ({} bytes)", dir, nex.len());
+                        for (name, bin, _) in &built {
+                            println!("wrote {}/{name} ({} bytes)", dir, bin.len());
                         }
                         println!("the self-hosted compiler is in {dir}: see README.txt there");
                         ExitCode::SUCCESS
@@ -613,16 +417,15 @@ fn main() -> ExitCode {
                 };
             }
             "-S" => asm_only = true,
+            // (the only target: accepted for old build scripts)
             "--target" => match args.next().as_deref() {
-                Some("next") => target = codegen::Target::Next,
-                Some("agon") => target = codegen::Target::Agon,
+                Some("agon") => {}
                 v => {
-                    eprintln!("`--target` needs `next` or `agon`, not {v:?}\n{USAGE}");
+                    eprintln!("lz80nc builds for the Agon only (`--target agon`), not {v:?}\n{USAGE}");
                     return ExitCode::from(2);
                 }
             },
             "-O0" => optimize = false,
-            "--bank-all" => bank_all = true,
             "--sym" => sym = true,
             "-V" | "--version" => {
                 println!("lz80nc {}", env!("CARGO_PKG_VERSION"));
@@ -633,21 +436,18 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             _ if a.starts_with('-') && a.len() > 1 => {
-                eprintln!("unknown option `{a}`
-{USAGE}");
+                eprintln!("unknown option `{a}`\n{USAGE}");
                 return ExitCode::from(2);
             }
             _ if input.is_none() => input = Some(PathBuf::from(a)),
             _ => {
-                eprintln!("unexpected argument `{a}` (one input file)
-{USAGE}");
+                eprintln!("unexpected argument `{a}` (one input file)\n{USAGE}");
                 return ExitCode::from(2);
             }
         }
     }
     let Some(input) = input else {
-        eprintln!("no input file
-{USAGE}");
+        eprintln!("no input file\n{USAGE}");
         return ExitCode::from(2);
     };
     let src = match std::fs::read_to_string(&input) {
@@ -657,20 +457,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let ext = if target == codegen::Target::Agon { "bin" } else { "nex" };
-    let nex = output.unwrap_or_else(|| input.with_extension(ext));
+    let bin = output.unwrap_or_else(|| input.with_extension("bin"));
     let base_dir = input.parent().map(Path::to_path_buf).unwrap_or_default();
     // an assembly source: assemble it as it is
-    if input.extension().is_some_and(|e| e.eq_ignore_ascii_case("asm")) && sjasm.is_none() {
-        return assemble_builtin(&src, &input, &nex, &base_dir, sym);
+    if input.extension().is_some_and(|e| e.eq_ignore_ascii_case("asm")) {
+        return assemble_builtin(&src, &input, &bin, &base_dir, sym);
     }
-    let asm_path = nex.with_extension("asm");
-    let nex_file = nex.file_name().unwrap().to_string_lossy().to_string();
-    if target == codegen::Target::Agon && sjasm.is_some() {
-        eprintln!("--sjasmplus cannot build for the Agon (eZ80): the built-in assembler does");
-        return ExitCode::from(2);
-    }
-    let asm = match compile_for(&src, Some(&input), &nex_file, optimize, &base_dir, bank_all, target) {
+    let asm_path = bin.with_extension("asm");
+    let bin_file = bin.file_name().unwrap().to_string_lossy().to_string();
+    let asm = match compile_for(&src, Some(&input), &bin_file, optimize, &base_dir) {
         Ok(a) => a,
         Err(errs) => {
             for d in &errs {
@@ -691,42 +486,11 @@ fn main() -> ExitCode {
     if asm_only {
         return ExitCode::SUCCESS;
     }
-    let Some(sjasm) = sjasm else {
-        return assemble_builtin(&asm, &asm_path, &nex, &base_dir, sym);
-    };
-    let sj = find_sjasmplus(sjasm);
-    let dir = asm_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let status = Command::new(&sj)
-        .current_dir(dir)
-        .arg("--nologo")
-        .arg("--msg=war")
-        .arg(format!("--lst={}", asm_path.with_extension("lst").file_name().unwrap().to_string_lossy()))
-        .arg(asm_path.file_name().unwrap())
-        .status();
-    match status {
-        Ok(s) if s.success() => {
-            println!("wrote {}", nex.display());
-            ExitCode::SUCCESS
-        }
-        Ok(_) => {
-            eprintln!("sjasmplus failed (see messages above)");
-            ExitCode::FAILURE
-        }
-        Err(e) => {
-            eprintln!("could not run sjasmplus ({}): {e}\nset SJASMPLUS or use --sjasmplus PATH", sj.display());
-            ExitCode::FAILURE
-        }
-    }
+    assemble_builtin(&asm, &asm_path, &bin, &base_dir, sym)
 }
 
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
 mod tests_agon;
-
-#[cfg(test)]
-mod emu;
 
 #[cfg(test)]
 mod agon_emu;
@@ -736,3 +500,7 @@ mod tests_ez80;
 
 #[cfg(test)]
 mod tests_lang;
+#[cfg(test)]
+mod tests_selfhost;
+#[cfg(test)]
+mod tests_ide;
