@@ -19,9 +19,9 @@ ink(BRIGHT_WHITE)
 at(1, 1)
 write("fixed point + math")
 ink(BRIGHT_CYAN)
-at(28, 1)
+at(27, 1)
 write("sqrt(2) = ", sqrt(2.0), "   1/3 = ", 1.0 / 3.0)
-at(29, 1)
+at(28, 1)
 write("atan2(1, 1) = ", atan2(1, 1), "   sin(32) = ", sin(32))
 
 byte sx[5]
@@ -81,6 +81,6 @@ while true do
     line(CX, CY, px, py, rgb(0, 7, 3))
 
     ink(BRIGHT_YELLOW)
-    at(30, 1)
+    at(29, 1)
     write("speed: ", vy, "      ")
 end

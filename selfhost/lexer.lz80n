@@ -731,7 +731,20 @@ function lex_module(string name) -> bool
     return lex_file(name)
 end
 
--- `include "path"` (the keyword is read): lex that file here, once
+-- `{target}` at text[i]?
+function is_target_at(word i) -> bool
+    if i + 8 > tlen then return false end
+    string w = "{target}"
+    byte k = 0
+    while k < 8 do
+        if text[i + k] ~= asc(w, k) then return false end
+        k += 1
+    end
+    return true
+end
+
+-- `include "path"` (the keyword is read): lex that file here, once;
+-- `{target}` in the path is the target's name (next / agon)
 function include_file(word l, word c)
     skip_ws_and_comments()
     if c0 ~= '"' then
@@ -747,8 +760,14 @@ function include_file(word l, word c)
     word i = 0
     if tlen > 0 and text[0] == '/' then path = "" end
     while i < tlen and len(path) < 64 do
-        path = path .. chr(text[i])
-        i += 1
+        -- `{target}`: the target's name
+        if is_target_at(i) then
+            path = path .. "agon"
+            i += 8
+        else
+            path = path .. chr(text[i])
+            i += 1
+        end
     end
     byte k = 0
     while k < nincluded do
@@ -804,14 +823,15 @@ string module_files[] = {
     "lib/lib_s|prites.lz80n", "lib/lib_l|ayer2.lz80n", "lib/lib_p|alette.lz80n",
     "lib/lib_file.lz80n", "lib/lib_c|opper.lz80n", "lib/lib_sound.lz80n"
 }
-const NPATTERNS = 28
+const NPATTERNS = 29
 string patterns[] = {
     "s|prite", "S|prite",
     "l|ayer2", "p|lot", "p|oint", "h|line", "v|line", "l|ine(", "r|ect", "r|gb(", "T|RANSPARENT", "c|ircle", "e|llipse", "t|riangle",
     "p|alette", "P|AL_", "r|gb9",
     "f|ile_", "F|ILE_",
     "c|opper",
-    "p|lay(", "b|eep(", "t|one(", "n|oise(", "v|olume(", "s|ound_", "p|laying(", "p|lay_loop("
+    "p|lay(", "b|eep(", "t|one(", "n|oise(", "v|olume(", "s|ound_", "p|laying(", "p|lay_loop(",
+    "d|raw_image"
 }
 byte pattern_module[] = {
     0, 0,
@@ -819,9 +839,10 @@ byte pattern_module[] = {
     2, 2, 2,
     3, 3,
     4,
-    5, 5, 5, 5, 5, 5, 5, 5
+    5, 5, 5, 5, 5, 5, 5, 5,
+    6
 }
-bool module_used[6]
+bool module_used[7]             -- (6: draw_image, which needs layer2 on the Agon)
 
 -- w without its `|` -> unbarred
 string unbarred
@@ -853,9 +874,9 @@ end
 -- with it (a chain for each first character).
 byte fm_buf[560]                -- 16 kept + 512 read + 16 zeros
 byte fm_first[128]              -- first pattern (+1) starting with a character
-byte fm_next[28]                -- the next one with the same first character (+1)
-byte fm_pat[336]                -- 12 bytes a pattern: its length, its characters
-byte fm_hit[28]
+byte fm_next[29]                -- the next one with the same first character (+1)
+byte fm_pat[348]                -- 12 bytes a pattern: its length, its characters
+byte fm_hit[29]
 word fm_n = 0                   -- the positions to look at
 byte fm_k = 0
 
@@ -973,6 +994,8 @@ function find_modules()
     for k = 0, NPATTERNS - 1 do
         if fm_hit[k] ~= 0 then module_used[pattern_module[k]] = true end
     end
+    -- the Agon draws sprites and pictures with the layer2 module's VDP code
+    if module_used[0] or module_used[6] then module_used[1] = true end
 end
 
 -- ---------------------------------------------------------------- main
@@ -1004,6 +1027,9 @@ if expand then
     drop_all_bars()
     find_modules()
     for k = 0, NMODULES - 1 do
+        if module_used[k] and not failed and k == 4 then
+            error(1, 1, "the c" .. "opper module is not available on the Agon (yet)")
+        end
         if module_used[k] and not failed then
             if not lex_module(module_files[k]) then error(1, 1, "cannot read " .. module_files[k]) end
         end
@@ -1051,8 +1077,8 @@ end
 -- the next stage (lexer -> [assets ->] codegen -> asm)
 if expand and file_exists("chain.on") then
     if has_assets and not failed then
-        log_exec("assets.nex")
+        log_exec(stage("assets"))
     else
-        log_exec("codegen.nex")
+        log_exec(stage("codegen"))
     end
 end

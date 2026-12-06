@@ -3790,7 +3790,7 @@ fn selfhost_lexer_matches_rust() {
 
 
 /// The canonical text form of a syntax tree (the output of selfhost/parser.lz80n).
-mod ast_text {
+pub(crate) mod ast_text {
     use crate::ast::*;
 
     fn quoted(out: &mut String, bytes: &[u8]) {
@@ -4352,6 +4352,16 @@ fn selfhost_asm_errors() {
 }
 
 /// The runtime files the self-hosted code generator copies from the SD card.
+/// The Next's parts of the self-hosted stages (`include "x_{target}.lz80n"`)
+/// on the SD card, for a program that includes a stage's files.
+fn selfhost_includes(files: &mut std::collections::HashMap<String, Vec<u8>>) {
+    for (n, d) in crate::SELFHOST_SOURCES {
+        if n.ends_with("_next.lz80n") {
+            files.entry(n.to_string()).or_insert_with(|| d.as_bytes().to_vec());
+        }
+    }
+}
+
 fn selfhost_runtime_files() -> Vec<(String, Vec<u8>)> {
     crate::selfhost_support_files()
 }
@@ -4402,6 +4412,7 @@ impl SelfHost {
         for (n, d) in selfhost_runtime_files() {
             files.insert(n, d);
         }
+        selfhost_includes(&mut files);
         let mut files = run_stage(&self.lex.0, &self.lex.1, files);
         if files.contains_key("assets.on") {
             files = run_stage(&self.assets.0, &self.assets.1, files);
@@ -4433,6 +4444,7 @@ impl SelfHost {
         for (n, d) in selfhost_runtime_files() {
             files.insert(n, d);
         }
+        selfhost_includes(&mut files);
         let files = run_stage(&self.lex.0, &self.lex.1, files);
         let files = run_stage(&self.cg.0, &self.cg.1, files);
         if let Some(e) = files.get("codegen.err") {
@@ -6435,6 +6447,23 @@ fn selfhost_ide_manual() {
     k2.push(10);
     let cpu = run(&k2);
     assert_eq!(ide_row(&cpu, 1), "   1");
+    // down past the bottom: the rows move up 5 (shift_rows), the cursor on
+    // the last row; up past the top again: they move down
+    let at9: Vec<String> = (1..31).map(|r| ide_row(&run(&k), r)).collect();
+    let mut k3 = k.clone();
+    k3.extend([2u8; 34]);
+    let cpu = run(&k3);
+    for r in 1..26 {
+        assert_eq!(ide_row(&cpu, r), at9[r + 4], "row {r} after 34 x down");
+    }
+    assert_eq!(ide_attr(&cpu, 30, 40), 36, "the cursor line at the bottom");
+    assert_ne!(ide_attr(&cpu, 29, 40), 36);
+    k3.extend([1u8; 40]);
+    let cpu = run(&k3);
+    for r in 7..31 {
+        assert_eq!(ide_row(&cpu, r), at9[r - 7], "row {r} after 40 x up");
+    }
+    assert_eq!(ide_attr(&cpu, 1, 40), 36, "the cursor line at the top");
 }
 
 /// The IDE with files and an ide.key script, until the script's end.
@@ -6641,7 +6670,8 @@ fn dump_selfhost_asm() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let prog = std::fs::read_to_string(root.join(std::env::var("PROG").unwrap_or("examples/hello.lz80n".into()))).unwrap();
     let sh = SelfHost::new();
-    let (asm, _) = sh.compile_sd(&[("in.lz80n", prog.as_bytes())]).unwrap();
+    let log = std::fs::read(root.join("selfhost/buildlog.lz80n")).unwrap();
+    let (asm, _) = sh.compile_sd(&[("in.lz80n", prog.as_bytes()), ("buildlog.lz80n", &log)]).unwrap();
     std::fs::write(std::env::temp_dir().join("sh_out.asm"), asm).unwrap();
 }
 

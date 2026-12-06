@@ -69,6 +69,8 @@ pub const AGON: &str = r#"
 ; end of the main program: back to MOS
 __main_end:
 rt_exit:
+    call rt_irq_restore
+    call rt_kbv_off
     ld a,23                 ; the text cursor back on
     rst.lis $10
     ld a,1
@@ -113,6 +115,8 @@ rt_run:
     ld.lil de,RT_TR
     ld.lil bc,rt_tr_end - rt_tr_code
     ldir.lil
+    call rt_irq_restore
+    call rt_kbv_off
     ld a,23                 ; the text cursor back on
     rst.lis $10
     ld a,1
@@ -160,6 +164,14 @@ rt_tr_code:
     ld.lil hl,4             ; "Could not find file"
     ret
 rt_tr_end:
+
+; no keyboard event handler (mos_setkbvector) any more: a program may
+; have set one, and its code is gone after the exit
+rt_kbv_off:
+    ld.lil hl,0
+    ld c,0
+    ld a,$1D
+    jp rt_mos
 
 ; MOS API call: A = function, other registers as it takes them (24-bit
 ; pointers, see rt_hl24). MB is 0 during the call. Returns what MOS returns.
@@ -243,6 +255,7 @@ rt_newline:
 rt_cls:
     ld a,12
     rst.lis $10
+    call rt_spr_hook        ; (VDU 12 turns the sprites off: on again)
     xor a
     ld (rt_row),a
     ld (rt_col),a
@@ -258,10 +271,20 @@ rt_set_row:
     ld (rt_row),a
     ret
 
-; A = column: VDU 31, column, row
+; A = column: VDU 31, column, row (the graphics modes have 30 rows, the
+; Next 32: a row below the last one is the last one)
 rt_set_col:
     ld (rt_col),a
     ld (rt_tcx),a
+    ld a,(rt_gfx)
+    or a
+    jr z,.r
+    ld a,(rt_row)
+    cp 30
+    jr c,.r
+    ld a,29
+    ld (rt_row),a
+.r:
     ld a,(rt_row)
     ld (rt_tcy),a
     ld a,31
@@ -323,6 +346,9 @@ rt_sysix:
 
 ; wait for the next frame (sysvar_time grows by 2 every VBLANK)
 rt_vsync:
+    ld a,(rt_tsh_on)
+    or a
+    call nz,rt_tsh_idle
     push ix
     call rt_sysix
     ld a,(rt_gfx)           ; graphics: first let the VDP catch up (a cursor
@@ -366,12 +392,14 @@ rt_vsync:
     jp rt_snd_hook
 
 ; `far` arrays: HL = offset (16 bits), DE = the array (24 bits) -> HL =
-; the element's 24-bit address
+; the element's 24-bit address. (No memory in between: the frame interrupt
+; may use far arrays too.) A is kept.
 rt_far_addr:
-    ld (rt_far_t),hl
-    xor a
-    ld (rt_far_t + 2),a
-    ld.lil hl,(rt_far_t)
+    push de
+    ld.lil de,0
+    ld e,l
+    ld d,h
+    pop hl
     add.lil hl,de
     ret
 
@@ -475,6 +503,16 @@ rt_key:
     ld a,(hl)               ; key number in the MOS map, $FF = none
     cp $FF
     jr z,.no
+    call rt_key_bit
+    ret z
+    ld a,1
+    ret
+.no:
+    xor a
+    ret
+
+; A = MOS key number -> NZ if the key is held
+rt_key_bit:
     ld c,a
     rrca
     rrca
@@ -497,13 +535,65 @@ rt_key:
     add hl,de
     ld a,(hl)
     and b
-    ret z
-    ld a,1
-    ret
-.no:
-    xor a
     ret
 rt_bitmask: db 1,2,4,8,16,32,64,128
+
+; A = the Kempston joystick bits (0 right, 1 left, 2 down, 3 up, 4 fire)
+; from joystick port 1 of the Console8 (GPIO port C: up PC1, down PC3,
+; left PC5, right PC7; fire: PD5 or PD7; low when pressed) and from the
+; cursor keys and space
+rt_kempston:
+    ld bc,$009E             ; PC_DR
+    in a,(c)
+    cpl
+    ld c,0
+    rla                     ; PC7: right
+    rl c
+    rla                     ; (PC6)
+    rla                     ; PC5: left
+    jr nc,.l
+    set 1,c
+.l:
+    rla                     ; (PC4)
+    rla                     ; PC3: down
+    jr nc,.d
+    set 2,c
+.d:
+    rla                     ; (PC2)
+    rla                     ; PC1: up
+    jr nc,.u
+    set 3,c
+.u:
+    push bc
+    ld bc,$00A2             ; PD_DR
+    in a,(c)
+    pop bc
+    cpl
+    and $A0
+    jr z,.f
+    set 4,c
+.f:
+    ld hl,rt_kj_keys
+    ld b,5
+.k:
+    ld a,(hl)
+    inc hl
+    push bc
+    push hl
+    call rt_key_bit
+    pop hl
+    pop bc
+    jr z,.n
+    ld a,c
+    or (hl)
+    ld c,a
+.n:
+    inc hl
+    djnz .k
+    ld a,c
+    ret
+; MOS key number, the Kempston bit: right, left, down, up, space
+rt_kj_keys: db 121,1, 25,2, 41,4, 57,8, 98,16
 ; ZX Spectrum keys (KEY_ constants) -> MOS keyboard map bit (-INKEY - 1)
 rt_key_map:
     db 0,97,66,82,99,$FF,$FF,$FF        ; CAPS(Shift) Z X C V
@@ -514,6 +604,72 @@ rt_key_map:
     db 55,54,37,53,68,$FF,$FF,$FF       ; P O I U Y
     db 73,86,70,69,84,$FF,$FF,$FF       ; ENTER L K J H
     db 98,1,101,85,100,$FF,$FF,$FF      ; SPACE SYM(Ctrl) M N B
+"#;
+
+/// `interrupt frame` on the Agon: the handler is put in front of MOS's
+/// VBLANK handler (vector $32, GPIO port B pin 1) with mos_setintvector, and
+/// MOS's handler (which acknowledges the interrupt) runs after it. The
+/// handler runs with every register saved and the data segment selected.
+/// The generated code follows with `call i_frame / jp rt_isr_end`.
+pub const IRQ: &str = r#"
+; ---- frame interrupt ----
+rt_irq_install:
+    ld e,$32
+    ld.lil hl,rt_isr
+    ld a,$14                ; mos_setintvector: HL = the previous handler
+    call rt_mos
+    ld.lil (rt_isr_old+1),hl
+    ret
+rt_irq_restore:
+    ld.lil hl,(rt_isr_old+1)
+    ld.lil de,0
+    or a
+    sbc.lil hl,de
+    ret z                   ; not installed
+    ld e,$32
+    ld a,$14
+    call rt_mos
+    ld.lil hl,0
+    ld.lil (rt_isr_old+1),hl
+    ret
+rt_isr_end:
+    pop af
+    ld mb,a
+    exx
+    ex af,af'
+    pop hl
+    pop de
+    pop bc
+    pop af
+    ex af,af'
+    exx
+    pop iy
+    pop ix
+    pop hl
+    pop de
+    pop bc
+    pop af
+rt_isr_old:
+    jp 0                    ; MOS's handler (patched)
+rt_isr:
+    push af
+    push bc
+    push de
+    push hl
+    push ix
+    push iy
+    exx
+    ex af,af'
+    push af
+    push bc
+    push de
+    push hl
+    ex af,af'
+    exx
+    ld a,mb
+    push af
+    ld a,$04
+    ld mb,a
 "#;
 
 /// Graphics through the VDP (`plot`, `hline`, `point`, `layer2_*`). The
@@ -670,6 +826,26 @@ rt_point:
 rt_l2_clear:
     call rt_rgb222
     push af
+    ; double-buffered 256x192: the border too (the VDP draws the sprites
+    ; into the buffer, where only a clear takes them away again)
+    ld a,(rt_tsh_on)
+    or a
+    jr z,.v
+    ld a,(rt_l2mode)
+    or a
+    jr nz,.v
+    ld hl,rt_l2_full
+    ld b,17
+.f:
+    ld a,(hl)
+    rst.lis $10
+    inc hl
+    djnz .f
+    ld a,16                 ; CLG (black)
+    rst.lis $10
+    ld a,(rt_l2mode)
+    call rt_l2_view
+.v:
     ld a,18
     rst.lis $10
     xor a
@@ -685,7 +861,13 @@ rt_l2_clear:
 rt_l2_flip:
     ld a,(rt_tsh_on)
     or a
-    call nz,rt_tsh_draw
+    jr z,rt_l2_swap
+    call rt_tsh_draw
+    ld a,1
+    ld (rt_flipped),a
+    xor a
+    ld (rt_tsh_dirty),a
+rt_l2_swap:
     ld a,23
     rst.lis $10
     xor a
@@ -716,6 +898,9 @@ rt_l2_setmode:
     rst.lis $10
     ld a,c
     rst.lis $10
+    push bc                 ; (the sprites, activated before: the new mode
+    call rt_spr_hook        ; draws them only when told again)
+    pop bc
     ld a,23                 ; VDU 23,0,&C0,0: pixel coordinates
     rst.lis $10
     xor a
@@ -782,6 +967,25 @@ rt_l2_setmode:
     ld a,(hl)
     inc hl
     ld (rt_l2hmax),a
+    call rt_l2_view0
+    call rt_nocursor
+    ld a,15
+    call rt_set_ink
+    jp rt_cls
+; A = mode: its graphics origin and viewport
+rt_l2_view:
+    ld e,a
+    add a,a
+    add a,a
+    add a,a
+    add a,a
+    sub e
+    add a,3
+    ld e,a
+    ld d,0
+    ld hl,rt_l2_modes
+    add hl,de
+rt_l2_view0:
     ld a,29                 ; VDU 29, x; y;: graphics origin
     rst.lis $10
     ld b,4
@@ -798,10 +1002,15 @@ rt_l2_setmode:
     rst.lis $10
     inc hl
     djnz .v
-    call rt_nocursor
-    ld a,15
-    call rt_set_ink
-    jp rt_cls
+    ret
+; the whole 320x240 screen, a black background
+rt_l2_full:
+    db 29
+    dw 0,0
+    db 24
+    dw 0,239,319,0
+    db 18,0,$80
+
 ; ---- the text of a double-buffered screen ----
 ; The VDP draws text into the buffer being drawn, so in a double-buffered
 ; mode the text is kept in rt_tsh_chars / rt_tsh_inks (80x30 each) and
@@ -850,6 +1059,8 @@ rt_tsh_put:
     ld (hl),a
     ld hl,rt_tcx
     inc (hl)
+    ld a,1
+    ld (rt_tsh_dirty),a
     pop hl
     pop de
     pop bc
@@ -891,7 +1102,29 @@ rt_tsh_nl0:
     djnz .sp
     ret
 
+; vsync without a layer2_flip since the last one (a program waiting, e.g.
+; for a key): text written since then goes into both buffers (draw, swap,
+; draw), else it would not be seen until the next flip
+rt_tsh_idle:
+    ld a,(rt_flipped)
+    or a
+    jr nz,.f
+    ld a,(rt_tsh_dirty)
+    or a
+    ret z
+    xor a
+    ld (rt_tsh_dirty),a
+    call rt_tsh_draw
+    call rt_l2_swap
+    jp rt_tsh_draw
+.f:
+    xor a
+    ld (rt_flipped),a
+    ret
+
 rt_tsh_cls:
+    ld a,1
+    ld (rt_tsh_dirty),a
     ld hl,rt_tsh_chars
     ld de,rt_tsh_chars + 1
     ld bc,RT_TSH_SIZE - 1
@@ -1381,6 +1614,16 @@ rt_spr_activate:
     ld a,1
     ld (rt_spr_dirty),a
     ret
+
+; after a mode change or VDU 12 (which turns the sprites off): VDU
+; 23,27,7,0, then the sprites again (the VDP takes them only when their
+; number changes)
+rt_spr_remode:
+    ld a,7
+    call rt_spr_cmd
+    xor a
+    rst.lis $10
+    jr rt_spr_activate
 
 ; A = 0 / 1: sprites off / on
 rt_spr_show:
@@ -2026,8 +2269,9 @@ rt_l2wid:   dw 0
 rt_l2hmax:  db 0
 rt_spr_dirty: db 0          ; sprites changed since the last VDU 23,27,15
 rt_spr_buf: dw 0            ; the VDP buffer of rt_buf_cmd
-rt_far_t:   dl 0            ; rt_far_addr's offset (24 bits)
 rt_tsh_on:  db 0            ; 1: the text is kept for a double-buffered screen
+rt_tsh_dirty: db 0          ; the kept text changed since the last flip
+rt_flipped: db 0            ; a layer2_flip since the last vsync
 rt_tsh_ch:  db 0
 rt_tsh_ink: db 0
 rt_tsh_run: db 0

@@ -5,8 +5,9 @@
 -- like one command line session; the IDE shows the log after a compile.
 -- The lexer (the first stage) starts a new log.
 --
--- The screen is the 80x32 text mode with the IDE's small font, made to look
--- like the IDE with a window for the log.
+-- The screen is the 80x32 text mode with the IDE's small font (on the Agon:
+-- mode 0, 80x60 characters, 16 colours), made to look like the IDE with a
+-- window for the log.
 --
 -- A line is built in log_buf (log_s, log_n, log_c, log_time), then log_end
 -- writes it (no string temporaries: the code generator counts them).
@@ -46,13 +47,15 @@ function log_n(word v)
     end
 end
 
+const LOG_HZ = 60     -- frames a second
+
 -- the time since log_start: " (1.2 s)"
 function log_time()
     word t = frames() - log_t0
     log_s(" (")
-    log_n(t / 50)
+    log_n(t / LOG_HZ)
     log_c('.')
-    log_n((t % 50) / 5)
+    log_n((t % LOG_HZ) / (LOG_HZ / 10))
     log_s(" s)")
 end
 
@@ -62,11 +65,11 @@ end
 -- IDE's. The window's colours are pairs 48..55, after the IDE's.
 const LB_X = 6              -- the window: columns 6..73, rows 8..23
 const LB_W = 68
-const LB_Y = 8
+const LB_Y = 22  -- (Agon: rows 22..37)
 const LB_ROWS = 14          -- log rows 9..22
+const LS_ROW = 59   -- the status line
 const LB_TEXT = 64          -- characters of a log row
 -- colour pairs (attribute = pair * 2)
-const LA_DIM = 96
 const LA_GUT = 98
 const LA_MENU = 100
 const LA_TITLE = 102
@@ -74,101 +77,16 @@ const LA_STATUS = 104
 const LA_BOX = 106
 const LA_CYAN = 108
 const LA_RED = 110
-const IDE_PAL = 54          -- the IDE's palette entries (from index 40)
-byte ide_pal[54]
-byte log_pal[16] = {0xE3, 0x6D, 0xE3, 0x49, 0x02, 0xFF, 0x02, 0xFC, 0x49, 0xFF, 0x25, 0xFF, 0x25, 0x1F, 0x25, 0xF5}
 byte log_name[64]           -- the program's name (from ide.on)
 byte log_nlen = 0
-
--- the address of a cell of the 80x32 tilemap
-function lcell(byte r, byte c) -> word
-    return 0x6000 + word(r) * 160 + word(c) * 2
-end
-
--- n cells from (r, c): the character ch, attribute a
-function lfill(byte r, byte c, byte n, byte ch, byte a)
-    word p = lcell(r, c)
-    byte i = 0
-    while i < n do
-        memory[p] = ch
-        memory[p + 1] = a
-        p += 2
-        i += 1
-    end
-end
-
-function ltext(byte r, byte c, string t, byte a)
-    word p = lcell(r, c)
-    byte i = 0
-    while i < len(t) and c + i < 80 do
-        memory[p] = asc(t, i)
-        memory[p + 1] = a
-        p += 2
-        i += 1
-    end
-end
-
--- the IDE's screen (ide.scr: 5120 bytes of tilemap, then its palette):
--- false when there is none
-function log_ide_screen() -> bool
-    if not file_exists("ide.scr") then return false end
-    byte h = file_open("ide.scr", FILE_READ)
-    if h == FILE_ERROR then return false end
-    word n = file_read(h, 0x6000, 5120)
-    file_read(h, addr(ide_pal), IDE_PAL)
-    -- the mouse arrow's pattern (sprite pattern 0), through log_buf
-    word m = file_read(h, addr(log_buf), 256)
-    file_close(h)
-    if n ~= 5120 then return false end
-    if m == 256 then
-        port[0x303B] = 0
-        word i = 0
-        while i < 256 do
-            port[0x5B] = log_buf[i]
-            i += 1
-        end
-    end
-    log_mouse()
-    nextreg[0x40] = 40
-    byte k = 0
-    while k < IDE_PAL do
-        nextreg[0x41] = ide_pal[k]
-        k += 1
-    end
-    lfill(31, 0, 80, ' ', LA_STATUS)
-    ltext(31, 1, "Compiling...  the IDE comes back when it is done", LA_STATUS)
-    return true
-end
 
 -- The IDE's mouse arrow (sprite 0) moves during the compile too: the frame
 -- interrupt moves it, from where it was (ide.ptr: shown, x, y; each stage
 -- writes it again for the next one and for the IDE)
 word ms_x = 0
 word ms_y = 0
-byte ms_lx = 0
-byte ms_ly = 0
 bool ms_on = false
 byte ms_buf[5]
-
-function log_mouse()
-    if not file_exists("ide.ptr") then return end
-    byte h = file_open("ide.ptr", FILE_READ)
-    if h == FILE_ERROR then return end
-    word n = file_read(h, addr(ms_buf), 5)
-    file_close(h)
-    if n < 5 or ms_buf[0] == 0 then return end
-    ms_x = word(ms_buf[1]) | word(ms_buf[2]) << 8
-    ms_y = word(ms_buf[3]) | word(ms_buf[4]) << 8
-    ms_lx = port[0xFBDF]
-    ms_ly = port[0xFFDF]
-    nextreg[0x34] = 0
-    nextreg[0x35] = byte(ms_x & 255)
-    nextreg[0x36] = byte(ms_y & 255)
-    nextreg[0x37] = byte(ms_x >> 8) & 1
-    nextreg[0x38] = 0x80
-    nextreg[0x15] = nextreg[0x15] | 3
-    ms_on = true
-end
 
 -- where the arrow is, for the next program
 function log_mouse_save()
@@ -183,27 +101,6 @@ function log_mouse_save()
     if h == FILE_ERROR then return end
     file_write(h, addr(ms_buf), 5)
     file_close(h)
-end
-
-interrupt frame
-    if ms_on then
-        byte mx = port[0xFBDF]
-        byte my = port[0xFFDF]
-        sword nx = sword(ms_x) + sword(sbyte(mx - ms_lx))
-        sword ny = sword(ms_y) - sword(sbyte(my - ms_ly))
-        ms_lx = mx
-        ms_ly = my
-        if nx < 0 then nx = 0 end
-        if nx > 319 then nx = 319 end
-        if ny < 0 then ny = 0 end
-        if ny > 255 then ny = 255 end
-        ms_x = word(nx)
-        ms_y = word(ny)
-        nextreg[0x34] = 0
-        nextreg[0x35] = byte(ms_x & 255)
-        nextreg[0x36] = byte(ms_y & 255)
-        nextreg[0x37] = byte(ms_x >> 8) & 1
-    end
 end
 
 -- the program's name (ide.on)
@@ -229,72 +126,6 @@ function log_read_name()
     end
 end
 
--- the program's name behind the window (no IDE screen)
-function log_backdrop()
-    -- the menu bar, the status line
-    lfill(0, 0, 80, ' ', LA_MENU)
-    ltext(0, 1, "File  Edit  Search  Build  Help", LA_MENU)
-    ltext(0, 35, "LZ80N IDE", LA_TITLE)
-    word p = lcell(0, 79 - log_nlen)
-    byte k = 0
-    while k < log_nlen do
-        memory[p] = log_name[k]
-        p += 2
-        k += 1
-    end
-    lfill(31, 0, 80, ' ', LA_STATUS)
-    ltext(31, 1, "Compiling...  the IDE comes back when it is done", LA_STATUS)
-end
-
--- the screen: 80x32 text mode, the small font, the IDE's look, the window
-function log_screen()
-    nextreg[0x6B] = 0xC9
-    nextreg[0x6F] = 0x34
-    nextreg[0x43] = 0x30
-    nextreg[0x40] = 96
-    byte k = 0
-    while k < 16 do
-        nextreg[0x41] = log_pal[k]
-        k += 1
-    end
-    asm
-        ld hl,rt_font
-        ld de,$7400+32*8
-        ld bc,96*8
-        ldir
-        ld hl,$6000
-        ld bc,80*32
-.c:
-        ld (hl),' '
-        inc hl
-        ld (hl),96
-        inc hl
-        dec bc
-        ld a,b
-        or c
-        jr nz,.c
-    end
-    log_read_name()
-    if not log_ide_screen() then log_backdrop() end
-    -- the window: a title row, the log rows, a bottom row
-    byte r = LB_Y
-    while r < LB_Y + LB_ROWS + 2 do
-        lfill(r, LB_X, LB_W, ' ', LA_BOX)
-        r += 1
-    end
-    lfill(LB_Y, LB_X, LB_W, ' ', LA_MENU)
-    ltext(LB_Y, LB_X + 2, "Compiling ", LA_MENU)
-    word p = lcell(LB_Y, LB_X + 12)
-    k = 0
-    while k < log_nlen and k < 50 do
-        memory[p] = log_name[k]
-        memory[p + 1] = LA_TITLE
-        p += 2
-        k += 1
-    end
-    log_row = 0
-end
-
 -- is "error" or "cannot" in the line?
 function log_bad() -> bool
     byte i = 0
@@ -305,53 +136,6 @@ function log_bad() -> bool
     end
     return false
 end
-
--- the line in the window (LB_TEXT characters a row; the window scrolls):
--- the first line in cyan, errors in red, the others white
-function log_show()
-    byte at_ = LA_BOX
-    if log_len >= 5 and log_buf[0] == 'L' and log_buf[1] == 'Z' then at_ = LA_CYAN end
-    if log_bad() then at_ = LA_RED end
-    byte i = 0
-    bool first = true
-    while first or i < log_len do
-        first = false
-        if log_row >= LB_ROWS then
-            -- up one row: the log rows of the window only
-            byte r = 0
-            while r < LB_ROWS - 1 do
-                sh_from = lcell(LB_Y + 2 + r, LB_X)
-                sh_to = lcell(LB_Y + 1 + r, LB_X)
-                asm
-                    ld hl,(g_sh_from)
-                    ld de,(g_sh_to)
-                    ld bc,68*2
-                    ldir
-                end
-                r += 1
-            end
-            lfill(LB_Y + LB_ROWS, LB_X, LB_W, ' ', LA_BOX)
-            log_row = LB_ROWS - 1
-        end
-        word a = lcell(LB_Y + 1 + log_row, LB_X + 2)
-        byte x = 0
-        while x < LB_TEXT do
-            if i < log_len then
-                memory[a] = log_buf[i]
-                i += 1
-            else
-                memory[a] = ' '
-            end
-            memory[a + 1] = at_
-            a += 2
-            x += 1
-        end
-        log_row += 1
-    end
-    log_len = 0
-end
-word sh_from = 0
-word sh_to = 0
 
 -- a line on the screen only
 function log_note(string s)
@@ -395,10 +179,16 @@ function log_start(bool fresh)
     log_len = 0
 end
 
--- start the next program (nexload); a message when it cannot
+-- the file of a stage: "lexer" -> "lexer.nex" (the Agon: "lexer.bin")
+function stage(string name) -> string
+    return name .. ".bin"
+end
+
+-- start the next program (on the Next with nexload); a message when it
+-- cannot
 function log_exec(string nex)
     log_mouse_save()
-    if not file_exec("nexload " .. nex) then
+    if not file_run(nex) then
         log_s("cannot start ")
         log_s(nex)
         log_s(", error ")
@@ -406,3 +196,176 @@ function log_exec(string nex)
         log_end()
     end
 end
+
+-- the colours (foreground, background) of the pairs LA_DIM..LA_RED in the
+-- 16-colour palette
+const LA_DIM = 96
+byte la_fg[8] = {8, 8, 0, 4, 0, 15, 14, 9}
+byte la_bg[8] = {4, 4, 7, 7, 6, 4, 4, 4}
+
+-- a byte to the VDP
+function lvdu(byte b)
+    asm
+        ld a,(p_lvdu_b)
+        rst.lis $10
+    end
+end
+
+-- the colours of attribute a
+function lattr(byte a)
+    byte i = (a - LA_DIM) >> 1
+    lvdu(17)
+    lvdu(la_fg[i])
+    lvdu(17)
+    lvdu(128 + la_bg[i])
+end
+
+-- the text cursor to (r, c), the colours of attribute a
+function lpos(byte r, byte c, byte a)
+    lvdu(31)
+    lvdu(c)
+    lvdu(r)
+    lattr(a)
+end
+
+-- n cells from (r, c): the character ch, attribute a
+function lfill(byte r, byte c, byte n, byte ch, byte a)
+    lpos(r, c, a)
+    byte j = 0
+    while j < n do
+        lvdu(ch)
+        j += 1
+    end
+end
+
+function ltext(byte r, byte c, string t, byte a)
+    lpos(r, c, a)
+    byte j = 0
+    while j < len(t) and c + j < 80 do
+        lvdu(asc(t, j))
+        j += 1
+    end
+end
+
+-- (the IDE's screen is not kept on the Agon)
+function log_ide_screen() -> bool
+    return false
+end
+
+function log_mouse()
+    if not file_exists("ide.ptr") then return end
+    byte h = file_open("ide.ptr", FILE_READ)
+    if h == FILE_ERROR then return end
+    word n = file_read(h, addr(ms_buf), 5)
+    file_close(h)
+    if n < 5 or ms_buf[0] == 0 then return end
+    ms_x = word(ms_buf[1]) | word(ms_buf[2]) << 8
+    ms_y = word(ms_buf[3]) | word(ms_buf[4]) << 8
+    -- (the Agon's VDP draws the mouse pointer itself)
+end
+
+-- the program's name behind the window (no IDE screen)
+function log_backdrop()
+    -- the menu bar, the status line
+    lfill(0, 0, 80, ' ', LA_MENU)
+    ltext(0, 1, "File  Edit  Search  Build  Help", LA_MENU)
+    ltext(0, 35, "LZ80N IDE", LA_TITLE)
+    byte k = 0
+    lpos(0, 79 - log_nlen, LA_MENU)
+    while k < log_nlen do
+        lvdu(log_name[k])
+        k += 1
+    end
+    lfill(LS_ROW, 0, 80, ' ', LA_STATUS)
+    ltext(LS_ROW, 1, "Compiling...  the IDE comes back when it is done", LA_STATUS)
+end
+
+-- the screen: 80x32 text mode, the small font, the IDE's look, the window
+byte log_mode = 0
+
+function log_screen()
+    -- mode 0 (640x480, 80x60 characters) unless it is that already
+    asm
+        push ix
+        ld.lil ix,(rt_sysvars)
+        ld.lil a,(ix+$27)       ; sysvar_scrMode
+        ld (g_log_mode),a
+        pop ix
+    end
+    if log_mode ~= 0 then
+        lvdu(22)
+        lvdu(0)
+    end
+    lvdu(23)                      -- no text cursor
+    lvdu(1)
+    lvdu(0)
+    lvdu(23)                      -- no scrolling at the bottom right
+    lvdu(16)
+    lvdu(1)
+    lvdu(0xFE)
+    log_read_name()
+    log_backdrop()
+    log_window()
+end
+
+-- the window: a title row, the log rows, a bottom row
+function log_window()
+    byte r = LB_Y
+    while r < LB_Y + LB_ROWS + 2 do
+        lfill(r, LB_X, LB_W, ' ', LA_BOX)
+        r += 1
+    end
+    lfill(LB_Y, LB_X, LB_W, ' ', LA_MENU)
+    ltext(LB_Y, LB_X + 2, "Compiling ", LA_MENU)
+    byte k = 0
+    lpos(LB_Y, LB_X + 12, LA_TITLE)
+    while k < log_nlen and k < 50 do
+        lvdu(log_name[k])
+        k += 1
+    end
+    log_row = 0
+end
+
+-- the line in the window (LB_TEXT characters a row; the window scrolls):
+-- the first line in cyan, errors in red, the others white
+function log_show()
+    byte at_ = LA_BOX
+    if log_len >= 5 and log_buf[0] == 'L' and log_buf[1] == 'Z' then at_ = LA_CYAN end
+    if log_bad() then at_ = LA_RED end
+    byte i = 0
+    bool first = true
+    while first or i < log_len do
+        first = false
+        if log_row >= LB_ROWS then
+            -- up one row: a text viewport on the log rows, a line feed
+            -- at its bottom
+            lattr(LA_BOX)
+            lvdu(28)
+            lvdu(LB_X)
+            lvdu(LB_Y + LB_ROWS)
+            lvdu(LB_X + LB_W - 1)
+            lvdu(LB_Y + 1)
+            lvdu(31)
+            lvdu(0)
+            lvdu(LB_ROWS - 1)
+            lvdu(10)
+            lvdu(26)
+            log_row = LB_ROWS - 1
+        end
+        lpos(LB_Y + 1 + log_row, LB_X + 2, at_)
+        byte ax = 0
+        while ax < LB_TEXT do
+            byte ch = ' '
+            if i < log_len then
+                ch = log_buf[i]
+                if ch < 32 then ch = ' ' end
+                i += 1
+            end
+            lvdu(ch)
+            ax += 1
+        end
+        log_row += 1
+    end
+    log_len = 0
+end
+

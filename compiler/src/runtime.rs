@@ -882,8 +882,8 @@ rt_isqrt24:
     or l
     jr z,.rest
     dec hl                  ; remainder -= 2*root + 1
-    inc sp
-    inc sp
+    pop af                  ; (drops the saved remainder: 2 bytes on the
+                            ; Next, 3 on the Agon; A is not needed)
     inc e                   ; root |= 1
     jr .next
 .rest:

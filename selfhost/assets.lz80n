@@ -148,6 +148,16 @@ function px332(byte r, byte g, byte b, byte a) -> byte
     return v
 end
 
+-- a pixel out: RRRGGGBB on the Next, the VDP's RGBA2222 (AABBGGRR) on
+-- the Agon (the transparent index: alpha 0)
+function opx(byte p)
+    if p == CLEAR_IX then
+        ob(0)
+    else
+        ob(0xC0 | (p & 3) << 4 | (p >> 3 & 3) << 2 | p >> 6)
+    end
+end
+
 -- the finished row ry: its pixels out
 function row_done()
     word x = 0
@@ -192,7 +202,7 @@ function row_done()
         if mode == 'p' then
             pix[ry * ai_wid + x] = p
         else
-            ob(p)
+            opx(p)
         end
         x += 1
     end
@@ -587,7 +597,7 @@ function do_png(byte m)
             word cx = 0
             while cx < ai_wid do
                 for y = 0, 15 do
-                    for x = 0, 15 do ob(pix[(cy + y) * ai_wid + cx + x]) end
+                    for x = 0, 15 do opx(pix[(cy + y) * ai_wid + cx + x]) end
                 end
                 cx += 16
             end
@@ -1539,9 +1549,13 @@ function convert(byte a)
         kind = 'w'
     elseif ext_of(path, "pt3") then
         kind = 'm'
+    elseif ext_of(path, "spr") then
+        kind = 's'              -- the Agon: the patterns to RGBA2222
     else
         return                  -- taken as it is
     end
+    -- (the code generator reports them)
+    if kind == 'w' or kind == 'm' then return end
     err_path = path
     -- a file that cannot be read: the code generator reports it (with
     -- the position of the declaration)
@@ -1550,7 +1564,13 @@ function convert(byte a)
         ai_close()
         return
     end
-    if kind == 'w' then
+    if kind == 's' then
+        word c = file_getc(ai_fh)
+        while c ~= FILE_EOF do
+            opx(byte(c))
+            c = file_getc(ai_fh)
+        end
+    elseif kind == 'w' then
         do_wav()
     elseif kind == 'm' then
         do_pt3()
@@ -1561,11 +1581,6 @@ function convert(byte a)
     out_close()
     ai_close()
     if failed then return end
-    if kind == 'i' then
-        if not out_open("a_" .. name .. ".msk") then return end
-        if masked then ob(1) else ob(0) end
-        out_close()
-    end
     if kind == 'm' then write_inf(name) end
 end
 
@@ -1589,7 +1604,7 @@ if failed then
     end
     -- back to the IDE when it started the compiler
     if file_exists("ide.on") then
-        log_exec("ide.nex")
+        log_exec(stage("ide"))
     end
 else
     log_s("assets: ")
@@ -1598,6 +1613,6 @@ else
     log_time()
     log_end()
     if file_exists("chain.on") then
-        log_exec("codegen.nex")
+        log_exec(stage("codegen"))
     end
 end

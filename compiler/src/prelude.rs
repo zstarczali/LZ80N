@@ -1086,6 +1086,54 @@ function rgb9(byte r, byte g, byte b) -> word
 end
 "#;
 
+/// The palette module on the Agon: a colour is set with VDU 19 (index, 255,
+/// R, G, B) whichever layer is named; the Agon has one palette, so
+/// palette_select does nothing.
+pub const PALETTE_AGON: &str = r#"
+const PAL_ULA = 0
+const PAL_LAYER2 = 1
+const PAL_SPRITES = 2
+const PAL_TEXT = 3
+const PAL_ULA_2 = 4
+const PAL_LAYER2_2 = 5
+const PAL_SPRITES_2 = 6
+const PAL_TEXT_2 = 7
+
+-- VDU 19, index, 255, r, g, b
+function pal_vdu(byte index, byte r, byte g, byte b)
+    asm
+        ld a,19
+        rst.lis $10
+        ld a,(p_pal_vdu_index)
+        rst.lis $10
+        ld a,255
+        rst.lis $10
+        ld a,(p_pal_vdu_r)
+        rst.lis $10
+        ld a,(p_pal_vdu_g)
+        rst.lis $10
+        ld a,(p_pal_vdu_b)
+        rst.lis $10
+    end
+end
+
+function palette(byte layer, byte index, byte colour)
+    pal_vdu(index, (colour >> 5) * 36, (colour >> 2 & 7) * 36, (colour & 3) * 85)
+end
+
+function palette9(byte layer, byte index, word colour)
+    pal_vdu(index, byte(colour >> 6 & 7) * 36, byte(colour >> 3 & 7) * 36, byte(colour & 7) * 36)
+end
+
+function palette_select(byte layer, bool second)
+end
+
+-- r, g, b 0..7 -> 9-bit RRRGGGBBB
+function rgb9(byte r, byte g, byte b) -> word
+    return word(r & 7) << 6 | (g & 7) << 3 | b & 7
+end
+"#;
+
 /// Copper: a list of WAIT / MOVE instructions run by the Next's copper
 /// coprocessor in sync with the raster, restarted every frame.
 /// Build it with copper_begin(), copper_wait(), copper_move(), then
@@ -1826,7 +1874,7 @@ end
 "#;
 
 /// Standard modules that the Agon target has.
-pub const AGON_MODULES: &[&str] = &["file", "layer2", "sprites", "sound"];
+pub const AGON_MODULES: &[&str] = &["file", "layer2", "sprites", "sound", "palette"];
 
 /// The sound module on the Agon: the Next's, without switching on the
 /// TurboSound chips (the AY registers are mapped to VDP audio channels).
@@ -2181,10 +2229,16 @@ end
 
 -- open a file: FILE_READ, FILE_WRITE or FILE_APPEND; the handle or FILE_ERROR
 function file_open(string name, byte mode) -> byte
+    -- (MOS opens no file with fa_open_append / fa_open_always: fa_write
+    -- on the file there is, then its end; or a new one)
+    bool there = mode == FILE_APPEND and file_exists(name)
     file_cname(name)
     file_c = 0x01                                   -- fa_read
     if mode == FILE_WRITE then file_c = 0x0A end    -- fa_write | fa_create_always
-    if mode == FILE_APPEND then file_c = 0x32 end   -- fa_write | fa_open_append
+    if mode == FILE_APPEND then
+        file_c = 0x0A
+        if there then file_c = 0x02 end             -- fa_write
+    end
     file_fn = 0x0A                                  -- mos_fopen
     file_mos()
     if file_a == 0 then
@@ -2192,7 +2246,9 @@ function file_open(string name, byte mode) -> byte
         return FILE_ERROR
     end
     file_status = 0
-    return file_a
+    byte h = file_a
+    if mode == FILE_APPEND then file_seek(h, file_size(h)) end
+    return h
 end
 
 function file_close(byte h)

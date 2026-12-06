@@ -164,6 +164,7 @@ pub fn compile(prog: &Program, opts: &Options) -> Result<Output, Vec<Diag>> {
             return Err(g.errors);
         }
         g.expand_recursion();
+        g.drop_dead_functions(prog);
         return Ok(Output { asm: g.finish_agon(opts) });
     }
     let build = |outline: bool| -> Result<String, Vec<Diag>> {
@@ -173,6 +174,7 @@ pub fn compile(prog: &Program, opts: &Options) -> Result<Output, Vec<Diag>> {
             return Err(g.errors);
         }
         g.expand_recursion();
+        g.drop_dead_functions(prog);
         Ok(g.finish_banked(opts))
     };
     let asm = build(opts.bank_all)?;
@@ -257,7 +259,7 @@ struct Gen {
 
 /// Built-in functions of the Next hardware that the Agon target lacks (so far).
 const AGON_MISSING: &[&str] = &[
-    "kempston", "sample_play", "sample_loop", "sample_playing", "sample_stop",
+    "sample_play", "sample_loop", "sample_playing", "sample_stop",
     "music_play", "music_once", "music_playing", "music_stop",
 ];
 
@@ -1709,8 +1711,8 @@ impl Gen {
     }
 
     fn declare_interrupt(&mut self, line: Option<&Expr>, pos: Pos) -> R<()> {
-        if self.agon {
-            return Err(Diag::new(pos, "interrupt handlers are not available on the Agon yet"));
+        if self.agon && line.is_some() {
+            return Err(Diag::new(pos, "raster interrupts are ZX Spectrum Next hardware: not available on the Agon (`interrupt frame` is)"));
         }
         let n = match line {
             None => None,
@@ -5461,7 +5463,8 @@ impl Gen {
             }
             "kempston" => {
                 argc(0)?;
-                self.e("in a,($1f)");
+                // (the Agon: joystick port 1, the cursor keys and space)
+                self.e(if self.agon { "call rt_kempston" } else { "in a,($1f)" });
                 return Ok(Some(Ty::Byte));
             }
             "frames" => {
@@ -5629,6 +5632,57 @@ impl Gen {
     /// arguments are evaluated and restores it after the call (the return
     /// value waits in the shadow registers). The markers left by `call_fn`
     /// become that code, or nothing for an ordinary call.
+    /// Leave out the functions nothing refers to: from the main program, the
+    /// data, the interrupt handlers and the methods, along the labels their
+    /// code uses (calls, `asm` blocks, the arm of a known `if` only).
+    fn drop_dead_functions(&mut self, prog: &Program) {
+        let plain: HashSet<&str> = prog.items.iter().filter_map(|i| if let Item::Func(f) = i { Some(f.name.as_str()) } else { None }).collect();
+        let keep_always = |key: &str| !plain.contains(key) || key == "sound_tick";
+        let by_label: HashMap<&str, usize> = self.fn_chunks.iter().enumerate().map(|(i, c)| (c.1.as_str(), i)).collect();
+        let mut live = vec![false; self.fn_chunks.len()];
+        let mut work: Vec<usize> = Vec::new();
+        let mut visit = |text: &str, live: &mut Vec<bool>, work: &mut Vec<usize>| {
+            let b = text.as_bytes();
+            let mut i = 0;
+            while i < b.len() {
+                if b[i].is_ascii_alphabetic() || b[i] == b'_' {
+                    let st = i;
+                    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                        i += 1;
+                    }
+                    if let Some(&k) = by_label.get(&text[st..i]) {
+                        if !live[k] {
+                            live[k] = true;
+                            work.push(k);
+                        }
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        };
+        visit(&self.code, &mut live, &mut work);
+        visit(&self.data, &mut live, &mut work);
+        for (_, label, _) in &self.irqs {
+            visit(label, &mut live, &mut work);
+        }
+        for (k, c) in self.fn_chunks.iter().enumerate() {
+            if keep_always(&c.0) && !live[k] {
+                live[k] = true;
+                work.push(k);
+            }
+        }
+        while let Some(k) = work.pop() {
+            let text = self.fn_chunks[k].2.clone();
+            visit(&text, &mut live, &mut work);
+        }
+        let mut k = 0;
+        self.fn_chunks.retain(|_| {
+            k += 1;
+            live[k - 1]
+        });
+    }
+
     fn expand_recursion(&mut self) {
         let mut reach: HashMap<String, HashSet<String>> = HashMap::new();
         let mut reaches = |from: &str, to: &str| -> bool {
@@ -5903,6 +5957,8 @@ impl Gen {
         if sprites {
             out.push_str(rt::SPR);
         }
+        // (a new screen mode: the VDP takes the sprites again)
+        out.push_str(if sprites { "rt_spr_hook:\n    jp rt_spr_remode\n" } else { "rt_spr_hook:\n    ret\n" });
         let pictures = uses("call rt_draw_image") || uses("call rt_draw_part");
         if pictures {
             out.push_str(rt::IMG);
@@ -5917,6 +5973,16 @@ impl Gen {
                 let _ = writeln!(out, "rt_snd_hook:\n    jp rt_snd_run\nrt_snd_tick:\n    jp {}\n", f.label);
             }
             _ => out.push_str("rt_snd_hook:\n    ret\n"),
+        }
+        // `interrupt frame`: the VBLANK interrupt (GPIO port B pin 1) chained
+        // in front of MOS's handler
+        let frame_irq = self.irqs.iter().find(|i| i.0.is_none()).map(|i| i.1.clone());
+        match &frame_irq {
+            Some(l) => {
+                out.push_str(rt::IRQ);
+                let _ = writeln!(out, "    call {l}\n    jp rt_isr_end\n");
+            }
+            None => out.push_str("rt_irq_restore:\n    ret\n"),
         }
         if self.uses_recursion {
             out.push_str(rt::RECURSION);
@@ -5972,6 +6038,9 @@ impl Gen {
             if !noinit {
                 let _ = writeln!(out, "    ld.lil hl,{label}\n    ld.lil bc,{len}\n    call rt_zero24");
             }
+        }
+        if frame_irq.is_some() {
+            out.push_str("    call rt_irq_install\n");
         }
         out.push_str(&code);
         for (_, _, chunk) in &self.fn_chunks {

@@ -4,7 +4,8 @@
 //! relative to the including file. Every file is included once (a second
 //! `include` of the same file is skipped), so files can include what they
 //! need without worrying about cycles. `include` is only allowed at the top
-//! level (not inside a function, class or block).
+//! level (not inside a function, class or block). `{target}` in the path
+//! is the target's name, `next` or `agon` (`include "gfx_{target}.lz80n"`).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -29,11 +30,13 @@ struct State {
     dirs: Vec<PathBuf>,
     text: String,
     out: Vec<Token>,
+    target: &'static str,
 }
 
 /// Errors in included files come back with `Diag::file` set.
-pub fn expand(src: &str, main: Option<&Path>, base_dir: &Path) -> Result<Sources, Diag> {
+pub fn expand(src: &str, main: Option<&Path>, base_dir: &Path, target: &'static str) -> Result<Sources, Diag> {
     let mut st = State {
+        target,
         seen: HashSet::new(),
         files: vec![main.map(Path::to_path_buf).unwrap_or_default()],
         dirs: vec![base_dir.to_path_buf()],
@@ -76,7 +79,7 @@ fn file(src: &str, idx: u16, st: &mut State) -> Result<(), Diag> {
                     Some(Token { tok: Tok::Str(p), .. }) => p,
                     _ => return Err(Diag::new(t.pos, "expected a file name: `include \"enemies.lz80n\"`")),
                 };
-                let full = st.dirs[idx as usize].join(&path);
+                let full = st.dirs[idx as usize].join(path.replace("{target}", st.target));
                 let canon = full
                     .canonicalize()
                     .map_err(|e| Diag::new(t.pos, format!("cannot open `{}`: {e}", full.display())))?;

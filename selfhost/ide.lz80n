@@ -27,18 +27,459 @@
 -- Files: the program as text (LF lines); ide.ses keeps the session (the
 -- open files, their cursors) across a compile, ide.rec the recent files.
 -- ide.key, when present, is read as keystrokes instead of the keyboard (for
--- tests), and the IDE ends at its end.
+-- tests), and the IDE ends at its end (with ide.once: ide.key is deleted
+-- once read).
+
+-- What differs on the Next and on the Agon (the screen, the keyboard, the
+-- mouse, the limits) is in ide_next.lz80n / ide_agon.lz80n
+-- a PC key (MOS key event) as the IDE's key code: Ctrl + a key is an
+-- EXTEND command; Home / End and Ctrl + the cursor keys as EXTEND + cursor
+function ag_key(byte asc_, byte mods, byte vk) -> word
+    bool ctrl = mods & 1 ~= 0
+    bool shift = mods & 2 ~= 0
+    word k = 0
+    if vk == 150 or vk == 151 then k = K_UP end
+    if vk == 152 or vk == 153 then k = K_DOWN end
+    if vk == 154 or vk == 155 then k = K_LEFT end
+    if vk == 156 or vk == 157 then k = K_RIGHT end
+    if k ~= 0 then
+        if ctrl then return K_EXT + k end
+        return k
+    end
+    if vk == 133 or vk == 134 then
+        if ctrl then return K_EXT + K_UP end
+        return K_EXT + K_LEFT
+    end
+    if vk == 135 or vk == 136 then
+        if ctrl then return K_EXT + K_DOWN end
+        return K_EXT + K_RIGHT
+    end
+    if vk == 146 or vk == 147 then return K_PGUP end
+    if vk == 148 or vk == 149 then return K_PGDN end
+    if vk == 132 then return K_BS end
+    if vk == 130 or vk == 131 then return K_DELF end
+    if vk == 125 then return K_BREAK end
+    if vk == 143 or vk == 144 then return K_ENTER end
+    if vk == 168 then return K_MENU end                 -- F10
+    if vk == 159 then return K_EXT + 'h' end            -- F1: the manual
+    if vk == 142 then                                   -- TAB: indent
+        if shift then return K_EXT + 'T' end
+        return K_EXT + 't'
+    end
+    if ctrl then
+        if vk >= 22 and vk <= 47 then
+            if shift and vk == 22 + 19 then return K_EXT + 'T' end
+            return K_EXT + 'a' + (vk - 22)
+        end
+        if vk >= 48 and vk <= 73 then
+            if vk == 48 + 19 then return K_EXT + 'T' end
+            return K_EXT + 'a' + (vk - 48)
+        end
+        if vk >= 2 and vk <= 11 then return K_EXT + '0' + (vk - 2) end
+        if vk == 79 or vk == 80 then return K_EXT + '-' end
+        return 0
+    end
+    -- (no virtual key: a serial console)
+    if vk == 0 then
+        if asc_ == 8 then return K_LEFT end
+        if asc_ == 0x15 then return K_RIGHT end
+        if asc_ == 0x0A then return K_DOWN end
+        if asc_ == 0x0B then return K_UP end
+        if asc_ == 0x7F then return K_BS end
+        if asc_ == 27 then return K_BREAK end
+    end
+    if asc_ == 13 then return K_ENTER end
+    if asc_ >= 32 and asc_ < 127 then return asc_ end
+    return 0
+end
+
+byte kq_tail = 0
+byte kq_head = 0
+-- The Agon: MOS calls kb_event with every key event (DE: ASCII, modifiers,
+-- virtual key, down); 32 of them wait in kq (the runtime takes the handler
+-- away again when the program ends or runs another one)
+byte kq[128]
+-- the limits of the Agon (444K for the program and its far arrays)
+const ROWS = 60
+const CW = 8
+const PX_MAX = 639
+const PY_MAX = 479
+const MAXLINES = 640
+const NSLOTS = 640
+const SA_N = 1
+const SA2_N = 33281
+const SCRIPT_N = 4000
+const USIZE = 4096
+const UMAX = 3840
+const CLIP_N = 8192
+const HT1_N = 15280
+const HL_N = 2500
+const MACHINE = "Agon"
+
+-- the compiled program, the first stage of the compiler
+function out_file() -> string
+    return "out.bin"
+end
+
+function lexer_file() -> string
+    return "lexer.bin"
+end
+
+-- no screen memory to read back: sc_c / sc_a keep what is on the screen,
+-- and only the cells that change go to the VDP (VDU codes)
+byte sc_c[4800]
+byte sc_a[4800]
+
+word ag_my = 0
+word ag_mx = 0
+byte ag_whc = 0
+byte ag_wh = 0
+-- the mouse buttons and wheel as the Kempston mouse gives them: bit 1
+-- left, bit 0 right (0 = pressed), bits 4..7 the wheel counter (the Agon:
+-- the MOS mouse variables; take: the wheel's last move is used up)
+byte ag_mb = 0
+byte ag_bg[27] = {0, 0, 0, 0, 0, 0, 0, 0, 5, 4, 6, 1, 11, 2, 0, 5, 14, 2, 9, 2, 2, 2, 2, 2, 2, 7, 10}
+-- the colour pairs (C_TEXT..) in the 16-colour palette of mode 0
+byte ag_fg[27] = {9, 4, 8, 3, 10, 9, 15, 7, 1, 0, 1, 0, 1, 1, 13, 3, 1, 6, 1, 12, 3, 8, 4, 1, 9, 1, 0}
+byte ag_last = 255          -- the colour pair the VDP draws with
+-- cells c0..c1-1 of row r from sc_c / sc_a to the screen
+function ag_send(byte r, byte c0, byte c1)
+    vdu(31)
+    vdu(c0)
+    vdu(r)
+    word b = word(r) * 80
+    byte c = c0
+    while c < c1 do
+        byte a = sc_a[b + c]
+        if a ~= ag_last then
+            ag_last = a
+            byte k = a / 2 - C_TEXT
+            if k >= NPAIRS then k = 0 end
+            vdu(17)
+            vdu(ag_fg[k])
+            vdu(17)
+            vdu(ag_bg[k] + 128)
+        end
+        byte ch = sc_c[b + c]
+        if ch < 32 or ch == 127 or ch > 130 then ch = '?' end
+        vdu(ch)
+        c += 1
+    end
+end
+
+byte ag_rgb[48] = {0, 0, 0, 252, 252, 255, 0, 0, 85, 252, 252, 0, 0, 252, 255, 0, 0, 170, 72, 72, 85, 108, 108, 85, 0, 252, 0, 144, 144, 170, 252, 180, 0, 180, 0, 0, 252, 0, 0, 252, 36, 255, 72, 72, 255, 180, 144, 255}
+
+byte ag_mode = 0
+function vdu(byte b)
+    asm
+        ld a,(p_vdu_b)
+        rst.lis $10
+    end
+end
+
+-- rowc / rowa to screen row r
+function put_row(byte r)
+    word b = word(r) * 80
+    byte c = 0
+    while c < 80 do
+        if rowc[c] ~= sc_c[b + c] or rowa[c] ~= sc_a[b + c] then
+            -- a run of changed cells (gaps of up to 3 cells go along:
+            -- cheaper than moving the cursor)
+            byte e = c
+            byte last = c
+            while e < 80 and e <= last + 3 do
+                if rowc[e] ~= sc_c[b + e] or rowa[e] ~= sc_a[b + e] then
+                    sc_c[b + e] = rowc[e]
+                    sc_a[b + e] = rowa[e]
+                    last = e
+                end
+                e += 1
+            end
+            ag_send(r, c, last + 1)
+            c = last + 1
+        else
+            c += 1
+        end
+    end
+end
+
+function screen_init()
+    -- mode 0 (640x480, 16 colours) unless it is that already
+    asm
+        push ix
+        ld.lil ix,(rt_sysvars)
+        ld.lil a,(ix+$27)       ; sysvar_scrMode
+        ld (g_ag_mode),a
+        pop ix
+    end
+    if ag_mode ~= 0 then
+        vdu(22)
+        vdu(0)
+    end
+    vdu(23)                     -- no text cursor
+    vdu(1)
+    vdu(0)
+    vdu(23)                     -- no scrolling at the bottom right
+    vdu(16)
+    vdu(1)
+    vdu(0xFE)
+    byte k = 0
+    while k < 16 do
+        vdu(19)
+        vdu(k)
+        vdu(255)
+        vdu(ag_rgb[k * 3])
+        vdu(ag_rgb[k * 3 + 1])
+        vdu(ag_rgb[k * 3 + 2])
+        k += 1
+    end
+    -- characters 128..130: the upper half, the lower half, a full block
+    k = 0
+    while k < 3 do
+        vdu(23)
+        vdu(128 + k)
+        byte j = 0
+        while j < 8 do
+            byte v = 0xFF
+            if k == 0 and j >= 4 then v = 0 end
+            if k == 1 and j < 4 then v = 0 end
+            vdu(v)
+            j += 1
+        end
+        k += 1
+    end
+    vdu(17)
+    vdu(128)
+    vdu(12)
+    word i = 0
+    while i < 4800 do
+        sc_c[i] = ' '
+        sc_a[i] = 255
+        i += 1
+    end
+    ag_last = 255
+    row_clear(C_TEXT)
+    for r = 0, ROWS - 1 do put_row(byte(r)) end
+end
+
+-- the attributes of n cells of screen row r from column c (no other
+-- drawing: moving in a menu only recolours two rows)
+function put_attr(byte r, byte c, byte n, byte a)
+    word b = word(r) * 80
+    byte i = 0
+    while i < n do
+        sc_a[b + c + i] = a
+        i += 1
+    end
+    ag_send(r, c, c + n)
+end
+
+function shift_rows(byte n, bool up)
+    -- the copy of the screen moves
+    byte cnt = TEXT_ROWS - n
+    byte i = 0
+    while i < cnt do
+        byte d = TEXT_TOP + TEXT_ROWS - 1 - i
+        byte s_ = d - n
+        if up then
+            d = TEXT_TOP + i
+            s_ = d + n
+        end
+        word bd = word(d) * 80
+        word bs = word(s_) * 80
+        byte k = 0
+        while k < 79 do
+            sc_c[bd + k] = sc_c[bs + k]
+            sc_a[bd + k] = sc_a[bs + k]
+            k += 1
+        end
+        i += 1
+    end
+    -- the rows that come in: not known (put_row sends them all)
+    i = 0
+    while i < n do
+        byte r = TEXT_TOP + i
+        if up then r = TEXT_TOP + TEXT_ROWS - 1 - i end
+        word br = word(r) * 80
+        byte k = 0
+        while k < 79 do
+            sc_a[br + k] = 255
+            k += 1
+        end
+        i += 1
+    end
+    -- the VDP moves the pixels: a text viewport over the text (columns
+    -- 0..78, the scroll bar stays), VDU 23,7,0,direction,pixels (up to
+    -- 31 rows at a time), then the whole screen again (VDU 26)
+    vdu(28)
+    vdu(0)
+    vdu(TEXT_TOP + TEXT_ROWS - 1)
+    vdu(78)
+    vdu(TEXT_TOP)
+    byte rest = n
+    while rest > 0 do
+        byte m = rest
+        if m > 31 then m = 31 end
+        vdu(23)
+        vdu(7)
+        vdu(0)
+        if up then vdu(3) else vdu(2) end
+        vdu(m * 8)
+        rest -= m
+    end
+    vdu(26)
+end
+
+function kb_on()
+    asm
+        ld.lil hl,kb_event
+        ld c,0
+        ld a,$1D                ; mos_setkbvector
+        call rt_mos
+        jr kb_event_end
+kb_event:
+        push af
+        push bc
+        push hl
+        ld.lil hl,g_kq_tail
+        ld.lil a,(hl)
+        inc a
+        and 31
+        ld b,a
+        ld.lil a,(g_kq_head)
+        cp b
+        jr z,.full              ; (no room: the event is lost)
+        ld.lil a,(hl)
+        ld.lil (hl),b
+        add a,a
+        add a,a
+        ld.lil hl,g_kq
+        ld.lil bc,0
+        ld c,a
+        add.lil hl,bc
+        ld b,4
+.copy:
+        ld.lil a,(de)
+        ld.lil (hl),a
+        inc.lil de
+        inc.lil hl
+        djnz .copy
+.full:
+        pop hl
+        pop bc
+        pop af
+        ret
+kb_event_end:
+    end
+end
+
+function ag_mouse_pos()
+    asm
+        push ix
+        ld.lil ix,(rt_sysvars)
+        ld.lil a,(ix+$29)       ; sysvar_mouseX
+        ld (g_ag_mx),a
+        ld.lil a,(ix+$2A)
+        ld (g_ag_mx+1),a
+        ld.lil a,(ix+$2B)       ; sysvar_mouseY
+        ld (g_ag_my),a
+        ld.lil a,(ix+$2C)
+        ld (g_ag_my+1),a
+        pop ix
+    end
+    if ag_mx > PX_MAX then ag_mx = PX_MAX end
+    if ag_my > PY_MAX then ag_my = PY_MAX end
+end
+
+function mouse_raw(bool take) -> byte
+    asm
+        push ix
+        ld.lil ix,(rt_sysvars)
+        ld.lil a,(ix+$2D)       ; sysvar_mouseButtons
+        ld (g_ag_mb),a
+        ld.lil a,(ix+$2E)       ; sysvar_mouseWheel
+        ld (g_ag_wh),a
+        pop ix
+    end
+    if take and ag_wh ~= 0 then
+        ag_whc -= ag_wh
+        asm
+            push ix
+            ld.lil ix,(rt_sysvars)
+            xor a
+            ld.lil (ix+$2E),a
+            pop ix
+        end
+    end
+    byte m = (ag_whc & 15) << 4 | 3
+    if ag_mb & 1 ~= 0 then m = m & 0xFD end
+    if ag_mb & 2 ~= 0 then m = m & 0xFE end
+    return m
+end
+
+function mouse_init()
+    vdu(23)                     -- the VDP's mouse pointer on
+    vdu(0)
+    vdu(0x89)
+    vdu(0)
+    -- (until the mouse moves, its variables may hold anything)
+    ag_mouse_pos()
+    px = ag_mx
+    py = ag_my
+    mb_last = mouse_raw(true)
+    wheel_last = mb_last >> 4
+end
+
+function mouse_poll()
+    mouse_move()
+    mouse_buttons(mouse_raw(true))
+end
+
+-- the mouse arrow follows the mouse
+function mouse_move()
+    -- the VDP draws the pointer: its place in pixels (640x480)
+    ag_mouse_pos()
+    if ag_mx ~= px or ag_my ~= py then
+        px = ag_mx
+        py = ag_my
+        mouse_seen = true
+        hover()
+    end
+end
+
+-- the screen as it is (the tilemap, the palette) into ide.scr: the compiler's
+-- stages show it behind their window
+function save_screen()
+    return
+end
+
+-- after a compile: the mouse arrow where the stages left it
+function load_pointer()
+    return
+end
+
+-- the next key from the keyboard (0: none)
+function key_read() -> word
+    while kq_head ~= kq_tail do
+        byte o = kq_head * 4
+        kq_head = (kq_head + 1) & 31
+        if kq[o + 3] ~= 0 then
+            word k = ag_key(kq[o], kq[o + 1], kq[o + 2])
+            if k ~= 0 then return k end
+        end
+    end
+    return 0
+end
+
 
 -- ---------------------------------------------------------------- screen
 
 const COLS = 80
-const ROWS = 32
-const TEXT_TOP = 1          -- rows 1..30: the text
-const TEXT_ROWS = 30
-const STATUS_ROW = 31
+const TEXT_TOP = 1          -- rows 1..ROWS - 2: the text
+const TEXT_ROWS = ROWS - 2
+const STATUS_ROW = ROWS - 1
 const GUTTER = 5            -- line numbers
 const TW = 74               -- text columns (column 79: the scroll bar)
-const TILEMAP = 0x6000
 const FONT = 0x7400         -- tile definitions (80x32 needs $6000..$73FF)
 
 -- colours: tilemap colour pairs (paper, ink)
@@ -67,38 +508,8 @@ const C_SPLDIM = 44
 const C_MATCH = 45          -- the bracket / block word pair at the cursor
 const C_BMK = 46            -- a bookmark in the line numbers
 const NPAIRS = 27
-byte pal_paper[27] = {0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0x02, 0x1F, 0x49, 0xFF, 0xA0, 0x25, 0xE3, 0x02, 0x4B, 0x25, 0x92, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x6D, 0xF4}
-byte pal_ink[27] = {0xB6, 0x1F, 0x1C, 0xFC, 0xF4, 0x6E, 0xB3, 0x6D, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0xFF, 0xE7, 0xFC, 0xFF, 0x49, 0xFF, 0xE0, 0xFC, 0x1C, 0x1F, 0xFF, 0x92, 0xFF, 0x00}
-
 byte rowc[80]               -- one screen row: characters
 byte rowa[80]               --   and attributes
-
--- rowc / rowa to screen row r
-function put_row(byte r)
-    asm
-        ld a,(p_put_row_r)
-        ld e,a
-        ld d,160
-        mul d,e
-        ld hl,$6000
-        add hl,de
-        ld de,g_rowc
-        push ix
-        ld ix,g_rowa
-        ld b,80
-.l:
-        ld a,(de)
-        ld (hl),a
-        inc hl
-        ld a,(ix+0)
-        ld (hl),a
-        inc hl
-        inc de
-        inc ix
-        djnz .l
-        pop ix
-    end
-end
 
 function row_clear(byte colour)
     byte a = colour * 2
@@ -121,69 +532,27 @@ function row_text(byte c, string t, byte colour)
     end
 end
 
-function screen_init()
-    -- 80x32 tilemap, attributes, text mode, over the ULA; the font moved
-    -- above the bigger map
-    nextreg[0x6B] = 0xC9
-    nextreg[0x6F] = 0x34
-    asm
-        ld hl,rt_font
-        ld de,$7400+32*8
-        ld bc,96*8
-        ldir
-        ; tiles 128..130: the upper half, the lower half, a full block
-        ld hl,$7400+128*8
-        ld b,8
-.g:
-        ld a,b
-        cp 5
-        sbc a,a             ; $FF for the rows 0..3 (b = 8..5)
-        cpl
-        ld (hl),a
-        ld de,8
-        add hl,de
-        cpl
-        ld (hl),a
-        add hl,de
-        ld (hl),$FF
-        ld de,-15
-        add hl,de
-        djnz .g
-    end
-    nextreg[0x43] = 0x30
-    nextreg[0x40] = 40
-    for k = 0, NPAIRS - 1 do
-        nextreg[0x41] = pal_paper[k]
-        nextreg[0x41] = pal_ink[k]
-    end
-    nextreg[0x4A] = 0x00
-    row_clear(C_TEXT)
-    for r = 0, 31 do put_row(byte(r)) end
-end
-
 -- ---------------------------------------------------------------- the text
 -- line slots of 256 bytes (length, then up to 255 characters) in 12 far
 -- arrays of 255 slots, shared by the open files; lslot[] maps the line
 -- numbers of each file (2040 of them from lb = its number * 2040) to slots
 
-const MAXLINES = 2040       -- lines of a file
-const NSLOTS = 3060         -- lines of all the open files
 const NBUF = 4              -- open files
 far byte sa0[65280]
 far byte sa1[65280]
-far byte sa2[65280]
-far byte sa3[65280]
-far byte sa4[65280]
-far byte sa5[65280]
-far byte sa6[65280]
-far byte sa7[65280]
-far byte sa8[65280]
-far byte sa9[65280]
-far byte sa10[65280]
-far byte sa11[65280]
-far word lslot[8160]
-far byte lasm[8160]         -- the line is inside an `asm` block
-far word freeslot[3060]
+far byte sa2[SA2_N]
+far byte sa3[SA_N]
+far byte sa4[SA_N]
+far byte sa5[SA_N]
+far byte sa6[SA_N]
+far byte sa7[SA_N]
+far byte sa8[SA_N]
+far byte sa9[SA_N]
+far byte sa10[SA_N]
+far byte sa11[SA_N]
+far word lslot[MAXLINES * 4]
+far byte lasm[MAXLINES * 4]        -- the line is inside an `asm` block
+far word freeslot[NSLOTS]
 word nfree = 0
 word nlines = 0
 word lb = 0                 -- the open file's first entry in lslot / lasm
@@ -1189,30 +1558,6 @@ function mark_rows(byte a, byte b)
     if b > dirty_b then dirty_b = b end
 end
 
--- the attributes of n cells of screen row r from column c (no other
--- drawing: moving in a menu only recolours two rows)
-function put_attr(byte r, byte c, byte n, byte a)
-    asm
-        ld a,(p_put_attr_r)
-        ld e,a
-        ld d,160
-        mul d,e
-        ld hl,$6001
-        add hl,de
-        ld a,(p_put_attr_c)
-        add a,a
-        add hl,a
-        ld a,(p_put_attr_n)
-        ld b,a
-        ld a,(p_put_attr_a)
-.l:
-        ld (hl),a
-        inc hl
-        inc hl
-        djnz .l
-    end
-end
-
 -- the menu's item it highlighted
 function set_item(byte it)
     if not menu_open or it == menu_item then return end
@@ -1482,34 +1827,6 @@ function redraw()
     end
 end
 
--- keep the cursor on the screen
--- the tilemap's text rows moved by n rows (up: the text goes up)
-word sh_src = 0
-word sh_dst = 0
-function shift_rows(byte n, bool up)
-    -- row by row, columns 0..78: the scroll bar (column 79) stays as it is
-    -- (draw_thumb sets it afterwards), so it does not jump for a moment
-    byte cnt = TEXT_ROWS - n
-    byte i = 0
-    while i < cnt do
-        byte d = TEXT_TOP + TEXT_ROWS - 1 - i
-        byte s_ = d - n
-        if up then
-            d = TEXT_TOP + i
-            s_ = d + n
-        end
-        sh_dst = TILEMAP + word(d) * 160
-        sh_src = TILEMAP + word(s_) * 160
-        asm
-            ld hl,(g_sh_src)
-            ld de,(g_sh_dst)
-            ld bc,158
-            ldir
-        end
-        i += 1
-    end
-end
-
 -- the scroll bar column
 function draw_thumb()
     thumb()
@@ -1572,72 +1889,13 @@ const K_DELF = 9
 const K_BREAK = 10
 const K_ENTER = 13
 const K_EXT = 0x200          -- + letter / cursor code: an EXTEND command
-
--- the key matrix: row = address line A8..A15, 5 keys each (bit 0 first)
-byte k_plain[40] = {
-    0, 'z', 'x', 'c', 'v',
-    'a', 's', 'd', 'f', 'g',
-    'q', 'w', 'e', 'r', 't',
-    '1', '2', '3', '4', '5',
-    '0', '9', '8', '7', '6',
-    'p', 'o', 'i', 'u', 'y',
-    13, 'l', 'k', 'j', 'h',
-    ' ', 0, 'm', 'n', 'b'
-}
-byte k_sym[40] = {
-    0, ':', '`', '?', '/',
-    '~', '|', '\\', '{', '}',
-    '[', ']', '^', '<', '>',
-    '!', '@', '#', '$', '%',
-    '_', ')', '(', 39, '&',
-    '"', ';', 0, 0, 0,
-    13, '=', '+', '-', '^',
-    ' ', 0, '.', ',', '*'
-}
-word row_port[8] = {0xFEFE, 0xFDFE, 0xFBFE, 0xF7FE, 0xEFFE, 0xDFFE, 0xBFFE, 0x7FFE}
-
-byte kstate[8]              -- this frame (1 = pressed)
-byte kprev[8]
 byte held = 255             -- the key that repeats
-word held_t = 0
 bool caps_lock = false
 bool extend = false
-bool ext_down = false
-
--- the code of key k (matrix index) with the shifts
-function key_code(byte k, bool caps, bool sym) -> word
-    if caps and sym then return 0 end
-    if caps then
-        if k == 15 then return K_MENU end      -- 1 EDIT
-        if k == 16 then
-            caps_lock = not caps_lock
-            redraw_line = true
-            return 0
-        end
-        if k == 17 then return K_PGUP end      -- 3
-        if k == 18 then return K_PGDN end      -- 4
-        if k == 19 then return K_LEFT end      -- 5
-        if k == 24 then return K_DOWN end      -- 6
-        if k == 23 then return K_UP end        -- 7
-        if k == 22 then return K_RIGHT end     -- 8
-        if k == 21 then return K_DELF end      -- 9 GRAPH
-        if k == 20 then return K_BS end        -- 0 DELETE
-        if k == 35 then return K_BREAK end     -- SPACE
-    end
-    byte c = k_plain[k]
-    if sym then c = k_sym[k] end
-    if c >= 'a' and c <= 'z' and (caps ~= caps_lock) then c -= 32 end
-    return c
-end
-
 word script_pos = 0
 word script_len = 0
-far byte script[60000]
+far byte script[SCRIPT_N]
 bool scripted = false
-
-function key_down(byte k) -> bool
-    return kstate[k / 5] & (1 << (k % 5)) ~= 0
-end
 
 -- the next key, 0 if none (EXTEND commands: K_EXT + letter or cursor code)
 function get_key() -> word
@@ -1648,92 +1906,11 @@ function get_key() -> word
         if b >= 0x80 then return K_EXT + (b & 0x7F) end
         return b
     end
-    byte r = 0
-    while r < 8 do
-        kprev[r] = kstate[r]
-        kstate[r] = ~port[row_port[r]] & 31
-        r += 1
-    end
-    ext_keys()
-    bool caps = kstate[0] & 1 ~= 0
-    bool sym = kstate[7] & 2 ~= 0
-    -- EXTEND: CAPS and SYMBOL together
-    if caps and sym then
-        if not ext_down then
-            ext_down = true
-            extend = not extend
-            redraw_line = true
-        end
-        return 0
-    end
-    ext_down = false
-    -- a new key: the first one found that was not down before
-    byte k = 0
-    while k < 40 do
-        if k ~= 0 and k ~= 36 and key_down(k) and kprev[k / 5] & (1 << (k % 5)) == 0 then
-            held = k
-            held_t = 0
-            return finish_key(key_code(k, caps, sym), caps)
-        end
-        k += 1
-    end
-    if held ~= 255 then
-        if not key_down(held) then
-            held = 255
-            return 0
-        end
-        held_t += 1
-        -- (CAPS LOCK and EDIT switch: held, they do not repeat)
-        if caps and (held == 15 or held == 16) then return 0 end
-        if held_t > 20 and held_t % 3 == 0 then return finish_key(key_code(held, caps, sym), caps) end
-    end
-    return 0
-end
-
--- the Next keyboard's extra keys (NextRegs $B0 / $B1) as the Spectrum
--- keys they stand for: when the machine does not put them into the key
--- matrix itself (it may, then this changes nothing)
--- $B0 bits 0-7: right, left, down, up (CAPS+8 5 6 7), `.` `,` `"` `;`
--- (SYMBOL+M N P O); $B1 bits 0-7: EXTEND, CAPS LOCK (CAPS+2), GRAPH (9),
--- TRUE VIDEO (3), INV VIDEO (4), BREAK (SPACE), EDIT (1), DELETE (0)
-byte ext_row[16] = {4, 3, 4, 4, 7, 7, 5, 5, 255, 3, 4, 3, 3, 7, 3, 4}
-byte ext_bit[16] = {2, 4, 4, 3, 2, 3, 0, 1, 255, 1, 1, 2, 3, 0, 0, 0}
-byte ext_sh[16] = {1, 1, 1, 1, 2, 2, 2, 2, 3, 1, 1, 1, 1, 1, 1, 1}
-function ext_keys()
-    word b = word(nextreg[0xB0]) | word(nextreg[0xB1]) << 8
-    if b == 0 then return end
-    byte i = 0
-    while i < 16 do
-        if b & (1 << i) ~= 0 then
-            byte sh = ext_sh[i]
-            if sh == 3 then
-                -- EXTEND: CAPS and SYMBOL
-                kstate[0] |= 1
-                kstate[7] |= 2
-            else
-                if sh == 1 then kstate[0] |= 1 else kstate[7] |= 2 end
-                kstate[ext_row[i]] |= 1 << ext_bit[i]
-            end
-        end
-        i += 1
-    end
-end
-
--- after EXTEND the next key is a command (EXTEND, CAPS+T: T, the others
--- small letters)
-function finish_key(word c, bool caps) -> word
-    if c == 0 or not extend then return c end
-    extend = false
-    redraw_line = true
-    if caps and (c == 't' or c == 'T') then return K_EXT + 'T' end
-    if c >= 'A' and c <= 'Z' then c += 32 end
-    return K_EXT + c
+    return key_read()
 end
 
 -- ---------------------------------------------------------------- mouse
 
-byte mx_last = 0
-byte my_last = 0
 word px = 160
 word py = 128
 bool mouse_seen = false
@@ -1741,46 +1918,13 @@ byte mb_last = 0
 byte wheel_last = 0
 bool mouse_ok = false
 
-byte arrow[256] = {
-    0xFF, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xFF, 0x00, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xFF, 0x00, 0x00, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xFF, 0x00, 0x00, 0x00, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xFF, 0x00, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xFF, 0x00, 0xFF, 0xE3, 0xFF, 0x00, 0x00, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xFF, 0xFF, 0xE3, 0xE3, 0xFF, 0x00, 0x00, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xFF, 0x00, 0x00, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xFF, 0xFF, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
-    0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3
-}
-
-function mouse_init()
-    port[0x303B] = 0
-    word i = 0
-    while i < 256 do
-        port[0x5B] = arrow[i]
-        i += 1
-    end
-    mx_last = port[0xFBDF]
-    my_last = port[0xFFDF]
-    mb_last = port[0xFADF]
-    wheel_last = mb_last >> 4
-    sprites_visible(true, true)
-end
-
 -- the text position under the mouse arrow: false if not in the text
 word hit_line = 0
 byte hit_col = 0
 function mouse_text() -> bool
     word r = py / 8
     if r < TEXT_TOP or r >= TEXT_TOP + TEXT_ROWS then return false end
-    word c = px / 4
+    word c = px / CW
     hit_line = top + (r - TEXT_TOP)
     if c < GUTTER then c = GUTTER end
     hit_col = byte(c - GUTTER + left_)
@@ -1797,38 +1941,6 @@ word click_t = 0            -- the last click (a double click)
 word click_l = 0xFFFF
 byte click_c = 0
 
-function mouse_poll()
-    mouse_move()
-    byte mb = port[0xFADF]
-    mouse_buttons(mb)
-end
-
--- the mouse arrow follows the mouse
-function mouse_move()
-    byte mx = port[0xFBDF]
-    byte my = port[0xFFDF]
-    sword dx = sword(sbyte(mx - mx_last))
-    sword dy = sword(sbyte(my - my_last))
-    mx_last = mx
-    my_last = my
-    if dx ~= 0 or dy ~= 0 then
-        if not mouse_seen then
-            mouse_seen = true
-            sprite[0].show(0)
-        end
-        sword nx = sword(px) + dx
-        sword ny = sword(py) - dy
-        if nx < 0 then nx = 0 end
-        if nx > 319 then nx = 319 end
-        if ny < 0 then ny = 0 end
-        if ny > 255 then ny = 255 end
-        px = word(nx)
-        py = word(ny)
-        sprite[0].position(px, py)
-        hover()
-    end
-end
-
 -- the wheel and the buttons
 function mouse_buttons(byte mb)
     -- the wheel: 4-bit counter
@@ -1841,13 +1953,17 @@ function mouse_buttons(byte mb)
         if br_open then
             browser_wheel(dw)
         elseif hv_open then
+            word nt = hv_top
             if dw < 0 then
-                if hv_top > 3 then hv_top -= 3 else hv_top = 0 end
-            elseif hv_top + 3 < hl_n then
-                hv_top += 3
+                if nt > 3 then nt -= 3 else nt = 0 end
+            elseif nt + 3 < hl_n then
+                nt += 3
             end
-            hv_cur = hv_top
-            draw_hv()
+            word old = hv_cur
+            hv_cur = nt
+            hv_set_top(nt)
+            if old >= hv_top and old < hv_top + TEXT_ROWS then hv_row(byte(old - hv_top) + TEXT_TOP) end
+            hv_row(TEXT_TOP)
         else
             scroll_by(sword(dw) * 3)
         end
@@ -1874,7 +1990,7 @@ end
 function hover()
     if not menu_open then return end
     word r = py / 8
-    word c = px / 4
+    word c = px / CW
     if r >= box_y and r < box_y + box_n() and c >= box_x and c < box_x + BOXW then
         set_item(byte(r - box_y))
         return
@@ -1925,7 +2041,7 @@ function mouse_held()
         r = TEXT_TOP + TEXT_ROWS - 1
         drag_l = 0xFFFF
     end
-    word c = px / 4
+    word c = px / CW
     if c < GUTTER then c = GUTTER end
     if c > 78 then c = 78 end
     word l = top + (r - TEXT_TOP)
@@ -1976,7 +2092,7 @@ function right_click()
         if l >= nlines then l = nlines - 1 end
         move_to(l, hit_col)
     end
-    open_popup(px / 4, py / 8 + 1)
+    open_popup(px / CW, py / 8 + 1)
 end
 
 function scroll_by(sword d)
@@ -1992,7 +2108,7 @@ end
 
 function click()
     word r = py / 8
-    word c = px / 4
+    word c = px / CW
     u_kind = 0
     if ask_act ~= 0 then
         ask_click(r, c)
@@ -2134,12 +2250,10 @@ end
 -- step (what one key did) is one record or more; when the ring is full the
 -- oldest steps go.
 
-far byte ul0[32768]
-far byte ul1[32768]
-far byte ul2[32768]
-far byte ul3[32768]
-const USIZE = 32768
-const UMAX = 32000          -- a bigger change cannot be undone
+far byte ul0[USIZE]
+far byte ul1[USIZE]
+far byte ul2[USIZE]
+far byte ul3[USIZE]
 word u_head = 0             -- the oldest record
 word u_pos = 0              -- after the last record done: the next one goes here
 word u_used = 0             -- bytes from u_head to u_pos
@@ -2156,7 +2270,7 @@ word u_w = 0                -- where u_put writes
 word u_size = 0
 
 function ub_get(word p) -> byte
-    p = p & 0x7FFF
+    p = p & (USIZE - 1)
     if cb == 0 then return ul0[p] end
     if cb == 1 then return ul1[p] end
     if cb == 2 then return ul2[p] end
@@ -2164,7 +2278,7 @@ function ub_get(word p) -> byte
 end
 
 function ub_set(word p, byte v)
-    p = p & 0x7FFF
+    p = p & (USIZE - 1)
     if cb == 0 then
         ul0[p] = v
     elseif cb == 1 then
@@ -2213,7 +2327,7 @@ function u_drop()
         -- (a record of this step: the step cannot be undone)
         if u_abs - u_used >= u_step then u_lost = true end
         word n = u_rsize(u_head)
-        u_head = (u_head + n) & 0x7FFF
+        u_head = (u_head + n) & (USIZE - 1)
         u_used -= n
         first = false
     end
@@ -2251,7 +2365,7 @@ end
 
 function u_put(byte b)
     ub_set(u_w, b)
-    u_w = (u_w + 1) & 0x7FFF
+    u_w = (u_w + 1) & (USIZE - 1)
 end
 
 function u_end()
@@ -2280,7 +2394,7 @@ end
 function u_more(byte c) -> bool
     if not u_rec or u_prev ~= 1 or u_redo ~= 0 or u_used == 0 or u_used >= USIZE - 1 then return false end
     word size = ub_word(u_pos - 2)
-    word p = (u_pos - size) & 0x7FFF
+    word p = (u_pos - size) & (USIZE - 1)
     if ub_get(p) & 0x47 ~= 0x41 then return false end
     word n = ub_word(p + 4)
     if n >= 64 or ub_word(p + 1) ~= cy or word(ub_get(p + 3)) + n ~= cx then return false end
@@ -2292,7 +2406,7 @@ function u_more(byte c) -> bool
     size += 1
     ub_set(p + 6 + n, byte(size & 255))
     ub_set(p + 7 + n, byte(size >> 8))
-    u_pos = (u_pos + 1) & 0x7FFF
+    u_pos = (u_pos + 1) & (USIZE - 1)
     u_used += 1
     u_abs += 1
     return true
@@ -2556,7 +2670,7 @@ function undo_cmd()
     ed_c = cx
     while true do
         word size = ub_word(u_pos - 2)
-        word p = (u_pos - size) & 0x7FFF
+        word p = (u_pos - size) & (USIZE - 1)
         u_apply(p, false)
         u_pos = p
         u_used -= size
@@ -2581,7 +2695,7 @@ function redo_cmd()
         word p = u_pos
         word size = u_rsize(p)
         u_apply(p, true)
-        u_pos = (p + size) & 0x7FFF
+        u_pos = (p + size) & (USIZE - 1)
         u_used += size
         u_redo -= size
         u_abs += size
@@ -2763,12 +2877,12 @@ end
 
 -- the clipboard: text with LF line breaks; clip_line: whole lines (pasted
 -- above the cursor's line)
-far byte clip[32768]
+far byte clip[CLIP_N]
 word clip_len = 0
 bool clip_line = false
 
 function clip_put(byte b) -> bool
-    if clip_len >= 32768 then return false end
+    if clip_len >= CLIP_N then return false end
     clip[clip_len] = b
     clip_len += 1
     return true
@@ -4057,7 +4171,7 @@ function cmd_compile(bool run)
         string e = "codegen.err"
         if k == 1 then e = "asm.err" end
         if k == 2 then e = "assets.err" end
-        if k == 3 then e = "out.nex" end
+        if k == 3 then e = out_file() end
         if file_exists(e) then file_delete(e) end
     end
     touch("chain.on")
@@ -4074,58 +4188,13 @@ function cmd_compile(bool run)
     redraw_all = true
     redraw()
     save_screen()
-    if not file_exec("nexload lexer.nex") then
-        set_msg("cannot start lexer.nex", C_ERR)
+    string lx = lexer_file()
+    if not file_run(lx) then
+        set_msg("cannot start " .. lx, C_ERR)
         save_session(false)
         redraw_all = true
     end
     quit_now = true
-end
-
--- the screen as it is (the tilemap, the palette) into ide.scr: the compiler's
--- stages show it behind their window
-function save_screen()
-    byte h = file_open("ide.scr", FILE_WRITE)
-    if h == FILE_ERROR then return end
-    file_write(h, TILEMAP, 5120)
-    byte k = 0
-    while k < NPAIRS do
-        fbuf[k * 2] = pal_paper[k]
-        fbuf[k * 2 + 1] = pal_ink[k]
-        k += 1
-    end
-    file_write(h, addr(fbuf), NPAIRS * 2)
-    file_write(h, addr(arrow), 256)
-    file_close(h)
-    -- the mouse arrow: shown, where (the stages move it on)
-    fbuf[0] = 0
-    if mouse_seen then fbuf[0] = 1 end
-    fbuf[1] = byte(px & 255)
-    fbuf[2] = byte(px >> 8)
-    fbuf[3] = byte(py & 255)
-    fbuf[4] = byte(py >> 8)
-    h = file_open("ide.ptr", FILE_WRITE)
-    if h == FILE_ERROR then return end
-    file_write(h, addr(fbuf), 5)
-    file_close(h)
-end
-
--- after a compile: the mouse arrow where the stages left it
-function load_pointer()
-    if not file_exists("ide.ptr") then return end
-    byte h = file_open("ide.ptr", FILE_READ)
-    if h == FILE_ERROR then return end
-    word n = file_read(h, addr(fbuf), 5)
-    file_close(h)
-    file_delete("ide.ptr")
-    if n < 5 or fbuf[0] == 0 then return end
-    px = word(fbuf[1]) | word(fbuf[2]) << 8
-    py = word(fbuf[3]) | word(fbuf[4]) << 8
-    if px > 319 then px = 319 end
-    if py > 255 then py = 255 end
-    mouse_seen = true
-    sprite[0].position(px, py)
-    sprite[0].show(0)
 end
 
 function copy_file(string from, string to) -> bool
@@ -4759,6 +4828,7 @@ function num_at(string t, byte p) -> word
     return v
 end
 
+
 -- the result of a compile: an error file of a stage
 function check_result()
     string e = ""
@@ -4770,8 +4840,8 @@ function check_result()
         e = "asm.err"
     end
     if e == "" then
-        if file_exists("out.nex") then
-            set_msg("compiled: out.nex", C_STATUS)
+        if file_exists(out_file()) then
+            set_msg("compiled: " .. out_file(), C_STATUS)
         else
             set_msg("the compiler did not finish", C_ERR)
         end
@@ -5292,11 +5362,11 @@ end
 -- word under the cursor. BREAK closes it.
 
 far byte ht0[65280]         -- the text (two arrays: a manual is over 64K)
-far byte ht1[65280]
-far word hl_off[4000]       -- the lines: offset, array, length, kind
-far byte hl_arr[4000]
-far byte hl_len[4000]
-far byte hl_kind[4000]      -- 0 text, 1 chapter, 2 section, 3 code, 4 table
+far byte ht1[HT1_N]
+far word hl_off[HL_N]       -- the lines: offset, array, length, kind
+far byte hl_arr[HL_N]
+far byte hl_len[HL_N]
+far byte hl_kind[HL_N]      -- 0 text, 1 chapter, 2 section, 3 code, 4 table
                             -- head, 5 table row, 6 rule (help.txt marks)
 word hl_n = 0
 word hv_top = 0
@@ -5330,7 +5400,7 @@ function hv_load(string name) -> bool
     byte arr = 0
     word pos = 0
     word c = file_getc(h)
-    while c ~= FILE_EOF and hl_n < 4000 do
+    while c ~= FILE_EOF and hl_n < HL_N do
         -- one line into lbuf
         byte n = 0
         while c ~= FILE_EOF and c ~= 10 do
@@ -5348,7 +5418,9 @@ function hv_load(string name) -> bool
             from = 1
         end
         -- into the arrays (a line does not cross from one to the other)
-        if word(65280) - pos < n then
+        word cap = 65280
+        if arr == 1 then cap = HT1_N end
+        if cap - pos < n then
             if arr == 1 then break end
             arr = 1
             pos = 0
@@ -5447,6 +5519,26 @@ function draw_hv()
     end
 end
 
+-- the manual's first line on the screen to t: for a few lines the rows
+-- move (shift_rows) and only the new ones are drawn
+function hv_set_top(word t)
+    if t == hv_top then return end
+    bool up = t > hv_top
+    word d = 0
+    if up then d = t - hv_top else d = hv_top - t end
+    hv_top = t
+    if d >= TEXT_ROWS - 2 or menu_open or help_open or out_open or br_open or ask_act ~= 0 then
+        draw_hv()
+        return
+    end
+    shift_rows(byte(d), up)
+    byte i = 0
+    while i < byte(d) do
+        if up then hv_row(TEXT_TOP + TEXT_ROWS - 1 - i) else hv_row(TEXT_TOP + i) end
+        i += 1
+    end
+end
+
 -- the cursor line to l (scrolls when needed)
 function hv_go(word l)
     if l >= hl_n then
@@ -5455,10 +5547,10 @@ function hv_go(word l)
     end
     word old = hv_cur
     hv_cur = l
-    if l < hv_top or l >= hv_top + TEXT_ROWS then
-        if l < hv_top then hv_top = l else hv_top = l - TEXT_ROWS + 1 end
-        draw_hv()
-        return
+    if l < hv_top then
+        hv_set_top(l)
+    elseif l >= hv_top + TEXT_ROWS then
+        hv_set_top(l - TEXT_ROWS + 1)
     end
     if old >= hv_top and old < hv_top + TEXT_ROWS then hv_row(byte(old - hv_top) + TEXT_TOP) end
     hv_row(byte(l - hv_top) + TEXT_TOP)
@@ -5734,26 +5826,28 @@ function splash(bool start)
                 s_ += 1
             end
         end
-        if r == 18 then row_centre("The LZ80N compiler and editor on the Next", C_SPLASH) end
+        if r == 18 then
+            row_centre("The LZ80N compiler and editor on the " .. MACHINE, C_SPLASH)
+        end
         if r == 20 then row_centre(v .. "github.com/zstarczali/LZ80N", C_SPLDIM) end
         if r == 21 then row_centre("Zsolt Tarczali", C_SPLDIM) end
         if r == 23 then row_centre("Press a key or click", C_SPLDIM) end
         put_row(r)
         r += 1
     end
-    byte mb = port[0xFADF]
+    byte mb = mouse_raw(false)
     word t = 0
     while true do
         if not scripted then vsync() end
         mouse_move()
         word k = get_key()
         if k ~= 0 then break end
-        if port[0xFADF] & 3 ~= mb & 3 then break end
+        if mouse_raw(false) & 3 ~= mb & 3 then break end
         t += 1
         if start and t >= 200 then break end
     end
     held = 255
-    mb_last = port[0xFADF]
+    mb_last = mouse_raw(false)
     redraw_all = true
 end
 
@@ -5767,13 +5861,19 @@ function load_script()
     byte h = file_open("ide.key", FILE_READ)
     if h == FILE_ERROR then return end
     word c = file_getc(h)
-    while c ~= FILE_EOF and script_len < 60000 do
+    while c ~= FILE_EOF and script_len < SCRIPT_N do
         script[script_len] = byte(c)
         script_len += 1
         c = file_getc(h)
     end
     file_close(h)
     scripted = true
+    -- (tests: with ide.once the script runs once; the IDE the compiler
+    -- comes back to reads the keyboard)
+    if file_exists("ide.once") then
+        file_delete("ide.key")
+        file_delete("ide.once")
+    end
 end
 
 screen_init()
@@ -5789,6 +5889,7 @@ if file_exists("ide.on") then file_delete("ide.on") end
 if file_exists("ide.scr") then file_delete("ide.scr") end
 load_pointer()
 load_script()
+kb_on()
 if not scripted and not from_compile then splash(true) end
 redraw()
 while not quit_now do

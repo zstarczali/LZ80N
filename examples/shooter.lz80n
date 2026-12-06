@@ -337,6 +337,13 @@ function stars()
     end
 end
 
+-- a frame while waiting: only the stars move
+function idle()
+    vsync()
+    layer2_flip()
+    stars()
+end
+
 function player_hit()
     big_hide(S_PLAYER)
     pboom = 31
@@ -363,8 +370,8 @@ function player()
                 at(14, 10)
                 ink(WHITE)
                 write("press SPACE to play")
-                while key(KEY_SPACE) do vsync() end
-                while not key(KEY_SPACE) do vsync() end
+                while key(KEY_SPACE) do idle() end
+                while not key(KEY_SPACE) do idle() end
                 new_game()
             end
             safe = 90

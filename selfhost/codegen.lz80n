@@ -324,19 +324,7 @@ function otok(word t)
 end
 
 -- tpool[o..o+n) into the output, straight from its 8K pages
-function otext(word o, word n)
-    while n > 0 do
-        byte d = tpool[o]           -- (maps the page of o at $2000)
-        word k = 8192 - (o & 8191)
-        if k > n then k = n end
-        if k > 255 then k = 255 end
-        os_src = 0x2000 + (o & 8191)
-        os_n = byte(k)
-        os_run()
-        o += k
-        n -= k
-    end
-end
+byte ot_buf[256]          -- (the Agon: otext)
 
 function odec(word v)
     dec32(0, v)
@@ -570,23 +558,23 @@ const SK_CONST = 4
 const SK_FUNC = 5
 const SK_ASSET = 6          -- sid: the asset number
 
-const MAXSY = 8000
-far noinit byte sk[8000]           -- kind
-far noinit byte sty[8000]          -- type (function: return type, TY_NONE = none)
-far noinit word sname[8000]        -- name token (0: a hidden temporary)
-far noinit word sown[8000]         -- params / locals: the function symbol (0 = main)
-far noinit word sid[8000]          -- locals: number; constants: value (low word)
-far noinit word sv2[8000]          -- constants: value (high word); functions: node;
+const MAXSY = 1500    -- symbols (Agon: 1500)
+far noinit byte sk[MAXSY]           -- kind
+far noinit byte sty[MAXSY]          -- type (function: return type, TY_NONE = none)
+far noinit word sname[MAXSY]        -- name token (0: a hidden temporary)
+far noinit word sown[MAXSY]         -- params / locals: the function symbol (0 = main)
+far noinit word sid[MAXSY]          -- locals: number; constants: value (low word)
+far noinit word sv2[MAXSY]          -- constants: value (high word); functions: node;
                             -- global arrays: initializer list
-far noinit word slen[8000]         -- arrays: element count (0 = scalar), the first dimension
-far noinit byte sdim[8000]         -- arrays of more dimensions: the record of the others;
+far noinit word slen[MAXSY]         -- arrays: element count (0 = scalar), the first dimension
+far noinit byte sdim[MAXSY]         -- arrays of more dimensions: the record of the others;
                             -- functions: 1 = `interrupt frame`, 2 = `interrupt raster(slen)`
-far noinit byte sdead[8000]        -- out of scope
-far noinit byte snp[8000]          -- functions: number of parameters
-far noinit byte spage[8000]        -- far arrays: first 8K page (0 = not far)
-far noinit byte sbank[8000]        -- functions: code page (0 = resident)
-far noinit byte sstruct[8000]      -- methods: struct number + 1 (0 = a plain function)
-far noinit word snext[8000]        -- the previous symbol with the same name hash
+far noinit byte sdead[MAXSY]        -- out of scope
+far noinit byte snp[MAXSY]          -- functions: number of parameters
+far noinit byte spage[MAXSY]        -- far arrays: first 8K page (0 = not far)
+far noinit byte sbank[MAXSY]        -- functions: code page (0 = resident)
+far noinit byte sstruct[MAXSY]      -- methods: struct number + 1 (0 = a plain function)
+far noinit word snext[MAXSY]        -- the previous symbol with the same name hash
 far word shead[1024]        -- name hash -> the newest symbol
 word nsy = 0
 long resident_used = 0      -- estimated bytes of code and data so far (resident)
@@ -775,10 +763,10 @@ function jp(string how, word n)
 end
 
 -- string literals: zero-terminated s_N (print) and length-prefixed ps_N (values)
-const MAXSTR = 3000
-far noinit word strs[3000]
+const MAXSTR = 1500
+far noinit word strs[MAXSTR]
 word nstrs = 0
-far noinit word pstrs[3000]
+far noinit word pstrs[MAXSTR]
 word npstrs = 0
 
 function str_label(word tok) -> word
@@ -1501,21 +1489,9 @@ function store_sym(word s)
 end
 
 -- store the value pushed by push_val (type t) at the address in HL
-function store_at_hl(byte t)
-    oi("pop de")
-    oi("ld (hl),e")
-    if tsize(t) >= 2 then
-        oi("inc hl")
-        oi("ld (hl),d")
-    end
-    if tsize(t) == 4 then
-        oi("inc hl")
-        oi("pop de")
-        oi("ld (hl),e")
-        oi("inc hl")
-        oi("ld (hl),d")
-    end
-end
+-- the Agon: HL is the 24-bit address of a far element (its loads and
+-- stores take `.lil`)
+bool pl_far = false
 
 -- push the value of type t (HL / DE:HL)
 function push_val(byte t)
@@ -1582,8 +1558,8 @@ function is_hw(word e) -> byte
     return 0
 end
 
--- port[n] / nextreg[n] -> HL (a byte)
 function gen_hw_read(word e, byte hw)
+    if agon_hw(e) then return end
     gen(n2[e], 2, false)
     if hw == 2 then
         oi("ld b,h")
@@ -1601,6 +1577,7 @@ end
 
 -- port[n] = value / nextreg[n] = value (op: compound assignment - 1, or 255)
 function gen_hw_write(word target, word value, byte hw, byte op)
+    if hw >= 2 and agon_hw(target) then return end
     if op ~= 255 then
         gen_op_assign(op, target, value, TY_BYTE)
     else
@@ -1630,7 +1607,6 @@ function gen_hw_write(word target, word value, byte hw, byte op)
     oi("ld a,l")
     oi("out (c),a")
 end
-
 
 -- A far element is mapped into MMU slot 1 last (after the index).
 -- ---- arrays of more dimensions
@@ -1947,6 +1923,7 @@ function gen_place(word e)
     if failed then return end
     byte k = nk[e]
     pl_dv = 0
+    pl_far = false
     if k == E_NAME then
         if is_self(n1[e]) then
             o_ins_lab("ld hl,(", cur_fn + 1, ")")
@@ -1987,10 +1964,10 @@ function gen_place(word e)
         word fs = far_root(e)
         if fs ~= 0 then
             gen_far_off(e)
-            os("    ld a,")
-            odec(spage[fs])
+            os("    ld.lil de,far_")
+            otok(sname[fs])
             onl()
-            oi("call rt_far_map")
+            oi("call rt_far_addr")
         else
             gen(n2[e], 2, false)
             scale_n(word(stride))
@@ -1999,6 +1976,7 @@ function gen_place(word e)
             oi("pop de")
             oi("add hl,de")
         end
+        pl_far = fs ~= 0
         place_type(e)
         pl_ty = pt_ty
         pl_len = pt_len
@@ -2042,30 +2020,6 @@ function gen_place(word e)
         end
     end
     if fail_node(e) then msg("not a variable") end
-end
-
-
--- load the value at HL (element type t) into HL / DE:HL
-function load_at_hl(byte t)
-    if tsize(t) == 1 then
-        oi("ld a,(hl)")
-        extend_a(t)
-    elseif tsize(t) == 2 then
-        oi("ld a,(hl)")
-        oi("inc hl")
-        oi("ld h,(hl)")
-        oi("ld l,a")
-    else
-        oi("ld e,(hl)")
-        oi("inc hl")
-        oi("ld d,(hl)")
-        oi("inc hl")
-        oi("ld a,(hl)")
-        oi("inc hl")
-        oi("ld h,(hl)")
-        oi("ld l,a")
-        oi("ex de,hl")
-    end
 end
 
 -- operands: left -> DE, right -> HL, both at (w, sg) (16-bit)
@@ -2722,11 +2676,11 @@ function o_minmax(bool is_min, bool sg)
     label(keep)
 end
 
--- built-in functions with a value: true if e is one (its value in HL / DE:HL)
 function builtin_expr(word e, byte w) -> bool
     word name = n1[e]
     word a = n2[e]
     byte rt = TY_NONE
+    if agon_missing(e) then return true end
     if text_is(name, "image_width") or text_is(name, "image_height") then
         if not want_args(e, 1) then return true end
         if not const_eval(e) then
@@ -2901,7 +2855,7 @@ function builtin_expr(word e, byte w) -> bool
         rt = TY_WORD
     elseif text_is(name, "frames") then
         if not want_args(e, 0) then return true end
-        oi("ld hl,(rt_frames)")
+        oi("call rt_frames_get")
         rt = TY_WORD
     elseif text_is(name, "random") then
         if not want_args(e, 1) then return true end
@@ -2910,7 +2864,8 @@ function builtin_expr(word e, byte w) -> bool
         rt = TY_WORD
     elseif text_is(name, "kempston") then
         if not want_args(e, 0) then return true end
-        oi("in a,($1f)")
+        -- (the Agon: joystick port 1, the cursor keys and space)
+        oi("call rt_kempston")
         extend_a(TY_BYTE)
         rt = TY_BYTE
     elseif text_is(name, "any_key") then
@@ -2976,6 +2931,14 @@ end
 function builtin_stmt(word e) -> bool
     word name = n1[e]
     word a = n2[e]
+    if agon_missing(e) then return true end
+    -- the Agon has no border and one CPU speed: the argument is still
+    -- evaluated, nothing else happens
+    if (text_is(name, "border") or text_is(name, "cpu_speed")) then
+        if not want_args(e, 1) then return true end
+        gen(a, 1, false)
+        return true
+    end
     if text_isx(name, "s|prite_load") then
         if not want_args(e, 2) then return true end
         byte sa = asset_arg(nx[a], AK_PAT)
@@ -3346,6 +3309,7 @@ function elem_store(byte t, word d, word off, word item)
     push_val(t)
     o_ins_lab("ld hl,(", d, ")")
     add_off(off)
+    pl_far = false
     store_at_hl(t)
 end
 
@@ -3909,6 +3873,10 @@ function declare_asset(word it)
     tabw[W_AS_N + a] = 0
     tabw[W_AS_LENL + a] = 0
     tabw[W_AS_LENH + a] = 0
+    if nf[it] == 0 and (ext_is("pt3") or ext_is("wav")) then
+        asset_err(it, ".pt3 music and .wav samples are not available on the Agon yet")
+        return
+    end
     if nf[it] == 0 and ext_is("pt3") then
         -- rendered by assets.nex: its length and loop offset in a_NAME.inf
         tabb[B_AS_KIND + a] = AK_MUS
@@ -3959,7 +3927,8 @@ function declare_asset(word it)
             tabw[W_AS_H + a] = ai_hgt
             tabb[B_AS_RPP + a] = byte(rpp)
             ai_close()
-            if not asset_pages(it, a, (ai_hgt + rpp - 1) / rpp) then return end
+            -- (the Agon: the pixels after the program, in a VDP bitmap on
+            -- first use)
         end
     elseif ext_is("wav") then
         tabb[B_AS_KIND + a] = AK_WAV
@@ -4040,80 +4009,10 @@ function odec32(long v)
     end
 end
 
--- the descriptors and resident data of the assets
-function asset_data()
-    byte a = 0
-    while a < nassets do
-        o_asset(a)
-        os(":\n")
-        byte k = tabb[B_AS_KIND + a]
-        if k == AK_PAT then
-            os("    incbin \"")
-            o_asset(a)
-            os(".bin\"\n")
-        elseif k == AK_RAW then
-            os("    incbin \"")
-            otok(tabw[W_AS_PATH + a])
-            os("\"\n")
-        elseif k == AK_IMG then
-            os("    db ")
-            odec(tabb[B_AS_PAGE + a])
-            os("\n    dw ")
-            odec(tabw[W_AS_W + a])
-            os("\n    db ")
-            odec(tabw[W_AS_H + a])
-            ob(',')
-            odec(tabb[B_AS_RPP + a])
-            os("\n    incbin \"")
-            o_asset(a)
-            os(".msk\"\n")
-        elseif k == AK_MUS then
-            long lp = long(tabw[W_AS_H + a]) << 16 | long(tabw[W_AS_W + a])
-            os("    db ")
-            odec(tabb[B_AS_PAGE + a])
-            os("\n    dw ")
-            odec(word(8192 + lp % 8192))
-            os("\n    db ")
-            odec(word(tabb[B_AS_PAGE + a]) + word(lp / 8192))
-            onl()
-        else
-            os("    db ")
-            odec(tabb[B_AS_PAGE + a])
-            ob(',')
-            odec(tabb[B_AS_PRESC + a])
-            os("\n    dw ")
-            odec(tabw[W_AS_LENL + a])
-            os("\n    db ")
-            odec(tabw[W_AS_LENH + a] & 255)
-            onl()
-        end
-        a += 1
-    end
-end
-
 -- the initialised far arrays: their bytes in their pages
 word fd_cnt = 0             -- bytes written into the current page
 byte fd_page = 0
 byte fd_col = 0
-function fd_byte(byte b)
-    if fd_cnt == 8192 or fd_cnt == 0 then
-        if fd_cnt == 8192 then fd_page += 1 end
-        if fd_col ~= 0 then onl() end
-        os("    MMU 1 e, ")
-        odec(fd_page)
-        os("\n    ORG $2000\n")
-        fd_cnt = 0
-        fd_col = 0
-    end
-    if fd_col == 0 then os("    db ") else ob(',') end
-    odec(b)
-    fd_col += 1
-    if fd_col == 16 then
-        onl()
-        fd_col = 0
-    end
-    fd_cnt += 1
-end
 
 function far_data_out()
     word s = 1
@@ -4123,6 +4022,9 @@ function far_data_out()
             os("; far ")
             otok(sname[s])
             onl()
+            os("far_")
+            otok(sname[s])
+            os(":\n")
             fd_page = spage[s]
             fd_cnt = 0
             fd_col = 0
@@ -4160,48 +4062,6 @@ function far_data_out()
         s += 1
     end
 end
-
--- the 8K pages of the pictures and samples
-function asset_pages_out()
-    byte a = 0
-    while a < nassets do
-        byte k = tabb[B_AS_KIND + a]
-        if k == AK_IMG or k == AK_WAV or k == AK_MUS then
-            long total = long(tabw[W_AS_LENH + a]) << 16 | long(tabw[W_AS_LENL + a])
-            long per = 8192
-            if k == AK_IMG then
-                total = long(tabw[W_AS_W + a]) * tabw[W_AS_H + a]
-                per = long(tabw[W_AS_W + a]) * tabb[B_AS_RPP + a]
-            end
-            byte i = 0
-            while i < tabb[B_AS_NP + a] do
-                long off = long(i) * per
-                long n = total - off
-                if n > per then n = per end
-                if k == AK_IMG then
-                    os("; picture ")
-                elseif k == AK_MUS then
-                    os("; music ")
-                else
-                    os("; sample ")
-                end
-                otok(tabw[W_AS_NAME + a])
-                os("\n    MMU 1 e, ")
-                odec(tabb[B_AS_PAGE + a] + i)
-                os("\n    ORG $2000\n    incbin \"")
-                o_asset(a)
-                os(".bin\", ")
-                odec32(off)
-                os(", ")
-                odec32(n)
-                onl()
-                i += 1
-            end
-        end
-        a += 1
-    end
-end
-
 
 -- the body of function f (an `interrupt` keeps it in n2)
 function fn_body(word f) -> word
@@ -4243,62 +4103,6 @@ end
 
 -- the raster handlers, sorted by line, and the ISR entries (their lines
 -- plus line 192, where the frame tick runs)
-word irq_line[64]
-word irq_fn[64]
-byte nlines = 0
-word ent_line[65]
-word ent_fn[65]
-byte nentries = 0
-function irq_lines()
-    nlines = 0
-    word f = 1
-    while f <= nsy do
-        if sk[f] == SK_FUNC and sdim[f] == 2 and nlines < 64 then
-            -- insertion by line
-            byte j = nlines
-            while j > 0 and irq_line[j - 1] > slen[f] do
-                irq_line[j] = irq_line[j - 1]
-                irq_fn[j] = irq_fn[j - 1]
-                j -= 1
-            end
-            irq_line[j] = slen[f]
-            irq_fn[j] = f
-            nlines += 1
-        end
-        f += 1
-    end
-    nentries = 0
-    if nlines == 0 then return end
-    bool frame_done = false
-    byte i = 0
-    while i < nlines do
-        if not frame_done and irq_line[i] > 192 then
-            ent_line[nentries] = 192
-            ent_fn[nentries] = 0
-            nentries += 1
-            frame_done = true
-        end
-        if irq_line[i] == 192 then frame_done = true end
-        ent_line[nentries] = irq_line[i]
-        ent_fn[nentries] = irq_fn[i]
-        nentries += 1
-        i += 1
-    end
-    if not frame_done then
-        ent_line[nentries] = 192
-        ent_fn[nentries] = 0
-        nentries += 1
-    end
-end
-
--- the frame tick: the counter, the sound driver, samples, `interrupt frame`
-function isr_tick(word drv, word frame_h)
-    os("    ld hl,(rt_frames)\n    inc hl\n    ld (rt_frames),hl\n")
-    if drv ~= 0 then o_ins_lab("call ", drv, "") end
-    if uses_samples then oi("call rt_smp_tick") end
-    if uses_music then oi("call rt_mus_tick") end
-    if frame_h ~= 0 then o_ins_lab("call ", frame_h, "") end
-end
 
 function check_irq_sharing()
     word r = 1
@@ -4354,13 +4158,13 @@ end
 
 -- ---- call graph (for recursion)
 
-const MAXEDGE = 4000
-far noinit word eto[4000]          -- callee symbol
-far noinit word enext[4000]        -- next edge of the same caller
-far word efirst[8000]       -- first edge of a function symbol
+const MAXEDGE = 2500
+far noinit word eto[MAXEDGE]          -- callee symbol
+far noinit word enext[MAXEDGE]        -- next edge of the same caller
+far word efirst[MAXSY]       -- first edge of a function symbol
 word nedge = 0
 word seen_mark = 0
-far word seen_at[8000]
+far word seen_at[MAXSY]
 
 -- record the calls in the subtree of node n (a function's body) for f
 function add_edge(word f, word c)
@@ -4404,7 +4208,22 @@ function collect_calls(word f, word n)
         elseif k == S_VAR then
             collect_calls(f, n3[n])
             collect_calls(f, n4[n])
-        elseif k == S_ASSIGN or k == S_WHILE or k == S_ARM or k == S_IF then
+        elseif k == S_IF then
+            -- (as cg_if: only the arm a known condition takes)
+            word arm = n1[n]
+            byte c = 1
+            while arm ~= 0 and c == 1 do
+                c = const_cond(n1[arm])
+                if c == 2 then collect_calls(f, n2[arm]) end
+                arm = nx[arm]
+            end
+            if c == 0 then
+                collect_calls(f, n1[n])
+                collect_calls(f, n2[n])
+            elseif c == 1 then
+                collect_calls(f, n2[n])
+            end
+        elseif k == S_ASSIGN or k == S_WHILE or k == S_ARM then
             collect_calls(f, n1[n])
             collect_calls(f, n2[n])
         elseif k == S_FOR then
@@ -4422,7 +4241,7 @@ end
 -- sound driver and every function named in inline assembly (`f_name`) are
 -- the roots; the call graph gives the rest.
 
-far byte live_[8000]
+far byte live_[MAXSY]
 
 function is_idc(byte c) -> bool
     return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_'
@@ -4466,37 +4285,6 @@ end
 
 -- the first i in [i, e) with tpool[i] `f` or `r`, e if there is none (the
 -- bytes of each 8K page are scanned in assembly)
-word ar_p = 0
-word ar_n = 0
-function ar_next(word i, word e) -> word
-    while i < e do
-        byte d = tpool[i]           -- (maps the page of i at $2000)
-        word k = 8192 - (i & 8191)
-        if k > e - i then k = e - i end
-        ar_p = 0x2000 + (i & 8191)
-        ar_n = k
-        asm
-            ld hl,(g_ar_p)
-            ld bc,(g_ar_n)
-.l:
-            ld a,(hl)
-            cp 'f'
-            jr z,.f
-            cp 'r'
-            jr z,.f
-            inc hl
-            dec bc
-            ld a,b
-            or c
-            jr nz,.l
-.f:
-            ld (g_ar_n),bc
-        end
-        if ar_n ~= 0 then return i + (k - ar_n) end
-        i += k
-    end
-    return e
-end
 
 -- the functions named `f_name` in the inline assembly of node list n
 -- become live roots
@@ -4644,7 +4432,8 @@ function call_func(word e, word f, word alist)
         return
     end
     uses_recursion = true
-    os("    ld hl,")
+    -- (the Agon: SP is 24-bit)
+    os("    ld.lil hl,")
     ofr(cur_fn, false)
     ob('-')
     ofr(cur_fn, true)
@@ -4666,7 +4455,7 @@ function call_func(word e, word f, word alist)
     oi("ld (sh_ret),hl")
     oi("ld (sh_ret+2),de")
     oi("ld (sh_reta),a")
-    oi("ld hl,0")
+    oi("ld.lil hl,0")
     oi("add hl,sp")
     os("    ld de,")
     ofr(cur_fn, false)
@@ -4678,6 +4467,13 @@ function call_func(word e, word f, word alist)
     jp("jr z,", nz2)
     oi("ldir")
     label(nz2)
+    -- (a 16-bit block copy: SP moves by the frame size, 24-bit)
+    os("    ld.lil hl,")
+    ofr(cur_fn, true)
+    ob('-')
+    ofr(cur_fn, false)
+    onl()
+    oi("add hl,sp")
     oi("ld sp,hl")          -- HL = the first byte after the saved frame
     oi("ld hl,(sh_ret)")
     oi("ld de,(sh_ret+2)")
@@ -4769,7 +4565,6 @@ end
 
 bool pass_declare = false
 byte next_page = 28         -- next free 8K page (far arrays, code pages)
-byte first_page = 28        -- the first of them
 
 -- string variable s = value
 function assign_str_sym(word s, word value)
@@ -4902,6 +4697,7 @@ function declare_var(word s, bool top, bool far_)
                 end
                 o_ins_lab("ld de,", v, "")
                 oi("add hl,de")
+                pl_far = false
                 store_at_hl(ty)
             end
             i += 1
@@ -5038,9 +4834,72 @@ function branch_false(word cond, word n)
     jp("jp z,", n)
 end
 
+-- a condition known at compile time (e.g. `TARGET == TARGET_AGON`):
+-- 1 = false, 2 = true, 0 = not known
+function const_cond(word e) -> byte
+    byte k = nk[e]
+    if k == E_BOOL then return nf[e] + 1 end
+    if k == E_UNARY and nf[e] == 1 then
+        byte u = const_cond(n1[e])
+        if u == 0 then return 0 end
+        return 3 - u
+    end
+    if k ~= E_BINARY then return 0 end
+    byte op = nf[e]
+    if op == B_LAND or op == B_LOR then
+        byte l = const_cond(n1[e])
+        if l == 0 then return 0 end
+        byte r = const_cond(n2[e])
+        if r == 0 then return 0 end
+        if op == B_LAND then
+            if l == 2 and r == 2 then return 2 end
+            return 1
+        end
+        if l == 2 or r == 2 then return 2 end
+        return 1
+    end
+    if op < B_EQ or op > B_GE then return 0 end
+    if not const_eval(n1[e]) then return 0 end
+    long x = cv
+    if not const_eval(n2[e]) then return 0 end
+    bool t = false
+    if op == B_EQ then
+        t = x == cv
+    elseif op == B_NE then
+        t = x ~= cv
+    elseif op == B_LT then
+        t = x < cv
+    elseif op == B_LE then
+        t = x <= cv
+    elseif op == B_GT then
+        t = x > cv
+    else
+        t = x >= cv
+    end
+    if t then return 2 end
+    return 1
+end
+
 function cg_if(word s)
-    word done = new_label()
+    -- only the arm a known condition takes is compiled, so the others may
+    -- use what this target lacks
     word arm = n1[s]
+    bool known = true
+    while arm ~= 0 and known do
+        byte c = const_cond(n1[arm])
+        if c == 2 then
+            cg_block(n2[arm])
+            return
+        end
+        if c == 0 then known = false end
+        arm = nx[arm]
+    end
+    if known then
+        if nf[s] ~= 0 then cg_block(n2[s]) end
+        return
+    end
+    word done = new_label()
+    arm = n1[s]
     while arm ~= 0 and not failed do
         word next_arm = new_label()
         branch_false(n1[arm], next_arm)
@@ -5383,126 +5242,14 @@ end
 -- ---- code banking
 
 const RESIDENT_LIMIT = 30500
-const RUNTIME_SIZE = 3600   -- startup + runtime + font (measured: 3263)
-const LONG_SIZE = 1100      -- the 32-bit routines (measured: about 1000)
 const PAGE_CAP = 7600
 byte cur_page = 0           -- code page being filled (0 = none)
 long page_used = 0
 
--- estimated bytes of the data of the globals (first pass)
-function global_data() -> word
-    word total = 0
-    word s = 1
-    while s <= nsy do
-        if sk[s] == SK_GLOBAL and spage[s] == 0 then
-            word n = sym_total(s)
-            if n == 0 then n = 1 end
-            total += n * tstore(sty[s])
-        end
-        if sk[s] == SK_PARAM then
-            if sty[s] == TY_STR or is_struct(sty[s]) then total += 2 else total += tsize(sty[s]) end
-        end
-        if sk[s] == SK_FUNC and (sty[s] == TY_STR or is_struct(sty[s])) then total += tstore(sty[s]) end
-        s += 1
-    end
-    byte k = 0
-    while k < nstructs do
-        total += tabw[W_ST_SIZE + k]
-        k += 1
-    end
-    k = 0
-    while k < nassets do
-        total += tabw[W_AS_LENL + k] + 6
-        if tabb[B_AS_KIND + k] == AK_WAV or tabb[B_AS_KIND + k] == AK_MUS then total -= tabw[W_AS_LENL + k] end
-        k += 1
-    end
-    return total
-end
-
--- bytes of resident data the code will need besides the globals: locals,
--- loop variables, string temporaries and literals (from the whole tree,
--- before any function is placed; generous rather than short)
-function data_reserve() -> long
-    -- top-level declarations (globals: counted apart; far data is paged)
-    -- are marked with bit 1 of nf for the time of the count
-    word it = prog_first
-    while it ~= 0 do
-        if nk[it] == S_VAR then nf[it] = nf[it] | 2 end
-        if nk[it] == S_FAR then nf[n1[it]] = nf[n1[it]] | 2 end
-        it = nx[it]
-    end
-    long total = 0
-    word n = 1
-    while n <= nnodes do
-        byte k = nk[n]
-        if k == S_VAR and nf[n] == 0 then
-            byte t = TY_WORD
-            if n1[n] ~= 0 then t = type_of(n1[n]) end
-            if t == TY_BAD then t = TY_WORD end
-            long cnt = 1
-            word size = n3[n]
-            if size ~= 0 and decl_dims(n, size, n4[n]) then cnt = long(dd_n) * dd_inner end
-            total += cnt * tstore(t)
-        elseif k == S_FOR then
-            total += 4
-        elseif k == E_BINARY and nf[n] == B_CONCAT then
-            total += 65
-        elseif k == E_CALL and (text_is(n1[n], "chr") or text_is(n1[n], "str") or text_is(n1[n], "sub") or text_is(n1[n], "upper") or text_is(n1[n], "lower") or text_is(n1[n], "find")) then
-            total += 65
-        elseif k == E_CALL and struct_by_name(n1[n]) ~= 255 then
-            total += tabw[W_ST_SIZE + (struct_by_name(n1[n]))] + 2
-        elseif k == E_LIST then
-            total += 2
-        elseif k == E_STR then
-            total += tlen_(n1[n]) + 2
-        end
-        n += 1
-    end
-    it = prog_first
-    while it ~= 0 do
-        if nk[it] == S_VAR then nf[it] = nf[it] & 1 end
-        if nk[it] == S_FAR then nf[n1[it]] = nf[n1[it]] & 1 end
-        it = nx[it]
-    end
-    return total
-end
-
 -- ---- a main program too large to be resident: its statements in chunks
 -- of code pages, called in order from a resident list of calls
 
-const MAXMST = 2000
-far noinit word mst_pl[2000]       -- main.tmp offset of statement i (low, high word)
-far noinit word mst_ph[2000]
-far noinit word mst_cost[2000]     -- its estimated size
-
-function mst_pos(word i) -> long
-    return long(mst_ph[i]) << 16 | long(mst_pl[i])
-end
-word nmst = 0
-
--- copy n bytes of a file from offset `at`
-function ocopy_range(string name, long at, long n)
-    byte h = file_open(name, FILE_READ)
-    if h == FILE_ERROR then
-        if fail_at(0, 0) then
-            msg("cannot open ")
-            msg(name)
-        end
-        return
-    end
-    file_seek(h, at)
-    flush()
-    while n > 0 do
-        word want = 256
-        if n < 256 then want = word(n) end
-        word got = file_read(h, addr(obuf), want)
-        if got == 0 then break end
-        file_write(cur_h, addr(obuf), got)
-        n -= got
-    end
-    file_close(h)
-    lcn = 0
-end
+const MAXMST = 1000
 
 -- room for est bytes in a code page: cur_page (a new one when needed)
 function code_page_for(long est)
@@ -5520,58 +5267,6 @@ function code_page_for(long est)
     end
     page_used += est
 end
-
-function main_chunks(long mend)
-    word i = 0
-    word chunk = 0
-    word stubs_from = 0
-    while i < nmst and not failed do
-        -- statements i .. j-1 into one chunk
-        long est = mst_cost[i] + 16
-        if est > PAGE_CAP then
-            if fail_at(0, 0) then msg("not supported by the self-hosted compiler yet: a statement of the main program larger than an 8K code page (move code into functions)") end
-            return
-        end
-        word j = i + 1
-        while j < nmst and est + mst_cost[j] <= PAGE_CAP do
-            est += mst_cost[j]
-            j += 1
-        end
-        long e = mend
-        if j < nmst then e = mst_pos(j) end
-        code_page_for(est)
-        os("    call __mc_")
-        odec(chunk)
-        onl()
-        resident_used += 3
-        to_file(bankh)
-        os("__mc_")
-        odec(chunk)
-        os("_bank:\n")
-        ocopy_range("main.tmp", mst_pos(i), e - mst_pos(i))
-        oi("ret")
-        to_file(outh)
-        mc_page[chunk] = cur_page
-        chunk += 1
-        i = j
-    end
-    oi("jp __main_end")
-    -- the stubs
-    word c = 0
-    while c < chunk do
-        os("__mc_")
-        odec(c)
-        os(":\n    ld hl,__mc_")
-        odec(c)
-        os("_bank\n    ld a,")
-        odec(mc_page[c])
-        os("\n    jp rt_bcall\n")
-        resident_used += 8
-        c += 1
-    end
-    onl()
-end
-far byte mc_page[2000]
 
 -- the code of one function: into fn.tmp, then resident or into a code page
 function gen_function(word f)
@@ -5592,6 +5287,7 @@ function gen_function(word f)
     if failed then return end
     -- interrupt handlers stay resident
     bool bank = resident_used + est > RESIDENT_LIMIT and sdim[f] == 0
+    bank = false     -- (24-bit code: no pages)
     os("; function ")
     o_fnname(f)
     onl()
@@ -5703,218 +5399,7 @@ function out_literal(word t)
     end
 end
 
--- does the program use the 320x256 / 640x256 mode (Layer 2 320x256 / 640x256 buffers take
--- the pages up to 35)?
-function uses_l2_hires() -> bool
-    word t = 1
-    while t < ntok do
-        if tk[t] == T_IDENT and text_isx(t, "l|ayer2_mode") then return true end
-        t += 1
-    end
-    return false
-end
-
-long est_globals = 0
-long est_reserve = 0
-
-function generate()
-    if uses_l2_hires() then next_page = 36 end
-    first_page = next_page
-    declare_all()
-    if failed then return end
-    est_globals = global_data()
-    est_reserve = data_reserve()
-    resident_used = RUNTIME_SIZE + LONG_SIZE + est_globals + est_reserve + 500
-    -- the runtime parts for pictures (measured: about 450 bytes), samples
-    -- (390) and notes (240)
-    byte ka = 0
-    bool img_ = false
-    bool wav_ = false
-    while ka < nassets do
-        if tabb[B_AS_KIND + ka] == AK_IMG then img_ = true end
-        if tabb[B_AS_KIND + ka] == AK_WAV then wav_ = true end
-        if tabb[B_AS_KIND + ka] == AK_MUS then resident_used += 400 end
-        ka += 1
-    end
-    if img_ then resident_used += 500 end
-    if wav_ then resident_used += 450 end
-    word tn = 1
-    while tn < ntok do
-        if tk[tn] == T_IDENT and text_is(tn, "note_period") then
-            resident_used += 260
-            break
-        end
-        tn += 1
-    end
-    to_file(outh)
-    os("; Generated by codegen.lz80n (self-hosted LZ80N compiler)\n")
-    oi("OPT --zxnext")
-    oi("DEVICE ZXSPECTRUMNEXT")
-    oi("ORG $8000")
-    onl()
-    -- the runtime and the font, assembled by the export (rt_core.bin at
-    -- $8000) and their labels (rt_core.sym: EQUs): the assembler does not
-    -- go through them on every compile
-    oi("incbin \"lib/rt_core.bin\"")
-    ocopy("lib/rt_core.sym")
-    ocopy("lib/rt_start.asm")
-    irq_lines()
-    if nlines > 0 then
-        os("    ; raster interrupts: ULA interrupt off, line interrupt at ")
-        odec(irq_line[0])
-        os("\n    nextreg $23,")
-        odec(irq_line[0] & 255)
-        os("\n    nextreg $22,")
-        odec(6 | (irq_line[0] >> 8))
-        onl()
-    end
-    oi("ei")
-    os("\n; ---- main program ----\n")
-    if far_arr_pages > 0 then oi("call rt_far_zero") end
-    byte far_end = next_page     -- far data and assets end here, code pages follow
-    -- the main program into main.tmp first, statement by statement (the
-    -- positions and estimated sizes kept): resident if it fits, else in
-    -- chunks in code pages
-    to_file(0)
-    byte mh = file_open("main.tmp", FILE_WRITE)
-    to_file(mh)
-    nmst = 0
-    long cost0 = cost_out
-    word it = prog_first
-    while it ~= 0 and not failed do
-        byte k = nk[it]
-        if k ~= I_FUNC and k ~= I_STRUCT and k ~= S_ASSET and k ~= I_INTERRUPT then
-            long c0 = cost_out
-            flush()
-            if nmst < MAXMST then
-                long mp = file_pos(mh)
-                mst_pl[nmst] = word(mp)
-                mst_ph[nmst] = word(mp >> 16)
-                mst_cost[nmst] = 0
-                nmst += 1
-            end
-            if k == S_VAR then declare_var(it, true, false) else cg_stmt(it) end
-            mst_cost[nmst - 1] = word(long(mst_cost[nmst - 1]) + (cost_out - c0))
-        end
-        it = nx[it]
-    end
-    flush()
-    long mend = file_pos(mh)
-    to_file(outh)
-    file_close(mh)
-    if failed then return end
-    long main_cost = cost_out - cost0
-    if resident_used + main_cost <= RESIDENT_LIMIT then
-        resident_used += main_cost
-        ocopy("main.tmp")
-        oi("jp __main_end")
-        onl()
-    else
-        main_chunks(mend)
-        if failed then return end
-    end
-    if resident_used > RESIDENT_LIMIT then
-        if fail_at(0, 0) then
-            msg("not supported by the self-hosted compiler yet: a program this large (resident estimate: globals ")
-            msg_dec(0, word(est_globals))
-            msg(", other data ")
-            msg_dec(0, word(est_reserve))
-            msg(")")
-        end
-        return
-    end
-    mark_live()
-    word f = 1
-    while f <= nsy and not failed do
-        if sk[f] == SK_FUNC and live_[f] ~= 0 then gen_function(f) end
-        f += 1
-    end
-    if failed then return end
-    if cur_page ~= 0 then ocopy("lib/rt_banked.asm") end
-    if uses_long then ocopy("lib/rt_long.asm") end
-    bool any_img = false
-    byte ai = 0
-    while ai < nassets do
-        if tabb[B_AS_KIND + ai] == AK_IMG then any_img = true end
-        ai += 1
-    end
-    if any_img then ocopy("lib/rt_images.asm") end
-    if uses_samples then ocopy("lib/rt_samples.asm") end
-    if uses_notes then ocopy("lib/rt_notes.asm") end
-    if uses_music then ocopy("lib/rt_music.asm") end
-    if uses_trig then ocopy("lib/rt_trig.asm") end
-    -- the background driver of the sound module
-    word drv = 0
-    word df = 1
-    while df <= nsy do
-        if sk[df] == SK_FUNC and sstruct[df] == 0 and text_isx(sname[df], "s|ound_tick") then drv = df end
-        df += 1
-    end
-    -- slot 1 (far data, pictures) and the code page may be remapped by the
-    -- drivers the handler calls
-    bool slot1 = far_end > first_page
-    bool banked = cur_page ~= 0
-    os("\n; ---- interrupt service routine ----\n")
-    word frame_h = 0
-    word fi = 1
-    while fi <= nsy do
-        if sk[fi] == SK_FUNC and sdim[fi] == 1 then frame_h = fi end
-        fi += 1
-    end
-    -- 32-bit code and recursion keep values in the shadow registers
-    bool shadow = (uses_long or uses_recursion) and (frame_h ~= 0 or nlines > 0)
-    os("__isr:\n    push af\n    push bc\n    push de\n    push hl\n")
-    if shadow then os("    exx\n    push bc\n    push de\n    push hl\n    exx\n    ex af,af'\n    push af\n    ex af,af'\n") end
-    if slot1 then os("    ld a,(rt_farpage)\n    push af\n") end
-    if banked then os("    ld a,(rt_codepage)\n    push af\n    ld a,(rt_bret)\n    push af\n") end
-    if nlines == 0 then
-        isr_tick(drv, frame_h)
-    else
-        -- the entries: the handler lines and line 192 (the frame), sorted
-        oi("ld a,(rt_irq_idx)")
-        byte i = 0
-        while i < nentries do
-            os(".e")
-            odec(i)
-            os(":\n")
-            if i + 1 < nentries then
-                os("    cp ")
-                odec(i)
-                os("\n    jr nz,.e")
-                odec(i + 1)
-                onl()
-            end
-            if ent_line[i] == 192 then isr_tick(drv, frame_h) end
-            if ent_fn[i] ~= 0 then o_ins_lab("call ", ent_fn[i], "") end
-            byte nxt = i + 1
-            if nxt == nentries then nxt = 0 end
-            os("    ld a,")
-            odec(nxt)
-            os("\n    ld de,")
-            odec(ent_line[nxt])
-            os("\n    jp .set\n")
-            i += 1
-        end
-        os(".set:\n    ld (rt_irq_idx),a\n    ld a,e\n    nextreg $23,a\n    ld a,d\n    and 1\n    or %00000110\n    nextreg $22,a\n")
-    end
-    if banked then os("    pop af\n    ld (rt_bret),a\n    pop af\n    ld (rt_codepage),a\n    nextreg $52,a\n") end
-    if slot1 then os("    pop af\n    ld (rt_farpage),a\n    nextreg $51,a\n") end
-    if shadow then os("    ex af,af'\n    pop af\n    ex af,af'\n    exx\n    pop hl\n    pop de\n    pop bc\n    exx\n") end
-    os("    pop hl\n    pop de\n    pop bc\n    pop af\n    ei\n    reti\n")
-    if far_arr_pages > 0 then
-        os("; clear the far pages at startup\nrt_far_zero:\n    ld hl,rt_far_zero_tab\n.p:\n    ld a,(hl)\n    or a\n    ret z\n")
-        os("    push hl\n    ld (rt_farpage),a\n    nextreg $51,a\n    xor a\n    ld de,$2000\n    ld bc,8192\n")
-        os("    call rt_dma_fill\n    pop hl\n    inc hl\n    jr .p\nrt_far_zero_tab: db ")
-        byte p = first_page
-        while p < far_end do
-            if tabb[B_PASSET + p] == 0 then
-                odec(p)
-                ob(',')
-            end
-            p += 1
-        end
-        os("0\n")
-    end
+function data_part()
     os("\n; ---- data ----\n")
     word i = 0
     while i < nstrs do
@@ -5981,29 +5466,369 @@ function generate()
         end
         fn_ += 1
     end
-    os("\n; resident estimate: ")
-    dec32(word(resident_used >> 16), word(resident_used))
-    while ndig > 0 do
-        ndig -= 1
-        ob(digits[ndig])
-    end
-    os("\n__program_end:\n")
-    oi("ASSERT __program_end <= $FD00, \"main program and data too large\"")
-    onl()
-    -- the far data, pictures and samples, the banked functions
-    far_data_out()
-    asset_pages_out()
-    to_file(0)
-    file_close(bankh)
-    to_file(outh)
-    ocopy("bank.asm")
-    onl()
-    oi("SAVENEX OPEN \"out.nex\", __start, $FDFD")
-    oi("SAVENEX CORE 3,0,0")
-    oi("SAVENEX CFG 0")
-    oi("SAVENEX AUTO")
-    oi("SAVENEX CLOSE")
 end
+
+-- ---------------------------------------------------------------- the targets
+
+function otext(word o, word n)
+    while n > 0 do
+        word k = 8192 - (o & 8191)
+        if k > n then k = n end
+        if k > 255 then k = 255 end
+        byte j = 0
+        while j < byte(k) do
+            ot_buf[j] = tpool[o + j]
+            j += 1
+        end
+        os_src = addr(ot_buf)
+        os_n = byte(k)
+        os_run()
+        o += k
+        n -= k
+    end
+end
+
+function store_at_hl(byte t)
+    if pl_far then
+        oi("pop de")
+        oi("ld.lil (hl),e")
+        if tsize(t) >= 2 then
+            oi("inc.lil hl")
+            oi("ld.lil (hl),d")
+        end
+        if tsize(t) == 4 then
+            oi("inc.lil hl")
+            oi("pop de")
+            oi("ld.lil (hl),e")
+            oi("inc.lil hl")
+            oi("ld.lil (hl),d")
+        end
+        return
+    end
+    oi("pop de")
+    oi("ld (hl),e")
+    if tsize(t) >= 2 then
+        oi("inc hl")
+        oi("ld (hl),d")
+    end
+    if tsize(t) == 4 then
+        oi("inc hl")
+        oi("pop de")
+        oi("ld (hl),e")
+        oi("inc hl")
+        oi("ld (hl),d")
+    end
+end
+
+-- port[n] / nextreg[n] -> HL (a byte)
+-- the Agon has none of the Next's registers and ports
+function agon_hw(word e) -> bool
+    if fail_node(e) then msg("`nextreg[...]` and `port[...]` are ZX Spectrum Next hardware: not available on the Agon") end
+    return true
+end
+
+-- load the value at HL (element type t) into HL / DE:HL
+function load_at_hl(byte t)
+    if pl_far then
+        oi("ld.lil a,(hl)")
+        if tsize(t) == 1 then
+            extend_a(t)
+            return
+        end
+        oi("inc.lil hl")
+        if tsize(t) == 2 then
+            oi("ld.lil h,(hl)")
+            oi("ld l,a")
+            return
+        end
+        oi("ld e,a")
+        oi("ld.lil d,(hl)")
+        oi("inc.lil hl")
+        oi("ld.lil a,(hl)")
+        oi("inc.lil hl")
+        oi("ld.lil h,(hl)")
+        oi("ld l,a")
+        oi("ex de,hl")
+        return
+    end
+    if tsize(t) == 1 then
+        oi("ld a,(hl)")
+        extend_a(t)
+    elseif tsize(t) == 2 then
+        oi("ld a,(hl)")
+        oi("inc hl")
+        oi("ld h,(hl)")
+        oi("ld l,a")
+    else
+        oi("ld e,(hl)")
+        oi("inc hl")
+        oi("ld d,(hl)")
+        oi("inc hl")
+        oi("ld a,(hl)")
+        oi("inc hl")
+        oi("ld h,(hl)")
+        oi("ld l,a")
+        oi("ex de,hl")
+    end
+end
+
+-- built-in functions with a value: true if e is one (its value in HL / DE:HL)
+-- built-ins the Agon does not have (yet)
+function agon_missing(word e) -> bool
+    word name = n1[e]
+    if text_is(name, "sample_play") or text_is(name, "sample_loop") or text_is(name, "sample_playing") or text_is(name, "sample_stop") or text_is(name, "music_play") or text_is(name, "music_once") or text_is(name, "music_playing") or text_is(name, "music_stop") then
+        if fail_node(e) then
+            msg("`")
+            msg_text(name)
+            msg("` is not available on the Agon (yet)")
+        end
+        return true
+    end
+    return false
+end
+
+-- the descriptors and resident data of the assets
+function asset_data()
+    asset_data_agon()
+end
+
+-- the Agon: patterns (.png and .spr converted to RGBA2222 by assets.bin),
+-- other files as they are, the descriptors of the pictures (loaded, the
+-- VDP buffer, width, height, the pixels, their length)
+function asset_data_agon()
+    byte a = 0
+    while a < nassets do
+        o_asset(a)
+        os(":\n")
+        byte k = tabb[B_AS_KIND + a]
+        if k == AK_IMG then
+            os("    db 0\n    dw ")
+            odec(0x5000 + a)
+            ob(',')
+            odec(tabw[W_AS_W + a])
+            ob(',')
+            odec(tabw[W_AS_H + a])
+            os("\n    dl ")
+            o_asset(a)
+            os("_px\n    dl ")
+            odec32(long(tabw[W_AS_W + a]) * tabw[W_AS_H + a])
+            onl()
+        else
+            os("    incbin \"")
+            if k == AK_PAT or tabw[W_AS_N + a] ~= 0 then
+                o_asset(a)
+                os(".bin")
+            else
+                otok(tabw[W_AS_PATH + a])
+            end
+            os("\"\n")
+        end
+        a += 1
+    end
+end
+
+-- the Agon: the pixels of the pictures, after the code
+function asset_pixels()
+    byte a = 0
+    while a < nassets do
+        if tabb[B_AS_KIND + a] == AK_IMG then
+            o_asset(a)
+            os("_px:\n    incbin \"")
+            o_asset(a)
+            os(".bin\"\n")
+        end
+        a += 1
+    end
+end
+
+function fd_byte(byte b)
+    if fd_col == 0 then os("    db ") else ob(',') end
+    odec(b)
+    fd_col += 1
+    if fd_col == 16 then
+        onl()
+        fd_col = 0
+    end
+    fd_cnt += 1
+end
+
+function ar_next(word i, word e) -> word
+    while i < e do
+        byte c = tpool[i]
+        if c == 'f' or c == 'r' then return i end
+        i += 1
+    end
+    return e
+end
+
+-- is there an identifier token with this text (`|` ignored)?
+function has_ident(string s) -> bool
+    word t = 1
+    while t < ntok do
+        if tk[t] == T_IDENT and text_isx(t, s) then return true end
+        t += 1
+    end
+    return false
+end
+
+-- does an asm body contain s?
+function asm_has(string s) -> bool
+    byte n = len(s)
+    word t = 1
+    while t < ntok do
+        if tk[t] == T_ASM_BODY then
+            word o = toff_(t)
+            word e = o + tlen_(t)
+            while o + n <= e do
+                byte j = 0
+                while j < n and tpool[o + j] == asc(s, j) do j += 1 end
+                if j == n then return true end
+                o += 1
+            end
+        end
+        t += 1
+    end
+    return false
+end
+
+-- the far arrays without values: after the program (`noinit` ones are not
+-- cleared at the start)
+function far_bss(bool clear)
+    long off = 0
+    word s = 1
+    while s <= nsy do
+        if sk[s] == SK_GLOBAL and spage[s] ~= 0 and sv2[s] == 0 then
+            long n = long(sym_total(s)) * tstore(sty[s])
+            if clear then
+                if tabb[B_PASSET + spage[s]] == 0 then
+                    os("    ld.lil hl,far_")
+                    otok(sname[s])
+                    os("\n    ld.lil bc,")
+                    odec32(n)
+                    os("\n    call rt_zero24\n")
+                end
+            else
+                os("far_")
+                otok(sname[s])
+                os(" equ __program_end + ")
+                odec32(off)
+                onl()
+            end
+            off += n
+        end
+        s += 1
+    end
+    if not clear then
+        os("    ASSERT __program_end + ")
+        odec32(off)
+        os(" <= $0AF000, \"the program and its far arrays need more than the Agon's 444K of memory\"\n")
+    end
+end
+
+-- The Agon: a MOS executable in ADL mode at $040000 (the layout of
+-- compiler/src/codegen.rs finish_agon): the startup code and the runtime,
+-- the data and the stack in the 64K segment from $040000, then the code,
+-- the far data. The code is made first (code.tmp): the data it needs is
+-- known after it.
+function generate_agon()
+    declare_all()
+    if failed then return end
+    word frame_h = 0
+    word fi = 1
+    while fi <= nsy do
+        if sk[fi] == SK_FUNC and sdim[fi] == 1 then frame_h = fi end
+        fi += 1
+    end
+    byte real_out = outh
+    byte ch = file_open("code.tmp", FILE_WRITE)
+    outh = ch
+    to_file(outh)
+    os("\n; ---- main program ----\n__main:\n")
+    far_bss(true)
+    if frame_h ~= 0 then oi("call rt_irq_install") end
+    word it = prog_first
+    while it ~= 0 and not failed do
+        byte k = nk[it]
+        if k ~= I_FUNC and k ~= I_STRUCT and k ~= S_ASSET and k ~= I_INTERRUPT then
+            if k == S_VAR then declare_var(it, true, false) else cg_stmt(it) end
+        end
+        it = nx[it]
+    end
+    oi("jp __main_end")
+    onl()
+    mark_live()
+    word f = 1
+    while f <= nsy and not failed do
+        if sk[f] == SK_FUNC and live_[f] ~= 0 then gen_function(f) end
+        f += 1
+    end
+    flush()
+    to_file(0)
+    file_close(ch)
+    outh = real_out
+    to_file(outh)
+    if failed then return end
+    os("; Generated by codegen.lz80n (self-hosted LZ80N compiler, Agon)\n")
+    oi("DEVICE AGON")
+    oi("ORG $040000")
+    bool flips = has_ident("l|ayer2_flip")
+    bool uses_spr = asm_has("rt_spr_") or has_ident("s|prite_load")
+    bool pictures = has_ident("d|raw_image") or has_ident("d|raw_image_part")
+    bool sound = has_ident("ay_write")
+    os("RT_L2_DBL equ ")
+    if flips then os("1\n") else os("0\n") end
+    ocopy("lib/rt_start.asm")
+    ocopy("lib/rt_lib.asm")
+    if uses_spr then
+        ocopy("lib/rt_spr.asm")
+        os("rt_spr_hook:\n    jp rt_spr_remode\n")
+    else
+        os("rt_spr_hook:\n    ret\n")
+    end
+    if pictures then ocopy("lib/rt_img.asm") end
+    if sound then ocopy("lib/rt_snd.asm") end
+    -- the sound module's driver runs from vsync
+    word drv = 0
+    word df = 1
+    while df <= nsy do
+        if sk[df] == SK_FUNC and sstruct[df] == 0 and text_isx(sname[df], "s|ound_tick") then drv = df end
+        df += 1
+    end
+    if sound and drv ~= 0 then
+        os("rt_snd_hook:\n    jp rt_snd_run\nrt_snd_tick:\n")
+        o_ins_lab("jp ", drv, "")
+    else
+        os("rt_snd_hook:\n    ret\n")
+    end
+    if frame_h ~= 0 then
+        ocopy("lib/rt_irq.asm")
+        o_ins_lab("call ", frame_h, "")
+        oi("jp rt_isr_end")
+    else
+        os("rt_irq_restore:\n    ret\n")
+    end
+    if uses_recursion then ocopy("lib/rt_rec.asm") end
+    if uses_long then ocopy("lib/rt_long.asm") end
+    if uses_notes then ocopy("lib/rt_notes.asm") end
+    if uses_trig then ocopy("lib/rt_trig.asm") end
+    ocopy("lib/rt_data.asm")
+    if flips then ocopy("lib/rt_tsh.asm") else ocopy("lib/rt_tshn.asm") end
+    if uses_spr then ocopy("lib/rt_sprd.asm") end
+    if sound then ocopy("lib/rt_sndd.asm") end
+    if pictures then ocopy("lib/rt_imgd.asm") end
+    data_part()
+    ocopy("lib/rt_stack.asm")
+    ocopy("code.tmp")
+    far_data_out()
+    asset_pixels()
+    os("\n__program_end:\n")
+    far_bss(false)
+end
+
+function generate()
+    generate_agon()
+end
+
 
 -- ---------------------------------------------------------------- main
 
@@ -6023,6 +5848,7 @@ if load_tokens() then
         flush()
         file_close(outh)
         file_delete("bank.asm")
+        file_delete("code.tmp")
         file_delete("fn.tmp")
         file_delete("main.tmp")
     end
@@ -6070,7 +5896,7 @@ if load_tokens() then
         log_end()
         -- back to the IDE when it started the compiler
         if file_exists("ide.on") then
-            log_exec("ide.nex")
+            log_exec(stage("ide"))
         end
     else
         log_s("codegen: ")
@@ -6080,7 +5906,7 @@ if load_tokens() then
         log_end()
         -- the next stage (lexer -> [assets ->] codegen -> asm)
         if file_exists("chain.on") then
-            log_exec("asm.nex")
+            log_exec(stage("asm"))
         end
     end
 end

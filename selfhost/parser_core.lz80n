@@ -179,17 +179,20 @@ const B_LOR = 18
 
 -- ---------------------------------------------------------------- tokens
 
-const MAX_TOKENS = 48000
-far noinit byte tk[48000]          -- kind
+-- The limits: the Agon has 444K for a stage and its tables, the Next 2M
+const MAX_TOKENS = 8000   -- (Agon: 8000)
+const POOL_MAX = 12000     -- names and texts (Agon: 12000)
+const MAX_IDENTS = 2000     -- different names (Agon: 2000)
+far noinit byte tk[MAX_TOKENS]          -- kind
 -- (words as two byte arrays: a far array holds at most 64K bytes, so a
 -- word array at most 32767 elements)
-far noinit byte tl_lo[48000]       -- line
-far noinit byte tl_hi[48000]
-far noinit byte tc_[48000]         -- column (at most 255)
-far noinit byte to_lo[48000]       -- text: offset in tpool (numbers: their 4 bytes there)
-far noinit byte to_hi[48000]
-far noinit byte tn_lo[48000]       -- text: length
-far noinit byte tn_hi[48000]
+far noinit byte tl_lo[MAX_TOKENS]       -- line
+far noinit byte tl_hi[MAX_TOKENS]
+far noinit byte tc_[MAX_TOKENS]         -- column (at most 255)
+far noinit byte to_lo[MAX_TOKENS]       -- text: offset in tpool (numbers: their 4 bytes there)
+far noinit byte to_hi[MAX_TOKENS]
+far noinit byte tn_lo[MAX_TOKENS]       -- text: length
+far noinit byte tn_hi[MAX_TOKENS]
 
 function tlno(word t) -> word
     return word(tl_hi[t]) << 8 | tl_lo[t]
@@ -222,12 +225,12 @@ function tval_hi(word t) -> word
     word o = toff_(t)
     return word(tpool[o + 2]) | word(tpool[o + 3]) << 8
 end
-far noinit byte tpool[60000]
+far noinit byte tpool[POOL_MAX]
 -- identifiers are interned: equal names share their text (and offset)
 far word ihead[4096]
-far noinit word ioff[8000]
-far noinit word ilen[8000]
-far noinit word inext[8000]
+far noinit word ioff[MAX_IDENTS]
+far noinit word ilen[MAX_IDENTS]
+far noinit word inext[MAX_IDENTS]
 word nint = 0
 word ntok = 1                -- token 0 is unused: 0 means "none"
 word pool_len = 0
@@ -256,91 +259,16 @@ function in_byte() -> byte
     return c
 end
 
--- n bytes of the input into tpool[at..] (the ones below 60000); their hash
+-- n bytes of the input into tpool[at..] (the ones below POOL_MAX); their hash
 -- (h = h * 31 + c) in pc_hash. In steps: the bytes of the input block that
 -- fall in one 8K page of tpool are copied in assembly.
 word pc_hash = 0
-word pc_src = 0
-word pc_dst = 0
-word pc_n = 0
-byte pc_st = 0
 byte pc_hh = 0              -- 1: hash the bytes (identifiers), 0: only copy them
-function pool_copy(word dst, word n)
-    pc_hash = 0
-    while n > 0 do
-        if ib_pos >= ib_len then
-            in_fill()
-            if eof_in then return end
-        end
-        word k = ib_len - ib_pos
-        if k > n then k = n end
-        pc_st = 0
-        if dst < 60000 then
-            word room = 8192 - (dst & 8191)
-            if k > room then k = room end
-            if k > 60000 - dst then k = 60000 - dst end
-            tpool[dst] = 0           -- (maps the page of `dst` at $2000)
-            pc_dst = 0x2000 + (dst & 8191)
-            pc_st = 1
-        end
-        pc_src = addr(ibuf) + ib_pos
-        pc_n = k
-        asm
-            push ix
-            ld hl,(g_pc_src)
-            ld ix,(g_pc_dst)
-            ld bc,(g_pc_n)
-            ld a,(g_pc_hh)
-            or a
-            jr nz,.l
-            ld a,(g_pc_st)
-            or a
-            jr z,.e
-            ld a,b
-            or c
-            jr z,.e
-            ld de,(g_pc_dst)
-            ldir
-            jr .e
-.l:
-            ld a,b
-            or c
-            jr z,.e
-            ld a,(hl)
-            inc hl
-            push hl
-            push bc
-            ld c,a
-            ld a,(g_pc_st)
-            or a
-            jr z,.ns
-            ld (ix+0),c
-            inc ix
-.ns:
-            ld hl,(g_pc_hash)
-            ld d,h
-            ld e,l
-            add hl,hl
-            add hl,hl
-            add hl,hl
-            add hl,hl
-            add hl,hl
-            or a
-            sbc hl,de
-            ld b,0
-            add hl,bc
-            ld (g_pc_hash),hl
-            pop bc
-            pop hl
-            dec bc
-            jr .l
-.e:
-            pop ix
-        end
-        ib_pos += k
-        dst += k
-        n -= k
-    end
+
+function pool_full()
+    msg("program too large: more than ")
+    msg_dec(0, POOL_MAX)
+    msg(" bytes of names and texts")
 end
 
 function in_word() -> word
@@ -480,35 +408,17 @@ end
 
 -- ---------------------------------------------------------------- nodes
 
-const MAX_NODES = 32000
-far noinit byte nk[32000]
-far noinit byte nf[32000]
-far noinit word nl[32000]
-far noinit byte nc[32000]       -- (at most 255)
-far noinit word n1[32000]
-far noinit word n2[32000]
-far noinit word n3[32000]
-far noinit word n4[32000]
-far noinit word nx[32000]
+const MAX_NODES = 5200    -- (Agon: 5200)
+far noinit byte nk[MAX_NODES]
+far noinit byte nf[MAX_NODES]
+far noinit word nl[MAX_NODES]
+far noinit byte nc[MAX_NODES]       -- (at most 255)
+far noinit word n1[MAX_NODES]
+far noinit word n2[MAX_NODES]
+far noinit word n3[MAX_NODES]
+far noinit word n4[MAX_NODES]
+far noinit word nx[MAX_NODES]
 word nnodes = 0
-
--- the fields of the 4096 nodes from n on become 0 (`noinit`: a block is
--- cleared when its first node is made, not all 480K at startup); the write
--- maps the page at $2000
-function node_block(word n)
-    nf[n] = 0
-    dma_fill(0x2000 + (n & 8191), 4096, 0)
-    n1[n] = 0
-    dma_fill(0x2000, 8192, 0)
-    n2[n] = 0
-    dma_fill(0x2000, 8192, 0)
-    n3[n] = 0
-    dma_fill(0x2000, 8192, 0)
-    n4[n] = 0
-    dma_fill(0x2000, 8192, 0)
-    nx[n] = 0
-    dma_fill(0x2000, 8192, 0)
-end
 
 function node(byte kind, word t) -> word
     if nnodes >= MAX_NODES - 1 then
@@ -1233,7 +1143,7 @@ function intern(word t, word h)
         end
         e = inext[e]
     end
-    if nint < 7999 then
+    if nint < MAX_IDENTS - 1 then
         nint += 1
         ioff[nint] = pool_len
         ilen[nint] = n
@@ -1275,7 +1185,9 @@ function load_tokens() -> bool
             fadd = ln
         elseif ntok >= MAX_TOKENS then
             fail_at(0, 0)
-            msg("not supported by the self-hosted compiler yet: programs of more than 48000 tokens")
+            msg("not supported by the self-hosted compiler yet: programs of more than ")
+            msg_dec(0, MAX_TOKENS)
+            msg(" tokens")
             break
         else
         ln += fadd
@@ -1290,8 +1202,8 @@ function load_tokens() -> bool
         word n = 0
         if k == T_INT or k == T_FIXED then
             -- the value: 4 bytes in the pool
-            if pool_len + 4 > 60000 then
-                if fail_at(ln, cl) then msg("program too large: more than 60000 bytes of names and texts") end
+            if pool_len + 4 > POOL_MAX then
+                if fail_at(ln, cl) then pool_full() end
                 break
             end
             off = pool_len
@@ -1310,8 +1222,8 @@ function load_tokens() -> bool
         tn_lo[t] = byte(n)
         tn_hi[t] = byte(n >> 8)
         if k == T_IDENT or k == T_STR or k == T_ASM_BODY or k == T_ERROR then
-            if pool_len + n > 60000 then
-                if fail_at(tlno(t), tcol(t)) then msg("program too large: more than 60000 bytes of names and texts") end
+            if pool_len + n > POOL_MAX then
+                if fail_at(tlno(t), tcol(t)) then pool_full() end
                 break
             end
             if k == T_IDENT then intern(t, pc_hash & 4095) end
@@ -1328,5 +1240,44 @@ function load_tokens() -> bool
     end
     file_close(inh)
     return true
+end
+
+function pool_copy(word dst, word n)
+    pc_hash = 0
+    while n > 0 do
+        if ib_pos >= ib_len then
+            in_fill()
+            if eof_in then return end
+        end
+        word k = ib_len - ib_pos
+        if k > n then k = n end
+        word j = 0
+        while j < k do
+            byte c = ibuf[ib_pos + j]
+            if dst + j < POOL_MAX then tpool[dst + j] = c end
+            if pc_hh ~= 0 then pc_hash = pc_hash * 31 + word(c) end
+            j += 1
+        end
+        ib_pos += k
+        dst += k
+        n -= k
+    end
+end
+
+-- the fields of the 4096 nodes from n on become 0 (`noinit`: a block is
+-- cleared when its first node is made, not all 480K at startup); the write
+-- maps the page at $2000
+function node_block(word n)
+    word e = MAX_NODES
+    if n < MAX_NODES - 4096 then e = n + 4096 end
+    while n < e do
+        nf[n] = 0
+        n1[n] = 0
+        n2[n] = 0
+        n3[n] = 0
+        n4[n] = 0
+        nx[n] = 0
+        n += 1
+    end
 end
 

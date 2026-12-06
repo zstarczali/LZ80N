@@ -63,7 +63,8 @@ pub fn compile_for(
     bank_all: bool,
     target: codegen::Target,
 ) -> Result<String, Vec<diag::Diag>> {
-    let sources = include::expand(src, main, base_dir).map_err(|d| vec![d])?;
+    let target_name = if target == codegen::Target::Agon { "agon" } else { "next" };
+    let sources = include::expand(src, main, base_dir, target_name).map_err(|d| vec![d])?;
     let files = sources.files.clone();
     let name_files = |errs: Vec<diag::Diag>| -> Vec<diag::Diag> {
         errs.into_iter()
@@ -87,7 +88,7 @@ pub fn compile_for(
         (prelude::uses_sound(src), if agon { sound_agon.as_str() } else { prelude::SOUND }, "sound"),
         (prelude::uses_copper(src), prelude::COPPER, "copper"),
         (prelude::uses_file(src), if agon { prelude::FILE_AGON } else { prelude::FILE }, "file"),
-        (prelude::uses_palette(src), prelude::PALETTE, "palette"),
+        (prelude::uses_palette(src), if agon { prelude::PALETTE_AGON } else { prelude::PALETTE }, "palette"),
         (prelude::uses_layer2(src) || agon && (prelude::uses_sprites(src) || src.contains("draw_image")), if agon { prelude::LAYER2_AGON } else { prelude::LAYER2 }, "layer2"),
         (prelude::uses_sprites(src), if agon { prelude::SPRITES_AGON } else { prelude::SPRITES }, "sprites"),
     ] {
@@ -237,11 +238,18 @@ pub fn selfhost_support_files() -> Vec<(String, Vec<u8>)> {
     for (n, v) in names {
         sym.push_str(&format!("{n} equ ${v:04X}\n"));
     }
-    // the standard modules, lexed: the self-hosted lexer copies their
-    // records instead of lexing them (a word: the number of tokens, then the
-    // records of selfhost/lexer.lz80n without the T_EOF; lines of file 0)
+    files.extend(module_tokens(&files));
+    files.push(("lib/rt_core.bin".into(), bin));
+    files.push(("lib/rt_core.sym".into(), sym.into_bytes()));
+    files
+}
+
+/// The standard modules, lexed: the self-hosted lexer copies their
+/// records instead of lexing them (a word: the number of tokens, then the
+/// records of selfhost/lexer.lz80n without the T_EOF; lines of file 0).
+fn module_tokens(files: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
     let mut toks = vec![];
-    for (name, data) in &files {
+    for (name, data) in files {
         if let Some(stem) = name.strip_suffix(".lz80n") {
             let mut rec = token_records(&String::from_utf8_lossy(data));
             // (without the T_EOF record)
@@ -256,9 +264,56 @@ pub fn selfhost_support_files() -> Vec<(String, Vec<u8>)> {
             toks.push((format!("{stem}.tok"), out));
         }
     }
-    files.extend(toks);
-    files.push(("lib/rt_core.bin".into(), bin));
-    files.push(("lib/rt_core.sym".into(), sym.into_bytes()));
+    toks
+}
+
+/// The SD card files of the self-hosted compiler on the Agon: the runtime
+/// texts (runtime_agon.rs, assembled with every program), the Agon versions
+/// of the modules, `TARGET = 1`.
+pub fn selfhost_support_files_agon() -> Vec<(String, Vec<u8>)> {
+    use runtime_agon as rt;
+    let text = |s: &str| s.as_bytes().to_vec();
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        ("lib/rt_start.asm".into(), text(rt::STARTUP)),
+        ("lib/rt_lib.asm".into(), rt::runtime().into_bytes()),
+        ("lib/rt_spr.asm".into(), text(rt::SPR)),
+        ("lib/rt_img.asm".into(), text(rt::IMG)),
+        ("lib/rt_snd.asm".into(), text(rt::SND)),
+        ("lib/rt_irq.asm".into(), text(rt::IRQ)),
+        ("lib/rt_rec.asm".into(), text(rt::RECURSION)),
+        ("lib/rt_long.asm".into(), runtime::long_for(true).into_bytes()),
+        ("lib/rt_notes.asm".into(), codegen::notes_asm().into_bytes()),
+        ("lib/rt_trig.asm".into(), codegen::trig_asm().into_bytes()),
+        ("lib/rt_data.asm".into(), text(rt::DATA)),
+        ("lib/rt_tsh.asm".into(), text(rt::TSH_DATA)),
+        ("lib/rt_tshn.asm".into(), text(rt::TSH_NONE)),
+        ("lib/rt_sprd.asm".into(), text(rt::SPR_DATA)),
+        ("lib/rt_sndd.asm".into(), text(rt::SND_DATA)),
+        ("lib/rt_imgd.asm".into(), text(rt::IMG_DATA)),
+        (
+            "lib/rt_stack.asm".into(),
+            format!(
+                "__stack_bottom:\n    ds {}\n__stack_top:\n    ASSERT __stack_top <= $050000, \"the data (variables, arrays, strings) and the stack do not fit in the 64K data segment\"\n",
+                rt::STACK_SIZE
+            )
+            .into_bytes(),
+        ),
+        ("lib/lib_file.lz80n".into(), text(prelude::FILE_AGON)),
+        ("lib/lib_layer2.lz80n".into(), text(prelude::LAYER2_AGON)),
+        ("lib/lib_palette.lz80n".into(), text(prelude::PALETTE_AGON)),
+        ("lib/lib_sprites.lz80n".into(), text(prelude::SPRITES_AGON)),
+        ("lib/lib_sound.lz80n".into(), prelude::sound_agon().into_bytes()),
+        ("lib/lib_consts.lz80n".into(), {
+            let mut c = String::from("-- the built-in constants (compiler/src/codegen.rs)\n");
+            for (n, v) in codegen::builtin_consts() {
+                c.push_str(&format!("const {n} = {v}\n"));
+            }
+            c.push_str("const TARGET = 1\n");
+            c.into_bytes()
+        }),
+        ("expand.on".into(), b"1".to_vec()),
+    ];
+    files.extend(module_tokens(&files));
     files
 }
 
@@ -312,6 +367,42 @@ pub type Built = (String, Vec<u8>, std::collections::HashMap<String, i64>);
 /// Write everything the self-hosted compiler needs on the Next into `dir`:
 /// the support files, the sources, `chain.on` (each stage starts the next)
 /// and lexer.nex, codegen.nex, asm.nex built from the sources.
+/// The self-hosted compiler for the Agon (`--target agon --export-selfhost
+/// DIR`): the stages as MOS executables, the runtime texts, the modules.
+pub fn export_selfhost_agon(dir: &Path) -> Result<Vec<Built>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let write = |name: &str, data: &[u8]| {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    for (name, data) in selfhost_support_files_agon() {
+        write(&name, &data)?;
+    }
+    for (name, src) in SELFHOST_SOURCES {
+        write(&format!("src/{name}"), src.as_bytes())?;
+    }
+    write("chain.on", b"1")?;
+    write("lib/help.txt", help_text(&helptext::for_the_next(include_str!("../../docs/manual-en.md"))).as_bytes())?;
+    write("lib/version.txt", format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes())?;
+    let mut built = vec![];
+    for stage in ["lexer", "codegen", "assets", "asm", "ide"] {
+        let file = format!("{stage}.lz80n");
+        let src = SELFHOST_SOURCES.iter().find(|(n, _)| *n == file).unwrap().1;
+        let bin_name = format!("{stage}.bin");
+        let src_dir = dir.join("src");
+        let asm = compile_for(src, Some(&src_dir.join(&file)), &bin_name, true, &src_dir, false, codegen::Target::Agon)
+            .map_err(|errs| errs.iter().map(|d| format!("{file}:{d}")).collect::<Vec<_>>().join("\n"))?;
+        let out = asm::assemble(&asm, dir).map_err(|e| format!("{file}: {}", e[0]))?;
+        let bin = out.bin.ok_or("no DEVICE AGON image")?;
+        write(&bin_name, &bin)?;
+        built.push((bin_name, bin, out.symbols));
+    }
+    Ok(built)
+}
+
 pub fn export_selfhost(dir: &Path) -> Result<Vec<Built>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let write = |name: &str, data: &[u8]| {
@@ -506,7 +597,8 @@ fn main() -> ExitCode {
                     eprintln!("`--export-selfhost` needs a directory\n{USAGE}");
                     return ExitCode::from(2);
                 };
-                return match export_selfhost(Path::new(&dir)) {
+                let export = if target == codegen::Target::Agon { export_selfhost_agon } else { export_selfhost };
+                return match export(Path::new(&dir)) {
                     Ok(built) => {
                         for (name, nex, _) in &built {
                             println!("wrote {}/{name} ({} bytes)", dir, nex.len());
@@ -635,3 +727,12 @@ mod tests_agon;
 
 #[cfg(test)]
 mod emu;
+
+#[cfg(test)]
+mod agon_emu;
+
+#[cfg(test)]
+mod tests_ez80;
+
+#[cfg(test)]
+mod tests_lang;
