@@ -57,20 +57,15 @@
     ],
     "description": "class with a method"
   },
-  "interrupt raster": {
-    "prefix": "irq",
-    "body": ["interrupt raster(${1:96})", "\t$0", "end"],
-    "description": "raster line interrupt"
-  },
   "interrupt frame": {
-    "prefix": "irqframe",
+    "prefix": "irq",
     "body": ["interrupt frame", "\t$0", "end"],
     "description": "once-per-frame interrupt"
   },
   "asm": {
     "prefix": "asm",
     "body": ["asm", "\t$0", "end"],
-    "description": "inline Z80N assembly block (SjASMPlus syntax)"
+    "description": "inline eZ80 assembly block (ADL mode)"
   },
   "asset image": {
     "prefix": "assetimg",
@@ -84,8 +79,8 @@
   },
   "layer2 setup": {
     "prefix": "layer2",
-    "body": ["layer2_visible(true)", "layer2_clear(${1:0})", "$0"],
-    "description": "turn on and clear Layer 2"
+    "body": ["layer2_mode(${1:L2_320})", "layer2_clear(${2:0})", "$0"],
+    "description": "choose a graphics mode and clear the screen"
   },
   "sprite setup": {
     "prefix": "sprites",
@@ -97,18 +92,6 @@
       "$0"
     ],
     "description": "upload patterns and show a sprite"
-  },
-  "copper list": {
-    "prefix": "copper",
-    "body": [
-      "copper_begin()",
-      "for y = 0, 191${1:, 2} do",
-      "\tcopper_wait(y)",
-      "\tcopper_move(${2:0x4A}, ${3:y})",
-      "end",
-      "copper_start()"
-    ],
-    "description": "build and start a copper list"
   },
   "block comment": {
     "prefix": "--[[",

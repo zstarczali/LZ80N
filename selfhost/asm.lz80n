@@ -599,7 +599,7 @@ function eun() -> long
     return eprim()
 end
 
--- precedence climbing (sjasmplus / C precedence)
+-- precedence climbing (C precedence)
 function b2l(bool b) -> long
     if b then return 1 end
     return 0
@@ -1870,7 +1870,7 @@ function a_native(byte id) -> bool
     return true
 end
 
-function z80n_only()
+function not_ez80()
     if fail() then
         msg("`")
         byte k = 0
@@ -1878,12 +1878,12 @@ function z80n_only()
             msg(chr(opbuf[k]))
             k += 1
         end
-        msg("` is a ZX Spectrum Next (Z80N) instruction: the eZ80 of the Agon does not have it")
+        msg("` is not an eZ80 instruction")
     end
 end
 
--- eZ80-only instructions and the Z80N ones with an eZ80 equivalent: the
--- bytes in ebuf; false if it is neither
+-- eZ80-only instructions and the extended mnemonics (`mul d,e`, `add hl,a`,
+-- ...) as eZ80 code: the bytes in ebuf; false if it is neither
 function a_special(byte id) -> bool
     elen2 = 0
     if id == M_MLT then
@@ -2059,15 +2059,15 @@ function a_special(byte id) -> bool
         return true
     end
     if (id >= 36 and id <= M_LDDRX) or id == M_NEXTREG or id == M_BSLA + 3 or id == M_BRLC then
-        z80n_only()
+        not_ez80()
         return true
     end
     if id == M_PUSH and nops == 1 and ok[0] ~= K_R16 then
-        z80n_only()
+        not_ez80()
         return true
     end
     if id == M_JP and nops == 1 and ok[0] == K_INDC then
-        z80n_only()
+        not_ez80()
         return true
     end
     return false
@@ -2129,10 +2129,9 @@ function adl_insn(byte id, word as_, word ae)
 end
 
 -- the 8K of image slot s (0: zeros) into the output, 256 bytes at a time
--- (copied from the page at $2000: esxDOS does not see that slot)
 -- ibuf[from..from+n) into image slot s from offset off (inside its 8K)
 -- ibuf[0..n) emitted: the bytes up to the end of an 8K slot in one go, the
--- first byte of a slot through emit (the MMU guards)
+-- first byte of a slot through emit (its guards)
 function emit_block(word n)
     word i = 0
     while i < n do
@@ -3004,7 +3003,7 @@ end
 
 -- ---------------------------------------------------------------- main
 
--- in.asm, or out.asm (written by codegen.nex)
+-- in.asm, or out.asm (written by codegen.bin)
 log_start(false)
 log_note("asm: assembling...")
 string in_name = "in.asm"

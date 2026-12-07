@@ -2,7 +2,7 @@
 const LIMIT = 10
 
 function square(byte x) -> word
-    return x * x            -- byte * byte -> word with one Z80N MUL D,E
+    return x * x            -- byte * byte -> word with one eZ80 MLT
 end
 
 function fact(byte n) -> word
@@ -13,17 +13,18 @@ function fact(byte n) -> word
     return r
 end
 
-print("LZ80N - The Next Language")
+print("LZ80N for the Agon")
 print("")
 
 for i = 1, LIMIT do
     print(i, square(i), fact(byte(i) & 7))
 end
 
-nextreg[0x07] = 3           -- CPU 28 MHz
 byte colour = 0
 while true do
-    border(colour)
+    ink(colour + 8)
+    at(14, 0)
+    write("Hello, Agon!")
     colour = (colour + 1) & 7
-    vsync()
+    pause(10)
 end

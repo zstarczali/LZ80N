@@ -1,4 +1,4 @@
-//! Expressions of the built-in assembler (the subset of sjasmplus syntax
+//! Expressions of the built-in assembler (the subset of the usual Z80 assembler syntax
 //! the code generator and inline `asm` blocks use).
 //!
 //! Numbers: `123`, `$FF`, `#FF`, `0xFF`, `0FFh`, `%1010`, `0b1010`, `'c'`.

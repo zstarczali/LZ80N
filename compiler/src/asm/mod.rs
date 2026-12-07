@@ -1,4 +1,4 @@
-//! Built-in assembler: turns the generated eZ80 ADL assembly (sjasmplus-like
+//! Built-in assembler: turns the generated eZ80 ADL assembly (the usual Z80 assembler
 //! syntax, the subset `codegen`/`runtime` and inline `asm` blocks use)
 //! straight into a MOS executable.
 //!
@@ -49,7 +49,7 @@ pub struct Assembled {
 
 impl Assembled {
 
-    /// A symbol file in the sjasmplus `--sym` format.
+    /// A symbol file (`--sym`): `label: EQU value` lines.
     pub fn sym_file(&self) -> String {
         let mut v: Vec<_> = self.symbols.iter().collect();
         v.sort();

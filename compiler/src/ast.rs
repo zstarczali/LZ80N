@@ -163,7 +163,7 @@ pub enum StmtKind {
     Expr(Expr),
     Asm(String),
     /// `asset name = "file"` (top level only)
-    /// `image`: `asset name = image("file.png")` (a Layer 2 picture).
+    /// `image`: `asset name = image("file.png")` (a picture).
     Asset { name: String, path: String, image: bool },
 }
 

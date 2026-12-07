@@ -194,7 +194,7 @@ rt_agon_init:
     call rt_set_ink
     jp rt_cls
 
-; VDU 23,1,0: no text cursor (as on the Next)
+; VDU 23,1,0: no text cursor
 rt_nocursor:
     ld a,23
     rst.lis $10
@@ -255,8 +255,8 @@ rt_set_row:
     ld (rt_row),a
     ret
 
-; A = column: VDU 31, column, row (the graphics modes have 30 rows, the
-; Next 32: a row below the last one is the last one)
+; A = column: VDU 31, column, row (the graphics modes have 30 rows: a
+; row below the last one is the last one)
 rt_set_col:
     ld (rt_col),a
     ld (rt_tcx),a
@@ -279,7 +279,7 @@ rt_set_col:
     rst.lis $10
     ret
 
-; A = ink 0..15 (ZX Spectrum colour order) -> VDU 17, colour
+; A = ink 0..15 (LZ80N's colour order) -> VDU 17, colour
 rt_set_ink:
     and 15
     ld e,a
@@ -297,7 +297,7 @@ rt_set_ink:
     ld (rt_tink),a
     rst.lis $10
     ret
-; Spectrum colours (black, blue, red, magenta, green, cyan, yellow, white)
+; LZ80N's colours (black, blue, red, magenta, green, cyan, yellow, white)
 ; -> the Agon's default palette (black, red, green, yellow, blue, magenta, cyan, white)
 rt_ink_map: db 0,4,1,5,2,6,3,7, 8,12,9,13,10,14,11,15
 ; the same in the graphics modes' RGB222 palette
@@ -400,7 +400,7 @@ rt_zero24:
     ldir.lil
     ret
 
-; HL = source, DE = destination, BC = length (the Next's DMA copy)
+; HL = source, DE = destination, BC = length (dma_copy)
 rt_dma_copy:
     ld a,b
     or c
@@ -477,7 +477,7 @@ rt_wait_key:
     jr z,.p
     ret
 
-; A = key code (ZX Spectrum keyboard: row*8 + bit) -> A = 1 if pressed
+; A = key code (KEY_ constant: row*8 + bit) -> A = 1 if pressed
 rt_key:
     and 63
     ld e,a
@@ -522,7 +522,7 @@ rt_key_bit:
     ret
 rt_bitmask: db 1,2,4,8,16,32,64,128
 
-; A = the Kempston joystick bits (0 right, 1 left, 2 down, 3 up, 4 fire)
+; A = the joystick bits (0 right, 1 left, 2 down, 3 up, 4 fire)
 ; from joystick port 1 of the Console8 (GPIO port C: up PC1, down PC3,
 ; left PC5, right PC7; fire: PD5 or PD7; low when pressed) and from the
 ; cursor keys and space
@@ -576,9 +576,9 @@ rt_kempston:
     djnz .k
     ld a,c
     ret
-; MOS key number, the Kempston bit: right, left, down, up, space
+; MOS key number, the joystick bit: right, left, down, up, space
 rt_kj_keys: db 121,1, 25,2, 41,4, 57,8, 98,16
-; ZX Spectrum keys (KEY_ constants) -> MOS keyboard map bit (-INKEY - 1)
+; KEY_ constants -> MOS keyboard map bit (-INKEY - 1)
 rt_key_map:
     db 0,97,66,82,99,$FF,$FF,$FF        ; CAPS(Shift) Z X C V
     db 65,81,50,67,83,$FF,$FF,$FF       ; A S D F G
@@ -658,7 +658,7 @@ rt_isr:
 
 /// Graphics through the VDP (`plot`, `hline`, `point`, `layer2_*`). The
 /// screen is a 64-colour mode with pixel coordinates (origin top left) and a
-/// palette where colour n is RGB222 n, so the Next's RRRGGGBB colours map
+/// palette where colour n is RGB222 n, so RRRGGGBB colours map
 /// by dropping their low bits. L2_256 draws 256x192 in the middle of the
 /// 320x240 screen; with `layer2_flip` the mode is double-buffered.
 pub const GFX: &str = r#"
@@ -998,8 +998,7 @@ rt_l2_full:
 ; ---- the text of a double-buffered screen ----
 ; The VDP draws text into the buffer being drawn, so in a double-buffered
 ; mode the text is kept in rt_tsh_chars / rt_tsh_inks (80x30 each) and
-; drawn again before every flip, over the graphics (as the Next's text
-; layer). rt_tcx / rt_tcy follow the text cursor; rt_tcx = columns means
+; drawn again before every flip, over the graphics. rt_tcx / rt_tcy follow the text cursor; rt_tcx = columns means
 ; "wrap before the next character" (scroll protection).
 
 ; HL = rt_tcy * 80 + rt_tcx (rows are 80 bytes apart in every mode)
@@ -1714,7 +1713,7 @@ rt_spr_update:
     ld (rt_spr_dirty),a
     ret
 
-; HL = a 9-bit sprite coordinate: 448..511 are -64..-1 (as on the Next)
+; HL = a 9-bit sprite coordinate: 448..511 are -64..-1
 rt_spr_coord:
     ld a,h
     and 1
@@ -1735,8 +1734,8 @@ rt_spr_refresh:
     jp rt_spr_cmd
 "#;
 
-/// Sound: the Next's AY registers on VDP audio channels 0..8 (channel =
-/// chip * 3 + voice). `rt_ay_write` keeps the registers and sends each
+/// Sound: the registers of three three-voice sound chips on VDP audio
+/// channels 0..8 (channel = group * 3 + voice). `rt_ay_write` keeps the registers and sends each
 /// channel's waveform (square / noise), frequency and volume when they
 /// change. The sound module's `sound_tick` runs from `vsync`, once for
 /// every frame since its last run (the VDP stream cannot be used from an
@@ -2024,7 +2023,7 @@ rt_snd_lv:  ds 9
 rt_snd_lf:  ds 18
 "#;
 
-/// A Next colour (RRRGGGBB) as a VDP RGBA2222 pixel (bits ABBGGRR);
+/// An LZ80N colour (RRRGGGBB) as a VDP RGBA2222 pixel (bits ABBGGRR);
 /// TRANSPARENT ($E3) has alpha 0.
 pub fn rgba2222(b: u8) -> u8 {
     if b == 0xE3 {
@@ -2315,7 +2314,7 @@ rt_stack_overflow:
 pub fn runtime() -> String {
     let mut s = String::from(AGON);
     s.push_str(GFX);
-    s.push_str("\n; ---- generic routines (shared with the Next runtime) ----\n");
+    s.push_str("\n; ---- generic routines (runtime.rs) ----\n");
     s.push_str(&generic());
     s
 }
@@ -2328,7 +2327,7 @@ mod tests {
         for label in ["rt_random:", "rt_mul16:", "rt_divu16:", "rt_emit:", "rt_scopy:", "rt_fmul:", "rt_print_u16:"] {
             assert!(g.contains(label), "{label}");
         }
-        // nothing of the Next hardware
+        // no hardware access of another machine
         for hw in ["nextreg", "rt_esx", "TEXT_MAP", "in a,($fe)", "rt_pp_addr"] {
             assert!(!g.contains(hw), "{hw}");
         }

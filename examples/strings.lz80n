@@ -36,7 +36,7 @@ function pad(word n, byte width) -> string
     return s
 end
 
-string name = "spectrum next"
+string name = "agon light"
 
 ink(BRIGHT_WHITE)
 at(1, 2)
@@ -51,7 +51,7 @@ write("reverse: ", reverse(name))
 at(6, 2)
 write("replace: ", replace(name, "e", "3"))
 at(7, 2)
-write("find:    ", find(name, "next"), "   len: ", len(name))
+write("find:    ", find(name, "light"), "   len: ", len(name))
 at(8, 2)
 write("val:     ", val("-120") + 20, "   chr: ", chr(65) .. chr(66) .. chr(67))
 
@@ -66,7 +66,7 @@ for n = 1, 8 do
 end
 
 -- a ticker on the bottom rows: a 40-character window into the message
-string msg = "*** LZ80N: Lua-like, compiled for the ZX Spectrum Next *** "
+string msg = "*** LZ80N: Lua-like, compiled for the Agon Light *** "
 byte pos = 0
 while true do
     vsync()

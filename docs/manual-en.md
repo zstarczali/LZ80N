@@ -1,15 +1,16 @@
 # LZ80N Programmer's Manual
 
-> The simplicity of Lua. The power of Z80N.
+> The simplicity of Lua. The power of the eZ80.
 
 LZ80N is a statically typed, Lua-inspired programming language for the
-**ZX Spectrum Next**. The compiler `lz80nc` translates LZ80N source code into
-native Z80N machine code and packs it into a `.nex` file that runs directly
-on the Next or in an emulator. There is no interpreter, no virtual machine and
-no garbage collector: what you write becomes Z80N instructions.
+**Agon Light** and the **Agon Console8**. The compiler `lz80nc` translates
+LZ80N source code into native eZ80 machine code and writes a MOS executable
+(`.bin`) that runs directly on the Agon or in an emulator. There is no
+interpreter, no virtual machine and no garbage collector: what you write
+becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.6.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.0.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -28,19 +29,19 @@ The compact technical specification is [`spec.md`](spec.md).
 10. [Fixed point numbers and math](#10-fixed-point-numbers-and-math)
 11. [Text output](#11-text-output)
 12. [Input: keyboard and joystick](#12-input-keyboard-and-joystick)
-13. [Time, random numbers, CPU speed](#13-time-random-numbers-cpu-speed)
-14. [Layer 2 graphics](#14-layer-2-graphics)
+13. [Time and random numbers](#13-time-and-random-numbers)
+14. [Graphics](#14-graphics)
 15. [Palettes](#15-palettes)
-16. [Hardware sprites and assets](#16-hardware-sprites-and-assets)
+16. [Sprites and assets](#16-sprites-and-assets)
 17. [Sound and music](#17-sound-and-music)
-18. [Interrupts and the copper](#18-interrupts-and-the-copper)
-19. [Memory, ports, Next registers and DMA](#19-memory-ports-next-registers-and-dma)
+18. [The frame interrupt](#18-the-frame-interrupt)
+19. [Memory, far arrays and files](#19-memory-far-arrays-and-files)
 20. [Inline assembly](#20-inline-assembly)
 21. [Writing fast code](#21-writing-fast-code)
 22. [How a program runs](#22-how-a-program-runs)
 23. [Limitations and roadmap](#23-limitations-and-roadmap)
 24. [Reference tables](#24-reference-tables)
-25. [The compiler and the IDE on the Next](#25-the-compiler-and-the-ide-on-the-next)
+25. [The compiler and the IDE on the Agon](#25-the-compiler-and-the-ide-on-the-agon)
 
 ---
 
@@ -48,27 +49,25 @@ The compact technical specification is [`spec.md`](spec.md).
 
 ### 1.1 What you need
 
-* **lz80nc**, the compiler. It assembles the generated code itself and
-  writes the `.nex` file. The release packages for Windows, macOS and Linux
-  also contain **SjASMPlus 1.24.0**, which `--sjasmplus` uses instead of
-  the built-in assembler. (Building from source: see `README.md`.)
-* Or the compiler and the IDE on the Next itself (chapter 25).
-* A **ZX Spectrum Next** (core 3.0 or later) or the **CSpect** emulator.
+* **lz80nc**, the compiler. It assembles the generated code with its
+  built-in eZ80 assembler and writes the MOS executable. (Building it from
+  source: see `README.md`.)
+* Or the compiler and the IDE on the Agon itself (chapter 25).
+* An **Agon Light**, **Agon Light 2** or **Agon Console8** with MOS 3, or an
+  Agon emulator (for example the Fab Agon Emulator).
 
-LZ80N targets the Next only. There is no 48K or 128K compatibility mode. The
-program switches the CPU to 28 MHz and uses Next hardware (tilemap, Layer 2,
-sprites, zxnDMA, copper) directly.
+The program runs in the eZ80's ADL (24-bit) mode and uses MOS and the VDP
+for the screen, the keyboard, sound and files.
 
 ### 1.2 Compiling a program
 
-```powershell
-lz80nc examples/hello.lz80n            # writes hello.asm and hello.nex
-lz80nc game.lz80n -o build/game.nex    # choose the output file
+```sh
+lz80nc examples/hello.lz80n            # writes hello.asm and hello.bin
+lz80nc game.lz80n -o build/game.bin    # choose the output file
 lz80nc game.lz80n -S                   # stop after the assembly (.asm)
 lz80nc game.lz80n -O0                  # no peephole optimisation
-lz80nc game.lz80n --bank-all           # every function in its own code page (22.5)
-lz80nc game.lz80n --sjasmplus C:\tools\sjasmplus.exe
-lz80nc --export-selfhost D:\lz80n      # the compiler and the IDE for the Next (25)
+lz80nc game.lz80n --sym                # also write a symbol file (.sym)
+lz80nc --export-selfhost /path/lz80n   # the compiler and the IDE for the Agon (25)
 ```
 
 Errors are reported as `file:line:column: error: message`. The compiler
@@ -76,17 +75,22 @@ reports as many errors as it can find in one run.
 
 ### 1.3 Running
 
-* **CSpect**: `CSpect.exe -zxnext -w3 hello.nex`
-* **Next**: copy the `.nex` file to the SD card and open it in the Browser.
+* **Agon**: copy the `.bin` file to the SD card, then at the MOS prompt
+  `load hello.bin` and `run` (or put it in the `bin` folder and type its
+  name).
+* **Emulator**: start the emulator with the folder of the `.bin` as its SD
+  card, then the same commands.
+
+When the program ends it returns to MOS.
 
 ### 1.4 Project layout
 
 ```
-compiler/      the Rust compiler (lexer, parser, code generator, runtime, tests)
-docs/          this manual, the specification, the concept document
+compiler/      the Rust compiler (lexer, parser, code generator, runtime, assembler, tests)
+docs/          this manual, the specification, the design document
 examples/      runnable example programs (.lz80n) and their assets
-benchmarks/    the same tasks in LZ80N and NextBASIC
-tools/         SjASMPlus
+benchmarks/    typical tasks timed on the Agon
+selfhost/      the compiler and the IDE written in LZ80N, for the Agon
 ```
 
 ---
@@ -100,7 +104,7 @@ function square(byte x) -> word
 end
 
 ink(BRIGHT_YELLOW)
-print("Hello, Next!")
+print("Hello, Agon!")
 ink(WHITE)
 for i = 1, 10 do
     print(i, square(i))
@@ -116,9 +120,11 @@ Some things to notice:
   its type from the bounds.
 * `x * x` is calculated as a `word` because the function returns a `word`.
   The result is not cut to 8 bits.
-* `print` writes to the Next's text layer (40 × 32 characters).
+* `print` writes text to the screen through the VDP, in the screen mode
+  MOS is in.
 
-When the main program ends, the computer idles and the screen stays as it is.
+When the main program ends, the program returns to MOS and the screen stays
+as it is.
 
 ---
 
@@ -182,7 +188,7 @@ inside a method).
 
 **Built-in functions** (implemented by the compiler)
 
-`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `nextreg` `port` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing` `music_play` `music_once` `music_stop` `music_playing`
+`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height`
 
 **Standard library names** (functions, types and constants written in LZ80N).
 They are reserved in **every** program, even one that does not use the
@@ -191,18 +197,18 @@ module, so a name never changes meaning when a program starts to use it:
 | Module | Names |
 |--------|-------|
 | sprite | `Sprite` `sprite` `sprites_visible` `sprite_collision` |
-| Layer 2 | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `TRANSPARENT` `L2_256` `L2_320` `L2_640` |
-| palette | `palette` `palette9` `palette_select` `rgb9` `PAL_ULA` `PAL_LAYER2` `PAL_SPRITES` `PAL_TEXT` `PAL_ULA_2` `PAL_LAYER2_2` `PAL_SPRITES_2` `PAL_TEXT_2` |
-| copper | `copper_begin` `copper_wait` `copper_move` `copper_start` `copper_stop` |
+| graphics | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `TRANSPARENT` `L2_256` `L2_320` `L2_640` |
+| palette | `palette` `palette9` `palette_select` `rgb9` `PAL_LAYER2` `PAL_SPRITES` `PAL_TEXT` (and the other `PAL_` names) |
 | sound | `sound_reset` `sound_mix` `tone` `noise` `volume` `sound_off` `beep` `play` `play_loop` `playing` `sound_tick` |
+| file | the names starting with `file_` and `FILE_` |
 
 Names starting with **`snd_`** are reserved for the sound module's internal
-variables and functions, names starting with **`l2_`** for the Layer 2
+variables and functions, names starting with **`l2_`** for the graphics
 module's helpers.
 
 **Built-in constants** (they already exist, so declaring them again is an
 error): `BLACK` … `WHITE`, `BRIGHT_BLACK` … `BRIGHT_WHITE`, `KEY_…`, `JOY_…`,
-`MHZ_3` `MHZ_7` `MHZ_14` `MHZ_28`, `NOT_FOUND`.
+`NOT_FOUND`.
 
 **One namespace.** Functions, types and global variables share one set of
 names: a variable cannot have the name of a function or a type.
@@ -259,8 +265,8 @@ title("My game")
 | `fixed16` | 4 | -32768 … 32767.99998 | 16.16 fixed point, step 1/65536 (10.4) |
 | `string` | 65 | 0 … 64 characters | text value |
 
-Choose the smallest type that is big enough. On the Z80, 8-bit operations
-are the fastest.
+Choose the smallest type that is big enough: 8-bit operations are the
+fastest.
 
 ### 4.2 Variables
 
@@ -515,15 +521,15 @@ How it works, and what it costs:
   back to the caller (the callee is the caller itself, or can call it
   again), the caller copies its frame onto the stack, and restores it after
   the call. Ordinary calls do not pay anything for this.
-* The cost of a recursive call grows with the caller's frame: about
-  10 T-states per byte of parameters and locals. Keep big local arrays out
-  of recursive functions (make them global).
-* The stack has room for about 1–2 KB below the program, depending on the
-  program's size. Recursion that goes too deep stops the program with
-  "stack overflow (recursion too deep)" instead of corrupting memory.
-* A function cannot be used both by the main program and by an interrupt
-  handler (chapter 18): an interrupt could arrive while the main program is
-  inside it. The compiler reports this as an error.
+* The cost of a recursive call grows with the caller's frame: a few cycles
+  per byte of parameters and locals. Keep big local arrays out of recursive
+  functions (make them global).
+* The stack has 4 KB in the data segment. Recursion that goes too deep
+  stops the program with "stack overflow (recursion too deep)" and returns
+  to MOS instead of corrupting memory.
+* A function cannot be used both by the main program and by the frame
+  interrupt's handler (chapter 18): the interrupt could arrive while the
+  main program is inside it. The compiler reports this as an error.
 
 The example `recursion.lz80n` draws a fractal tree and solves the Towers of
 Hanoi.
@@ -677,10 +683,10 @@ The example `inherit.lz80n` shows all of these.
 ## 9. Strings
 
 ```lua
-string name = "Next"
+string name = "Agon"
 string s = "Hello, " .. name .. "! Score: " .. 42
-print(s)                          -- Hello, Next! Score: 42
-if find(s, "Next") ~= NOT_FOUND then print(upper(name)) end
+print(s)                          -- Hello, Agon! Score: 42
+if find(s, "Agon") ~= NOT_FOUND then print(upper(name)) end
 ```
 
 ### 9.1 How strings are stored
@@ -735,10 +741,10 @@ print(greet(n))                -- Hi BOB!
 
 ### 10.1 Why `fixed` and not floating point
 
-The Z80N has no floating point unit. A software float operation costs
+The eZ80 has no floating point unit. A software float operation costs
 hundreds or thousands of clock cycles. LZ80N therefore has a 16-bit
-**8.8 fixed point** type: 8 bits of whole number and 8 bits of fraction. This
-is what Next games use for smooth movement, speeds and gravity.
+**8.8 fixed point** type: 8 bits of whole number and 8 bits of fraction.
+This is what games use for smooth movement, speeds and gravity.
 
 ```lua
 fixed y = 10
@@ -830,11 +836,14 @@ plot(byte(x), byte(y), c)
 * `long` and `fixed16` can be variables, array elements (with
   initialisers), struct fields, parameters and return values. Not yet:
   `far` arrays of them, and `for` loops counting in `long` (use `while`).
-* Speed: addition and comparison take a few dozen T-states, a
-  multiplication about 700 and a division about 3000 (runtime routines, the
-  multiplication uses the Z80N `MUL`). Prefer 16-bit types where they fit.
+* Speed: addition and comparison take a few dozen cycles; multiplication
+  and division are runtime routines (the multiplication uses the eZ80's
+  `MLT`), much faster when both values fit in 16 bits. Prefer 16-bit types
+  where they fit.
 * A number with a decimal point is `fixed` when it fits in 8.8, otherwise
   `fixed16`. Assigned to a `fixed16`, it keeps all its precision.
+* The 32-bit routines work on the stack, so the frame interrupt's handler
+  may use `long` too.
 
 The example `bignum.lz80n` uses both types.
 
@@ -842,18 +851,18 @@ The example `bignum.lz80n` uses both types.
 
 ## 11. Text output
 
-The text layer uses the Next's **tilemap**: 40 columns × 32 rows of 8 × 8
-pixel characters cover the whole 320 × 256 display, border included. The
-256 × 192 "paper" area is columns 4–35 and rows 4–27. The font is built into
-the compiler (characters 32–127).
+Text goes to the screen through the VDP (VDU commands). A program that does
+not use graphics prints in the screen mode MOS is in (usually mode 0:
+80 × 60 characters); a program that uses graphics (chapter 14) switches to
+a graphics mode, which has 30 rows of 40 or 80 characters.
 
 | Call | Description |
 |------|-------------|
 | `print(a, b, …)` | print values separated by spaces, then a new line |
 | `write(a, b, …)` | print values without separators and without a new line |
-| `at(row, col)` | set the print position (row 0–31, column 0–39) |
+| `at(row, col)` | set the print position |
 | `ink(c)` | text colour 0–15 |
-| `cls()` | clear the text layer, cursor to 0,0 |
+| `cls()` | clear the screen, cursor to 0,0 |
 
 ```lua
 cls()
@@ -867,15 +876,14 @@ print("x =", x, "fixed:", 1.5, "ok:", true)
 ```
 
 * `print` and `write` accept numbers, `fixed` values, `bool` values and
-  strings.
-* A line longer than 40 characters continues on the next line. At the
-  bottom of the screen the text scrolls up.
+  strings. Characters below 32 or above 126 are shown as `?`.
+* A line longer than the screen continues on the next line. At the bottom
+  of the screen the text scrolls up.
 * Colours: `BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE` (0–7) and
   `BRIGHT_BLACK` … `BRIGHT_WHITE` (8–15).
-* The text background is transparent: Layer 2, sprites and the background
-  colour show through it.
-* `border(c)` sets the background colour behind every layer. This is the
-  border, and also the paper wherever nothing else is drawn.
+* In the graphics modes the text is drawn over the graphics; with double
+  buffering (`layer2_flip`) it is kept and drawn again into every new
+  picture.
 * `print` evaluates each argument at its own type: with `byte m = 20`,
   `print(m * 13)` prints 4 (wrap-around in 8 bits). Use `word(m) * 13` for
   260.
@@ -897,60 +905,71 @@ if j & JOY_LEFT ~= 0 then x -= 1 end
 | Call | Description |
 |------|-------------|
 | `key(KEY_x)` → bool | is the key held down |
-| `kempston()` → byte | Kempston joystick bits (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`) |
+| `kempston()` → byte | joystick bits (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`) |
 | `any_key()` → bool | is any key held down |
 | `wait_key()` | wait until all keys are released, then wait for a key press |
 
 Key constants: `KEY_A` … `KEY_Z`, `KEY_0` … `KEY_9`, `KEY_SPACE`,
-`KEY_ENTER`, `KEY_CAPS` (Caps Shift), `KEY_SYM` (Symbol Shift).
+`KEY_ENTER`, `KEY_CAPS` (Shift), `KEY_SYM` (Ctrl). `key` reads MOS's
+keyboard map, so several keys can be held at once.
+
+`kempston()` combines joystick port 1 of the Console8 (up, down, left,
+right, either fire button) with the cursor keys and SPACE, so a game works
+with both.
 
 ---
 
-## 13. Time, random numbers, CPU speed
+## 13. Time and random numbers
 
 | Call | Description |
 |------|-------------|
-| `vsync()` | wait for the next frame (50 per second) |
+| `vsync()` | wait for the next frame (60 per second) |
 | `pause(n)` | wait `n` frames |
-| `frames()` → word | frame counter since the program started |
+| `frames()` → word | frame counter (MOS's clock: one per frame) |
 | `random(n)` → word | random number 0 … n-1; `random(0)` gives a full 16-bit value |
 | `seed(w)` | start the random sequence from `w` (same seed → same sequence) |
-| `cpu_speed(s)` | `MHZ_3`, `MHZ_7`, `MHZ_14`, `MHZ_28` (the program starts at 28 MHz) |
 
 A typical game loop:
 
 ```lua
 while true do
-    vsync()          -- once per frame, at the bottom of the display
+    vsync()          -- once per frame
     read_input()
     move_things()
     draw()
 end
 ```
 
+`vsync()` also hands the frame's work to the library: sprite changes are
+shown, and the sound driver plays (chapter 17). In the graphics modes it
+first waits until the VDP has drawn everything sent before, so the next
+picture starts at the beginning of a frame.
+
 Measuring time:
 
 ```lua
 word t = frames()
 do_work()
-print("took", (frames() - t) * 20, "ms")
+print("took", (frames() - t) * 50 / 3, "ms")
 ```
+
+`border(c)` and `cpu_speed(s)` are accepted and do nothing: the Agon has
+no border colour, and the eZ80 runs at 18.432 MHz.
 
 ---
 
-## 14. Layer 2 graphics
+## 14. Graphics
 
-Layer 2 is the Next's bitmap layer: 256 × 192 with one byte per pixel by
-default, 320 × 256 or 640 × 256 on request (14.1). A colour
-is an 8-bit `RRRGGGBB` value. `TRANSPARENT` (`$E3`) lets lower layers show
-through.
+The graphics functions draw through the VDP. When a program uses one of
+them it starts in a 64-colour graphics mode. A colour is an 8-bit
+`RRRGGGBB` value (`rgb(r, g, b)`); the VDP shows its top two bits of red and
+green and both bits of blue (RRGGBB). `TRANSPARENT` (`$E3`) draws black.
 
 | Call | Description |
 |------|-------------|
-| `layer2_visible(on)` | show / hide Layer 2 |
-| `layer2_clear(c)` | fill the screen with colour `c` (zxnDMA, very fast) |
+| `layer2_clear(c)` | fill the screen with colour `c` |
 | `plot(x, y, c)` | draw a pixel |
-| `point(x, y)` → byte | read a pixel |
+| `point(x, y)` → byte | read a pixel (asks the VDP) |
 | `hline(x, y, len, c)` | horizontal line |
 | `vline(x, y, len, c)` | vertical line |
 | `line(x0, y0, x1, y1, c)` | line between two points |
@@ -965,15 +984,15 @@ through.
 | `fill_triangle(x0, y0, x1, y1, x2, y2, c)` | filled triangle (corners in any order) |
 | `draw_image(img, x, y)` | draw a picture (see 16.1) |
 | `draw_image_part(img, x, y, sx, sy, w, h)` | draw the `w` × `h` part of a picture at (`sx`, `sy`), e.g. one tile (16.1) |
-| `layer2_flip()` | double buffering: show the image drawn so far, draw into the other buffer |
+| `layer2_flip()` | double buffering: show the picture drawn so far, draw into the other buffer |
 | `layer2_mode(m)` | `L2_256`, `L2_320` or `L2_640` (14.1) |
 | `layer2_width()` / `layer2_height()` → word | size of the current mode |
+| `layer2_visible(on)` | accepted for completeness: the screen is always shown |
 
 Circles, ellipses and filled triangles take `sword` coordinates and are
 **clipped**: a shape may hang off any edge of the screen. Radii are 0–255.
 
 ```lua
-layer2_visible(true)
 layer2_clear(rgb(0, 0, 1))
 for x = 0, 255 do
     vline(byte(x), 0, 192, byte(x))     -- colour bars
@@ -982,8 +1001,8 @@ line(0, 0, 255, 191, rgb(7, 7, 3))
 fill_rect(100, 80, 56, 32, rgb(7, 0, 0))
 ```
 
-**Double buffering without flicker:** when drawing a frame takes longer than
-one frame, draw into the hidden buffer, then swap:
+**Double buffering without flicker:** when drawing a picture takes longer
+than one frame, draw into the hidden buffer, then swap:
 
 ```lua
 while true do
@@ -993,70 +1012,57 @@ while true do
 end
 ```
 
-Layer order is **S-U-L**: sprites on top, then text, then Layer 2.
+A program that calls `layer2_flip` gets the double-buffered version of its
+screen mode. Sprites are drawn over the graphics and the text.
 
-Pixels outside the screen (in 256 × 192: rows 192 and below) are ignored by `plot`. Pixels are accessed through MMU
-slot 0 (`$0000`–`$1FFF`); `draw_image` also uses slot 1 (`$2000`–`$3FFF`)
-while it copies and puts the ROM back there afterwards. Once Layer 2 drawing has been used, `memory[0]` …
-`memory[$1FFF]` show the last Layer 2 page used, not the ROM.
-
-### 14.1 320 × 256 and 640 × 256
+### 14.1 Screen modes
 
 ```lua
-layer2_mode(L2_320)        -- 320 x 256, 256 colours: the whole display, border included
-layer2_mode(L2_640)        -- 640 x 256, 16 colours (palette indices 0..15)
-layer2_mode(L2_256)        -- back to 256 x 192 (the default)
+layer2_mode(L2_256)        -- 256 x 192 in the middle of the 320 x 240 screen (the default)
+layer2_mode(L2_320)        -- 320 x 240, the whole screen
+layer2_mode(L2_640)        -- 640 x 240
 word w = layer2_width()    -- 256, 320 or 640
-word h = layer2_height()   -- 192 or 256
+word h = layer2_height()   -- 192 or 240
 ```
 
-* Every drawing call works in every mode: x goes up to 639, y up to 255.
-  Shapes are clipped to the current size; `layer2_clear`, `layer2_flip`
-  and `draw_image` follow the mode too.
-* In 640 × 256 a pixel is a palette index 0–15 and is half as wide as it is
-  tall: a round circle needs twice the radius across
-  (`fill_ellipse(x, y, 2 * r, r, c)`). Load the 16 colours with
-  `palette(PAL_LAYER2, i, colour)`.
-* The wide modes store pixels by columns: vertical lines and
-  `hline`/`fill_rect` in 320 × 256 are fast, 640 × 256 draws pixel by pixel.
-* The two buffers then take 16K banks 8–17 (instead of 8–13), and pictures
-  and `far` arrays start above them. The compiler arranges this when the
-  program calls `layer2_mode`.
+* Every drawing call works in every mode: x goes up to 639. Shapes are
+  clipped to the current size; `layer2_clear`, `layer2_flip` and
+  `draw_image` follow the mode too.
+* In 640 × 240 a pixel is half as wide as it is tall: a round circle needs
+  twice the radius across (`fill_ellipse(x, y, 2 * r, r, c)`).
+* 640 × 240 has no double-buffered version: `layer2_flip` there draws
+  straight onto the screen.
+* Changing the mode clears the screen.
 
-The example `hires.lz80n` switches between the two modes.
+The example `hires.lz80n` switches between the two wide modes.
 
 ---
 
 ## 15. Palettes
 
-Every layer has its own palette, so colours can be changed without
-redrawing anything. This is useful for colour cycling, fades and flashes.
+The graphics modes have a palette of 64 entries: entry `n` starts as the
+RRGGBB colour `n`, which is what `rgb()` colours select. Changing an entry
+changes everything drawn with it at once, without redrawing: useful for
+colour cycling, fades and flashes.
 
 | Call | Description |
 |------|-------------|
-| `palette(layer, index, colour)` | 8-bit `RRRGGGBB` colour |
-| `palette9(layer, index, colour)` | 9-bit `RRRGGGBBB` colour |
+| `palette(layer, index, colour)` | set entry `index` to an 8-bit `RRRGGGBB` colour |
+| `palette9(layer, index, colour)` | set entry `index` to a 9-bit `RRRGGGBBB` colour |
 | `rgb9(r, g, b)` → word | 9-bit colour: r, g, b 0–7 |
-| `palette_select(layer, second)` | show the first (`false`) or second (`true`) palette |
 
-`layer`: `PAL_ULA`, `PAL_LAYER2`, `PAL_SPRITES`, `PAL_TEXT`.
-Text colour `k` is entry `2k+1` of `PAL_TEXT`.
+`layer` is `PAL_LAYER2` (the Agon has one palette, so the other `PAL_`
+names give the same result). `palette_select` is accepted and does nothing.
 
-Every layer has a **second palette** too: `PAL_ULA_2`, `PAL_LAYER2_2`,
-`PAL_SPRITES_2`, `PAL_TEXT_2`. `palette_select(layer, second)` chooses which
-of the two a layer shows, so a whole prepared set of colours (a night
-version, a flash, a fade step) appears at once:
+The drawing colour that shows entry `i` (0–63) is
+`(i & 0x30) << 2 | (i & 0x0C) << 1 | i & 3`:
 
 ```lua
-for i = 0, 255 do
-    palette(PAL_LAYER2_2, byte(i), dim(byte(i)))   -- prepare the second palette
+function entry(byte i) -> byte
+    return (i & 0x30) << 2 | (i & 0x0C) << 1 | i & 3
 end
-palette_select(PAL_LAYER2, true)                   -- show it
-palette_select(PAL_LAYER2, false)                  -- and back
-```
 
-```lua
--- colour cycling: rewrite 16 Layer 2 palette entries every frame
+-- colour cycling: rewrite 16 palette entries every frame
 byte phase = 0
 while true do
     vsync()
@@ -1067,11 +1073,11 @@ while true do
 end
 ```
 
-See `examples/palette.lz80n`.
+See `examples/palette.lz80n` and `examples/hires.lz80n`.
 
 ---
 
-## 16. Hardware sprites and assets
+## 16. Sprites and assets
 
 ### 16.1 Assets
 
@@ -1084,13 +1090,11 @@ is relative to the source file.
 
 * `.png`: the image (width and height multiples of 16) is cut into 16 × 16
   sprite patterns, left to right and top to bottom, at most 64 patterns.
-  Colours are converted to the Next's `RRRGGGBB` format. Transparent pixels
-  (alpha < 128) become the sprite transparency colour `$E3`.
-* `.spr`: raw 8-bit sprite patterns (256 bytes each).
-* `.wav`: a sound sample (17.3).
-* `.pt3`: music (17.4).
+  Transparent pixels (alpha < 128) stay transparent.
+* `.spr`: raw 8-bit `RRRGGGBB` sprite patterns (256 bytes each, `$E3`
+  transparent).
 
-**Pictures for Layer 2**
+**Pictures**
 
 ```lua
 asset title = image("assets/title.png")       -- up to 256 x 255 pixels
@@ -1102,17 +1106,13 @@ const LOGO_W = image_width(logo)              -- size, known when compiling
 const LOGO_H = image_height(logo)
 ```
 
-* The PNG is converted to `RRRGGGBB` when compiling. Its pixels are stored
-  in their **own memory pages** (from 16K bank 14 up), not in the 31 KB
-  program area, so a full 256 × 192 picture (48 KB) costs the program
-  only 6 bytes. Pictures and `far` arrays (19.1) together can use about
-  780 KB.
-* `draw_image` copies the picture into Layer 2 (the buffer being drawn),
-  clipped at every edge. Rows are copied with `LDIR`: a full screen takes
-  about 2 frames at 28 MHz.
-* Transparent PNG pixels (alpha < 128) are **skipped**, so the screen shows
-  through, like with sprites. A picture without transparent pixels is
-  copied with the faster plain copy.
+* The PNG is converted to the VDP's RGBA2222 pixels when compiling. They
+  are stored after the program code, not in the 64 KB data segment, so a
+  full 256 × 192 picture (48 KB) costs the data segment nothing.
+* On its first use a picture is sent to the VDP as a bitmap; after that
+  `draw_image` is one short VDP command, so drawing it again is fast.
+* Transparent PNG pixels (alpha < 128) are not drawn, so the screen shows
+  through, like with sprites.
 * `image_width` and `image_height` are constants.
 
 **Tiles from one picture.** `draw_image_part(img, x, y, sx, sy, w, h)`
@@ -1139,11 +1139,11 @@ from one tile sheet.
 
 ### 16.2 Sprites
 
-The Next has 128 hardware sprites: `sprite[0]` … `sprite[127]`.
+The VDP shows the sprites: `sprite[0]` … `sprite[127]`.
 
 ```lua
 sprite_load(0, sheet)              -- upload the patterns from slot 0
-sprites_visible(true, false)       -- sprites on, not over the border
+sprites_visible(true, false)       -- sprites on
 
 sprite[0].position(152, 200)
 sprite[0].show(0)                  -- pattern 0, visible
@@ -1154,14 +1154,13 @@ sprite[1].pattern = 2
 sprite[1].mirror_x = true
 sprite[1].scale = 1                -- 0..3: x1, x2, x4, x8
 sprite[1].visible = true
-sprite[1].update()                 -- send the changed fields to the hardware
+sprite[1].update()                 -- send the changed fields to the VDP
 ```
 
 | Field | Description |
 |-------|-------------|
-| `x`, `y` | position (word). The 256 × 192 area starts at 32, 32 |
+| `x`, `y` | position (word, 0–511; 448–511 are -64 … -1, just off the left or top edge). In `L2_256` the 256 × 192 picture starts at 32, 32; in the other modes (0, 0) is the top left corner of the screen |
 | `pattern` | pattern number |
-| `palette` | palette offset 0–15 |
 | `visible`, `mirror_x`, `mirror_y`, `rotate` | bool |
 | `scale` | 0–3 |
 | `id` | the sprite's number (read only) |
@@ -1171,15 +1170,19 @@ sprite[1].update()                 -- send the changed fields to the hardware
 | `position(x, y)` | move and update |
 | `show(pattern)` | set the pattern and show it |
 | `hide()` | hide it |
-| `update()` | send all fields to the hardware |
+| `update()` | send all fields to the VDP |
 | `overlaps(other)` → bool | do the two sprites' squares overlap? |
+
+* Changes are shown together at the next `vsync()`, so a whole frame's
+  moves appear at once.
+* A mirrored, rotated or scaled pattern is made into its own VDP bitmap the
+  first time it is used; after that it costs nothing extra.
+* The `palette` field exists and is not used.
 
 ### 16.3 Collision detection
 
-There are two ways, and they work well together:
-
 ```lua
-if sprite_collision() then            -- pixel-exact hardware flag
+if sprite_collision() then            -- any two visible sprites overlap?
     for e = 1, 8 do
         if sprite[0].overlaps(sprite[e]) then
             -- sprite 0 hit sprite e
@@ -1189,18 +1192,12 @@ end
 ```
 
 * `sprite[a].overlaps(sprite[b])` → bool: do the two sprites' squares
-  (16 << `scale` pixels wide) overlap? It works from the shadow fields
-  (`x`, `y`, `scale`, `visible`), so it sees values set without
-  `update()`. `false` when either sprite is hidden. Transparent pixels
-  count, and there is no wrapping at the screen edges. For a tighter
-  hitbox, compare rectangles in your own code, as `examples/shooter.lz80n`
-  does.
-* `sprite_collision()` → bool: the hardware collision flag (port `$303B`,
-  bit 0). True when the non-transparent pixels of two visible sprites
-  overlapped on the displayed area since the last call. Reading clears the
-  flag. The hardware does not say which two sprites collided: find them
-  with `overlaps`. The hardware sets the flag while drawing, so after a
-  move it reports at the earliest in the next frame (after `vsync()`).
+  (16 << `scale` pixels wide) overlap? It works from the fields (`x`, `y`,
+  `scale`, `visible`), so it sees values set without `update()`. `false`
+  when either sprite is hidden. For a tighter hitbox, compare rectangles in
+  your own code, as `examples/shooter.lz80n` does.
+* `sprite_collision()` → bool: does any pair of the visible sprites
+  overlap (their squares, as `overlaps`)?
 
 See `examples/sprites.lz80n`: a class that controls sprites.
 
@@ -1208,15 +1205,16 @@ See `examples/sprites.lz80n`: a class that controls sprites.
 
 ## 17. Sound and music
 
-The Next has three AY-3-8912 sound chips (TurboSound), which give
-**9 channels**: channel = chip × 3 + voice, so channels 0–2 are on chip 0, 3–5
-on chip 1 and 6–8 on chip 2.
+The sound module uses **9 channels** of the VDP's audio system (channels
+0–8): square waves for tones and noise for effects. For the tune notation
+and the note numbers, three groups of three channels are handled like three
+sound chips: channels 0–2, 3–5 and 6–8.
 
 ### 17.1 Sound effects
 
 ```lua
 beep(3, 60, 12)            -- note 60 (C5) on channel 3 for 12 frames; does not wait
-tone(6, 300)               -- square wave, AY period 300
+tone(6, 300)               -- square wave, period 300
 volume(6, 12)              -- 0..15
 noise(7, 18)               -- noise on channel 7
 sound_off(6)
@@ -1226,13 +1224,13 @@ sound_off(6)
 |------|-------------|
 | `beep(ch, note, frames)` | play a note for a number of frames, in the background |
 | `tone(ch, period)` | square wave; frequency = 109375 / period Hz (period 1–4095) |
-| `noise(ch, period)` | noise, period 0–31 (one noise generator per chip) |
+| `noise(ch, period)` | noise, period 0–31 (one noise setting per group of three channels) |
 | `volume(ch, v)` | volume 0–15 |
 | `sound_off(ch)` | silence a channel and stop its tune |
 | `sound_reset()` | silence everything |
-| `note_period(n)` → word | AY period of note `n` |
+| `note_period(n)` → word | the period of note `n` |
 | `playing(ch)` → bool | is a beep or tune still playing |
-| `ay_write(chip, reg, value)` | write an AY register directly |
+| `ay_write(chip, reg, value)` | set a register of a channel group (chip 0–2) directly: 0–5 the tone periods, 6 the noise period, 7 the mixer, 8–10 the volumes |
 
 Notes are numbered `n = octave × 12 + semitone`: C4 = 48, A4 = 57 (440 Hz),
 C5 = 60.
@@ -1260,7 +1258,7 @@ play_loop(1, "o3 l24 c g c g c g < g > c")
 play(2, "o4 l8 c e g >c")              -- once
 ```
 
-Tunes use a notation similar to the 128K / NextBASIC `PLAY` command:
+Tunes use a notation similar to BASIC's `PLAY` command:
 
 | Symbol | Meaning |
 |--------|---------|
@@ -1268,170 +1266,67 @@ Tunes use a notation similar to the 128K / NextBASIC `PLAY` command:
 | `r` | rest (same length rules) |
 | `o4` | octave 0–8 (default 4) |
 | `>` `<` | one octave up / down |
-| `l10` | default note length in frames (default 10; 50 frames = 1 second) |
+| `l10` | default note length in frames (default 10; 60 frames = 1 second) |
 | `v12` | volume 0–15 (default 12) |
 
 Spaces and other characters are ignored. The last frame of each note is
 silent, so repeated notes are heard separately.
 
-`play` and `beep` **do not stop the program**. A sound driver written in LZ80N
-runs in the frame interrupt and steps all channels. The game keeps running
-while the music plays.
+`play` and `beep` **do not stop the program**. A sound driver written in
+LZ80N steps all channels once for every frame that has passed; it runs in
+`vsync()` (and in `pause` and `wait_key`, which call it), because the VDP's
+command stream cannot be used from an interrupt. A game that calls
+`vsync()` every frame therefore hears its music without gaps.
 
 See `examples/sound.lz80n`.
 
-### 17.3 Samples (digital sound)
-
-```lua
-asset boom = "assets/boom.wav"
-asset engine = "assets/engine.wav"
-
-sample_play(boom)            -- once
-sample_loop(engine)          -- over and over
-if sample_playing() then ... end
-sample_stop()
-```
-
-* `.wav` files with 8 or 16 bit PCM, mono or stereo, are converted to 8-bit
-  mono when compiling. Rates from 4 kHz to 31.25 kHz are kept; others are
-  converted to 15.6 kHz. Like pictures, samples live in their own memory
-  pages, not in the 31 KB program area: one second at 15.6 kHz is about
-  15 KB.
-* Playback runs **in the background**: the zxnDMA sends the bytes to the
-  DAC (port `$DF`) at the sample's rate, through a 4 KB buffer at
-  `$7000`–`$7FFF` that the frame interrupt refills. The program goes on,
-  and the AY sound (17.1, 17.2) keeps working.
-* One sample sounds at a time; a new `sample_play` replaces the current one.
-* While a sample plays, the DMA is busy: `dma_copy`, `dma_fill` and
-  `layer2_clear` then do their work with the CPU (correct, but slower:
-  clearing Layer 2 takes about 2 frames).
-
-See `examples/samples.lz80n`.
-
-### 17.4 ProTracker 3 music
-
-```lua
-asset tune = "assets/tune.pt3"
-
-music_play(tune)             -- loops from the module's loop position
-music_once(tune)             -- once, then silence
-music_play(tune, 2)          -- on AY chip 2 (0-2, default 0)
-if music_playing() then ... end
-music_stop()
-```
-
-* `.pt3` modules from ProTracker 3 or Vortex Tracker II (one AY; of a
-  TurboSound module the first part). All five note tables, the 3.3-3.4 and
-  3.5+ volume tables, samples, ornaments, envelopes and the effects
-  (glissando, portamento, sample and ornament offsets, vibrato, envelope
-  slide, tempo) are supported.
-* The compiler plays the module through **when compiling** and stores the
-  13 AY registers of every frame (only those that change, about 4-8 bytes
-  per frame) in their own memory pages: a 3-minute song is about 60 KB of
-  banks, a few bytes of the program area. In the game, the frame interrupt
-  only copies the next frame to the chip: almost no CPU time.
-* The music owns one AY chip; `beep`, `play` and `tone` work on the
-  channels of the other two (17.1: channels 3-8 for chips 1 and 2).
-* Samples (17.3) sound at the same time.
-
-See `examples/music.lz80n` (its tune is made by `assets/make_music.py`).
-
 ---
 
-## 18. Interrupts and the copper
-
-### 18.1 Interrupt handlers
+## 18. The frame interrupt
 
 ```lua
 word ticks = 0
 
-interrupt frame             -- once every frame (50 times a second)
+interrupt frame             -- once every frame (60 times a second)
     ticks += 1
 end
-
-interrupt raster(96)        -- when the display reaches line 96
-    nextreg[0x4A] = 0x1C    -- change the background colour mid-screen
-end
-
-interrupt raster(160)
-    nextreg[0x4A] = 0
-end
 ```
 
-* Line numbering: 0–191 is the display, 192 and above is the bottom border
-  and vertical blank, and the top border is about 280–311 (50 Hz).
-* Each line can have one handler. The line must be a constant 0–311.
-* Handlers should be **short**. A raster line is about 1800 clock cycles at
-  28 MHz.
-* Use `nextreg[…] = …` with constant registers.
-* Do not print text or draw on Layer 2 from a handler: the cursor and the
-  memory mapping are shared with the main program.
-* Functions called from a handler cannot also be called from the main
+* The handler runs at every VBLANK, in front of MOS's own handler, with all
+  registers saved. The main program goes on afterwards.
+* Handlers should be **short**.
+* Do not print text, draw or play sound from a handler: the VDP's command
+  stream is shared with the main program.
+* Functions called from the handler cannot also be called from the main
   program (static frames, see 7.1).
-
-With raster handlers present, `vsync()` returns at the bottom of the display
-(line 192), the best moment to update the picture.
-
-### 18.2 Copper
-
-The copper is a small co-processor that changes Next registers at chosen
-raster positions, without using the CPU.
-
-| Call | Description |
-|------|-------------|
-| `copper_begin()` | stop the copper and start writing a new list |
-| `copper_wait(line)` | wait until the raster reaches `line` |
-| `copper_move(reg, value)` | write Next register `reg` (0–127) |
-| `copper_start()` | finish the list and run it every frame |
-| `copper_stop()` | stop the copper |
-
-```lua
--- rainbow background: a new colour every 8 lines
-copper_begin()
-for i = 0, 23 do
-    copper_wait(word(i) * 8)
-    copper_move(0x4A, rgb(byte(i) & 7, byte(i >> 1) & 7, 2))
-end
-copper_start()
-```
-
-Rebuild the list right after `vsync()` to avoid tearing. See
-`examples/raster.lz80n`.
+* The handler is taken out again when the program ends.
 
 ---
 
-## 19. Memory, ports, Next registers and DMA
+## 19. Memory, far arrays and files
 
 | Construct | Description |
 |-----------|-------------|
-| `memory[addr]` | read / write a byte at a 16-bit address |
-| `port[n]` | read / write a 16-bit I/O port |
-| `nextreg[n]` | read / write a Next register |
+| `memory[addr]` | read / write a byte at a 16-bit address of the data segment |
 | `addr(x)` → word | address of a variable, array, element or field |
-| `dma_copy(src, dst, len)` | copy memory with the zxnDMA |
-| `dma_fill(dst, len, value)` | fill memory with the zxnDMA |
+| `dma_copy(src, dst, len)` | copy memory (`LDIR`) |
+| `dma_fill(dst, len, value)` | fill memory |
 
 ```lua
-nextreg[0x07] = 3                     -- direct NEXTREG instruction
-byte machine = nextreg[0x00]
-memory[0x5800] = 0x47
 dma_copy(addr(level), addr(backup[0]), 256)
 dma_fill(addr(map[0]), 256, 0)
+byte first = memory[addr(map[0])]
 ```
 
-DMA transfers are much faster than copying with a loop. The CPU waits until
-a transfer is finished. Addresses are CPU addresses, so the current memory
-mapping applies.
+Variables, arrays and strings live in one **64 KB data segment**
+(`$040000`–`$04FFFF`, chapter 22), so their addresses are 16-bit.
 
----
+### 19.1 `far` arrays: data outside the data segment
 
-### 19.1 `far` arrays: data in memory banks
-
-The program area (code and ordinary variables) is about 31 KB. Large data
-can live in the Next's other memory instead:
+Large data can live in the rest of the Agon's memory instead:
 
 ```lua
-far byte level[22][720]                 -- 15840 bytes, outside the program area
+far byte level[22][720]                 -- 15840 bytes, outside the data segment
 far word scores[10000]
 far fixed curve[] = {0.5, 1, 1.5, 2}    -- initialisers work too
 far byte map[64][64] = {{1, 1, 1}, {1, 0, 1}}
@@ -1443,41 +1338,40 @@ scores[i] = scores[i - 1] + 10
 
 * Element types: `byte`, `sbyte`, `word`, `sword`, `fixed`, `bool`; one or
   more dimensions; at most 64 KB per array. Declared at the top level.
-* The data is stored in 8K pages from 16K bank 14 up, shared with the
-  pictures (`image(...)`): about 780 KB together. The values of an
-  initialiser are part of the `.nex` file; arrays without one are cleared
-  when the program starts (about 1 ms for each 8K at 28 MHz).
+* The arrays follow the program in memory, up to `$0AF000` (the end of the
+  Agon's memory is kept for MOS and for `file_run`). The values of an
+  initialiser are part of the `.bin` file; arrays without one are cleared
+  when the program starts.
 * `far noinit byte buf[60000]` is not cleared: until the program writes its
   elements they hold whatever was in memory. It saves the time for large
   arrays that are filled before they are read. Such an array has no
   initialiser.
-* An element is read or assigned like any array element. A page is mapped
-  into MMU slot 1 (`$2000`–`$3FFF`) on access, so it costs a little more
-  than an ordinary array (about 60–80 T-states when the page is already
-  mapped). Interrupt handlers may use `far` arrays: the mapping is saved
-  and restored around them.
+* An element is read or assigned like any array element, with a 24-bit
+  address: it costs only a few cycles more than an ordinary array. The
+  frame interrupt's handler may use `far` arrays too.
 * A `far` element cannot be passed by reference or used with `addr()`; a
   whole row (`level[y]`) cannot be used on its own.
 
 ### 19.2 Files on the SD card
 
-The file module reads and writes files on the SD card through the esxDOS
-API of NextZXOS. It is part of a program when it uses a name starting with
-`file_` or `FILE_`.
+The file module reads and writes files on the SD card through the MOS API.
+It is part of a program when it uses a name starting with `file_` or
+`FILE_`.
 
 | Function | Description |
 |----------|-------------|
 | `file_open(name, mode)` → byte | open a file: `FILE_READ`, `FILE_WRITE` (create or empty) or `FILE_APPEND`; a handle or `FILE_ERROR` |
 | `file_close(h)` | close a file (or a folder) |
-| `file_read(h, address, count)` → word | read up to `count` bytes to `address` (at `$4000` or above); the number read, 0 at the end |
+| `file_read(h, address, count)` → word | read up to `count` bytes to `address`; the number read, 0 at the end |
 | `file_write(h, address, count)` → word | write `count` bytes from `address`; the number written |
 | `file_getc(h)` → word | the next byte, or `FILE_EOF` at the end (buffered) |
 | `file_seek(h, pos)`, `file_pos(h)` → long, `file_size(h)` → long | the position and the size |
 | `file_exists(name)` → bool, `file_delete(name)` → bool | |
 | `file_opendir(path)` → byte | open a folder (`"."`: the current one) for `file_readdir`; a handle or `FILE_ERROR` |
 | `file_readdir(h, address)` → bool | the next entry into a 280-byte buffer: attributes (bit 4: a folder), the name ending with 0, time, date (2 + 2 bytes), size (4 bytes); false at the end |
-| `file_exec(command)` → bool | run a dot command, e.g. `file_exec("nexload game.nex")` (does not come back when it starts another program) |
-| `file_status` | the esxDOS error code of the last call (0: no error) |
+| `file_exec(command)` → bool | run a MOS command, e.g. `file_exec("cd games")` |
+| `file_run(name)` → bool | start another program in place of this one (does not come back; false if the file is not there) |
+| `file_status` | the MOS error code of the last call (0: no error) |
 
 ```lua
 byte h = file_open("scores.txt", FILE_WRITE)
@@ -1496,29 +1390,40 @@ if d ~= FILE_ERROR then file_close(d) end
 ```
 
 File names may be long names and may contain folders (`levels/1.dat`).
+Addresses are addresses of the data segment (any variable or array).
+
+---
 
 ## 20. Inline assembly
 
 ```lua
-function fast_border(byte c)
+function beep_vdu()
     asm
-        ld a,(l_fast_border_c_1)   ; parameter label: see the .asm file
-        out ($FE),a
+        ld a,7                     ; VDU 7: the bell
+        rst.lis $10
     end
 end
 ```
 
 * The lines between `asm` and `end` are copied into the output unchanged
-  (SjASMPlus syntax).
+  and assembled by the built-in eZ80 assembler.
+* The code runs in ADL mode with MB = `$04`: an instruction that reads or
+  writes memory with a 16-bit address (`ld a,(label)`, `ld (hl),a` …)
+  reaches the data segment; the assembler adds the `.SIS` suffix to it.
+  Write `.lil` for a 24-bit access (`ld.lil a,(hl)`); calls, jumps and the
+  stack are 24-bit.
+* MOS is reached with `rst.lis $08` (the API) and `rst.lis $10` (VDU
+  output).
 * The compiler keeps no values in registers between statements, so an
   `asm` block may use `AF BC DE HL IX IY` and the shadow registers.
-* It must keep `SP` and the stack balanced, and must not change the
-  interrupt mode or the `I` register.
+* It must keep `SP` and the stack balanced, must leave `MB` at `$04`, and
+  must not change the interrupt mode.
 * Use local labels (`.loop`) or unique names.
 * The peephole optimiser never changes `asm` blocks.
 
 To find the label of a variable, compile with `-S` and look at the `.asm`
-file. Globals are named `g_<name>`, locals `l_<function>_<name>_<n>`.
+file. Globals are named `g_<name>`, parameters `p_<function>_<name>`,
+locals `l_<function>_<name>_<n>`.
 
 ---
 
@@ -1535,12 +1440,12 @@ care. These rules help when every cycle counts:
    `&`.
 3. **Division by a variable is the most expensive basic operation** (a
    16-step loop). Avoid it in inner loops.
-4. **`for` loops with step ±1** are the fastest loops. An empty iteration
-   with a `word` counter takes 59 clock cycles.
+4. **`for` loops with step ±1** are the fastest loops.
 5. **Prefer `fixed` to emulated floating point.** `fixed + fixed` is a single
    16-bit addition.
-6. **Use the hardware**: `layer2_clear`, `dma_copy` and `dma_fill` use the
-   DMA; `hline` uses `LDIR`; sprites and the copper cost no CPU time.
+6. **Draw less.** Every drawing call is a VDP command sent over the serial
+   link: a `fill_rect` is far cheaper than many `plot`s, and a picture
+   already sent to the VDP (`draw_image`) is one short command.
 7. **Avoid long strings in inner loops.** Every string assignment copies the
    text.
 8. **Check the generated code.** `lz80nc -S` writes the `.asm` file with the
@@ -1548,10 +1453,9 @@ care. These rules help when every cycle counts:
 
 ### Benchmarks
 
-`benchmarks/` contains the same seven tasks in LZ80N and NextBASIC (loop,
-arithmetic, prime sieve, printing, strings, square root, pixel drawing).
-`benchmark_int.bas` repeats the loop and arithmetic tasks with NextBASIC
-integer variables. Details and results are in `benchmarks/README.md`.
+`benchmarks/benchmark.lz80n` times seven tasks (loop, arithmetic, prime
+sieve, printing, strings, square root, pixel drawing). Details and results
+are in `benchmarks/README.md`.
 
 ---
 
@@ -1559,77 +1463,53 @@ integer variables. Details and results are in `benchmarks/README.md`.
 
 ### 22.1 Startup
 
-1. Interrupts off, stack set up, **CPU at 28 MHz**.
-2. The ULA screen is switched off. Layer order S-U-L. Layer 2 is prepared
-   (256 × 192).
-3. The tilemap text layer and the font are set up.
-4. Own **IM2 interrupt handler**: frame counter, `interrupt` handlers, sound
-   driver.
+1. MOS loads the `.bin` file to `$040000` and starts it in ADL mode.
+2. The registers MOS needs are saved, `MB` is set to `$04` (the data
+   segment) and the stack is set up in the data segment.
+3. The MOS system variables and keyboard map are found, the text cursor is
+   switched off, the ink is white and the screen is cleared.
+4. `far` arrays without initialisers are cleared; a program that uses
+   graphics switches to its screen mode.
 5. The library modules used by the program are initialised (sound,
-   sprites …).
-6. Interrupts on, then the main program runs.
+   sprites …), and the frame interrupt is installed when there is one.
+6. The main program runs.
 
-The program does not use the ROM or its system variables. When the main
-program ends, the processor idles in an `EI : HALT` loop.
+When the main program ends (or calls `file_run`), the frame interrupt is
+taken out, the cursor is switched on and the program returns to MOS.
 
 ### 22.2 Memory map
 
 ```
-$0000..$1FFF  MMU slot 0: Layer 2 drawing window (after drawing)
-$4000..$5AFF  ULA screen (unused, cleared)
-$6000..$69FF  tilemap (text layer)
-$6C00..$6FFF  text font
-$2000..$3FFF  MMU slot 1: far data / picture pages, mapped on access
-$4000..$5FFF  MMU slot 2: banked code pages (while a banked function runs)
-banks 8-10    Layer 2 buffer 1, banks 11-13: buffer 2 (set at startup)
-banks 14..    pictures and far arrays
-$8000..$FCFF  program code and data (checked at compile time)
-$FDFC..       stack (grows downwards)
-$FDFD..$FDFF  JP to the interrupt handler
-$FE00..$FF00  IM2 vector table
+$040000         the MOS header (jp to the start, "MOS" at $040040)
+$04xxxx         startup code and runtime library
+                variables, arrays, strings (the data segment: MB = $04,
+                16-bit addresses), then the 4 KB stack
+                the main program and the functions (24-bit code: may go
+                past $050000)
+after the code  pictures (RGBA2222 pixels) and far arrays
+$0AF000         kept for file_run (the loader of the next program)
 ```
+
+Everything in the data segment must fit in its 64 KB: the assembler stops
+with an error if it does not. Code, pictures and `far` arrays may use the
+rest of the memory up to `$0AF000`.
 
 ### 22.3 Standard modules
 
-Some libraries are written in LZ80N itself (sprites, Layer 2 shapes,
-palettes, copper, sound). They are compiled in only when the program uses
-them, so an unused library costs no memory.
+Some libraries are written in LZ80N itself (sprites, graphics shapes,
+palettes, sound, files). They are compiled in only when the program uses
+them, so an unused library costs no memory. Functions the program never
+calls are left out too.
 
 ### 22.4 The compiler
 
-`lexer → parser → AST → type checks and Z80N code → peephole optimiser →
-SjASMPlus → .nex`.
+`lexer → parser → AST → type checks and eZ80 code → peephole optimiser →
+built-in eZ80 assembler → MOS .bin`.
 
 The test suite (`cargo test`) compiles small programs, runs them in a
-built-in Z80N emulator (with clock cycle counting, raster timing, IM2
-interrupts, copper, DMA and AY registers) and checks the output, the screen
-and the hardware state.
-
-### 22.5 Code banking
-
-Programs can be larger than the 31 KB program area. When the resident part
-would not fit, the compiler moves functions into 8K **code pages**,
-automatically, largest first. Nothing changes in the source.
-
-* A banked function runs in MMU slot 2 (`$4000`–`$5FFF`, unused because
-  the ULA screen is off). A call goes through an 8-byte stub that maps the
-  function's page, calls it and maps the caller's page back, so banked
-  functions can call each other across pages, return values and use
-  everything else as usual. A call costs about 150 T-states extra.
-* Code pages come after the pictures and `far` arrays (from 16K bank 14
-  up). Interrupt handlers stay resident; functions they call may be banked
-  (the mapping is saved and restored).
-* The main program can be large too. If it does not fit even with all its
-  functions banked, the compiler moves its big statements (loops, `if`
-  blocks, long statements, innermost first) into hidden functions, which
-  are banked the same way. A `break` that leaves such a statement, or
-  inline `asm`, keeps it in place.
-* What always stays resident: global variables, strings and other data, the
-  runtime, and the main program's small statements. If those alone are too
-  large, the assembler reports it; move big tables into `far` arrays (19.1).
-* `lz80nc --bank-all game.lz80n` puts every function, and the bigger
-  statements of the main program, into code pages, to try banking with a
-  small program (for example `examples/banks.lz80n`).
+built-in Agon emulator (the eZ80 in ADL mode, the MOS API, the VDP's text,
+graphics, sprites and audio commands, the keyboard and the frame interrupt)
+and checks the output, the screen and the VDP commands sent.
 
 ---
 
@@ -1637,13 +1517,14 @@ automatically, largest first. Nothing changes in the source.
 
 Not supported yet:
 
-* more than about 31 KB of global variables and data in the program area
-  (big tables belong in `far` arrays, 19.1)
+* more than 64 KB of variables, strings and the stack together (big tables
+  belong in `far` arrays, 19.1)
+* `far` arrays of `long` and `fixed16`, `for` loops counting in `long`
+* digital samples and tracker music
 
-Planned order: benchmarks against NextBASIC on real hardware →
-`long`/`fixed16`/Layer 2 modes → constructors and inheritance → memory banks
-→ sample playback and music import → an intermediate representation and
-register allocation.
+Planned: a pre-assembled runtime for the compiler on the Agon (faster
+compiling there), more VDP features (more screen modes and colours), and
+register allocation in the code generator.
 
 ---
 
@@ -1653,17 +1534,16 @@ register allocation.
 
 | Function | Chapter |
 |----------|---------|
-| `print`, `write`, `at`, `ink`, `cls`, `border` | 11 |
+| `print`, `write`, `at`, `ink`, `cls` | 11 |
 | `key`, `kempston`, `any_key`, `wait_key` | 12 |
-| `vsync`, `pause`, `frames`, `random`, `seed`, `cpu_speed` | 13 |
-| `layer2_visible`, `layer2_clear`, `layer2_flip`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
+| `vsync`, `pause`, `frames`, `random`, `seed` | 13 |
+| `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
 | `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
 | `palette`, `palette9`, `rgb9` | 15 |
 | `sprite_load`, `sprites_visible`, `sprite[n]`, `sprite_collision` | 16 |
 | `beep`, `tone`, `noise`, `volume`, `sound_off`, `sound_reset`, `play`, `play_loop`, `playing`, `note_period`, `ay_write` | 17 |
-| `copper_begin`, `copper_wait`, `copper_move`, `copper_start`, `copper_stop` | 18 |
-| `memory[]`, `port[]`, `nextreg[]`, `addr`, `dma_copy`, `dma_fill`, `far` arrays | 19 |
-| `file_open`, `file_close`, `file_read`, `file_write`, `file_getc`, `file_seek`, `file_pos`, `file_size`, `file_exists`, `file_delete`, `file_opendir`, `file_readdir`, `file_exec` | 19.2 |
+| `memory[]`, `addr`, `dma_copy`, `dma_fill`, `far` arrays | 19 |
+| `file_open`, `file_close`, `file_read`, `file_write`, `file_getc`, `file_seek`, `file_pos`, `file_size`, `file_exists`, `file_delete`, `file_opendir`, `file_readdir`, `file_exec`, `file_run` | 19.2 |
 | `len`, `sub`, `find`, `val`, `str`, `asc`, `chr`, `upper`, `lower` | 9 |
 | `abs`, `min`, `max`, `clamp`, `sqrt`, `sin`, `cos`, `atan2`, `round` | 10 |
 
@@ -1674,154 +1554,150 @@ register allocation.
 | `BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE` | 0–7 |
 | `BRIGHT_BLACK` … `BRIGHT_WHITE` | 8–15 |
 | `KEY_A` … `KEY_Z`, `KEY_0` … `KEY_9`, `KEY_SPACE`, `KEY_ENTER`, `KEY_CAPS`, `KEY_SYM` | key codes |
-| `JOY_RIGHT JOY_LEFT JOY_DOWN JOY_UP JOY_FIRE` | Kempston bits |
-| `MHZ_3 MHZ_7 MHZ_14 MHZ_28` | 0–3 |
+| `JOY_RIGHT JOY_LEFT JOY_DOWN JOY_UP JOY_FIRE` | joystick bits |
 | `NOT_FOUND` | 255 |
 | `TRANSPARENT` | `$E3` |
-| `PAL_ULA PAL_LAYER2 PAL_SPRITES PAL_TEXT` | palette selectors (first palettes) |
-| `PAL_ULA_2 PAL_LAYER2_2 PAL_SPRITES_2 PAL_TEXT_2` | second palettes |
-| `L2_256 L2_320 L2_640` | Layer 2 modes |
+| `PAL_LAYER2` | the palette |
+| `L2_256 L2_320 L2_640` | screen modes |
+| `FILE_READ FILE_WRITE FILE_APPEND FILE_ERROR FILE_EOF` | files |
 
 ### 24.3 Example programs
 
 | File | Shows |
 |------|-------|
 | `hello.lz80n` | numbers, functions, `for`, colours |
-| `move.lz80n` | keyboard and Kempston joystick, `at` |
+| `move.lz80n` | keyboard and joystick, `at` |
 | `classes.lz80n` | structs, classes, methods, arrays of objects |
 | `inherit.lz80n` | constructors, inheritance, struct results, struct lists |
-| `text.lz80n` | the text layer, 16 colours |
-| `layer2.lz80n` | Layer 2 drawing, layering with text and sprites |
+| `text.lz80n` | text output, 16 colours |
+| `layer2.lz80n` | drawing, text and sprites over the graphics |
 | `math.lz80n` | `fixed`, `sin`/`cos`/`atan2`/`sqrt`, double buffering |
-| `palette.lz80n` | colour cycling, `dma_copy`, `addr` |
-| `hires.lz80n` | Layer 2 320 × 256 and 640 × 256, second palettes |
-| `raster.lz80n` | copper, raster and frame interrupts, `random` |
+| `palette.lz80n` | colour cycling |
+| `hires.lz80n` | the 320 × 240 and 640 × 240 modes, palette changes |
 | `strings.lz80n` | strings and string functions, a scrolling ticker |
 | `tables.lz80n` | array initialisers: menu, bar chart and colour tables, `/=` `%=` |
 | `life.lz80n` | Game of Life on 2-D arrays, 2-D initialisers |
 | `shapes.lz80n` | circles, ellipses, clipping, double buffering |
-| `images.lz80n` | PNG pictures on Layer 2, transparency |
+| `images.lz80n` | PNG pictures, transparency |
 | `tiles.lz80n` | a map drawn from the tiles of one picture, `draw_image_part` |
-| `banks.lz80n` | `far` arrays: a 16 KB cave map in memory banks |
+| `banks.lz80n` | `far` arrays: a 16 KB cave map outside the data segment |
 | `bignum.lz80n` | `long` and `fixed16`: big scores, 12!, a cannonball's path |
 | `recursion.lz80n` | recursion: a fractal tree, the Towers of Hanoi, mutual recursion |
 | `modules.lz80n` | a program in three files: `include`, `lib/screen.lz80n`, `lib/ball.lz80n` |
 | `shooter.lz80n` | a little space shooter: player cut from a picture, five kinds of 16x16 pixel-art enemies, stars, sound |
 | `sound.lz80n` | background music, `beep`, sound effects |
-| `samples.lz80n` | `.wav` samples on the DAC in the background |
-| `music.lz80n` | ProTracker 3 music, level meters |
-| `sprites.lz80n` | hardware sprites, PNG assets |
+| `sprites.lz80n` | sprites, PNG assets |
 | `benchmarks/benchmark.lz80n` | speed measurement |
 
 ---
 
-## 25. The compiler and the IDE on the Next
+## 25. The compiler and the IDE on the Agon
 
-LZ80N also runs on the ZX Spectrum Next itself (a 2 MB machine): the
-compiler is written in LZ80N as well, and `lz80nc` builds it for the Next.
+LZ80N also runs on the Agon itself: the compiler is written in LZ80N as
+well, and `lz80nc` builds it for the Agon.
 
-```powershell
-lz80nc --export-selfhost D:\lz80n      # the .nex files, the runtime files, the manual
+```sh
+lz80nc --export-selfhost /path/lz80n   # the programs, the runtime files, the manual
 ```
 
-The release packages contain the result in `next/lz80n` (and as
-`lz80n-VERSION-zxnext-sdcard.zip`). Copy the `lz80n` folder to the SD card,
-then in NextBASIC:
+Copy the folder to the SD card, then at the MOS prompt:
 
 ```
-.cd /lz80n
-.nexload ide.nex
+cd lz80n
+load ide.bin
+run
 ```
 
-The folder holds the five `.nex` programs; `lib/` the runtime, the modules
-and the manuals; `examples/` the example programs with their pictures,
-sounds and include files (open `examples/hello.lz80n` to start). A
-program's includes and assets are relative to its own folder.
+The folder holds the five programs (`ide.bin`, `lexer.bin`, `assets.bin`,
+`codegen.bin`, `asm.bin`), `lib/` the runtime, the modules and the manual,
+and `src/` the sources of the compiler. A program's includes and assets are
+relative to its own folder.
 
 ### 25.1 The LZ80N IDE
 
-`ide.nex` is a full-screen editor in the 80-column text mode: menus (File,
-Edit, Search, Build, Help), up to four open files in tabs, syntax
-highlighting, line numbers, a scroll bar, a status line, the Kempston mouse
-with a pointer (click, drag to select, double click a word, click a line
-number for the whole line or a tab for its file, the right button opens a
-menu, the wheel scrolls, the scroll bar pages and drags). It starts with a
-splash screen (Help -> About shows it again). The Next keyboard's own
-cursor, DELETE, EDIT, BREAK and EXTEND keys work too.
+`ide.bin` is a full-screen editor in 80 × 60 text (640 × 480, 16 colours):
+menus (File, Edit, Search, Build, Help), up to four open files in tabs,
+syntax highlighting, line numbers, a scroll bar, a status line, and the
+mouse with the VDP's pointer (click, drag to select, double click a word,
+click a line number for the whole line or a tab for its file, the right
+button opens a menu, the scroll bar pages and drags). It starts with a
+splash screen (Help -> About shows it again).
 
 | Keys | |
 |------|---|
-| CAPS+5 6 7 8 | cursor left, down, up, right |
-| CAPS+3 / CAPS+4 | page up / page down |
-| CAPS+0 / CAPS+9 | delete back / forward |
-| CAPS+1 (EDIT) | the menus |
-| CAPS+SPACE (BREAK) | cancel |
-| SYM+Q W E A S D F G X | `[` `]` `^` `~` `\|` `\` `{` `}` and the backquote |
-| EXTEND (CAPS+SYM), then N O S Q | new, open (the file browser), save, close |
-| EXTEND, then W / 1 2 3 4 | the next open file / the file of that tab |
-| EXTEND, then Z / Y | undo / redo |
-| EXTEND, then M A C X V K | mark, select all, copy, cut, paste, delete the line |
-| EXTEND, then T / CAPS+T / - | indent / unindent / comment the lines |
-| EXTEND, then I | format the code |
-| EXTEND, then F J P E G | find, find next, find previous, replace, go to a line |
-| EXTEND, then D / U | the definition of the word under the cursor / the functions |
-| EXTEND, then 9 / 0 | set or clear a bookmark / the next bookmark |
-| EXTEND, then B / R | compile / compile and run |
-| EXTEND, then L / H | the build output / the manual at the word under the cursor |
+| cursor keys, Page Up / Page Down | move |
+| Home / End | start / end of the line |
+| Ctrl + Home / Ctrl + End (or Ctrl + cursor up / down) | top / end of the text |
+| Backspace / Delete | delete back / forward |
+| F10 | the menus |
+| Esc | cancel |
+| Tab / Shift + Tab | indent / unindent the lines |
+| F1 | the manual at the word under the cursor |
+| Ctrl + N O S Q | new, open (the file browser), save, close |
+| Ctrl + W / Ctrl + 1 2 3 4 | the next open file / the file of that tab |
+| Ctrl + Z / Ctrl + Y | undo / redo |
+| Ctrl + M A C X V K | mark, select all, copy, cut, paste, delete the line |
+| Ctrl + - | comment the lines |
+| Ctrl + I | format the code |
+| Ctrl + F J P E G | find, find next, find previous, replace, go to a line |
+| Ctrl + D / Ctrl + U | the definition of the word under the cursor / the functions |
+| Ctrl + 9 / Ctrl + 0 | set or clear a bookmark / the next bookmark |
+| Ctrl + B / Ctrl + R | compile / compile and run |
+| Ctrl + L / Ctrl + H | the build output / the manual at the word under the cursor |
 
 **Files.** Up to four files are open; their tabs are on the right of the
 menu bar (the open one highlighted, `*` after a file with changes, the
-main program in brackets). File -> New (EXTEND N) and Open (EXTEND O) open
-a new tab; a file that is open already just shows its tab. EXTEND W goes to
-the next tab, EXTEND 1 to 4 to that tab, a click on a tab too. File ->
-Close (EXTEND Q) closes the file. A file with changes asks first: **Save
-the changes?** Y saves it (a new file asks for a name), N drops the
-changes, BREAK cancels. With four files open, New and Open replace the open
-file, with the same question. File -> Save all saves every file with a
-name. The first save of a file in a run keeps the old file as `name.bak`.
-File -> Recent files lists the last 8 files opened (kept in `ide.rec`).
+main program in brackets). File -> New (Ctrl+N) and Open (Ctrl+O) open a
+new tab; a file that is open already just shows its tab. Ctrl+W goes to the
+next tab, Ctrl+1 to 4 to that tab, a click on a tab too. File -> Close
+(Ctrl+Q) closes the file. A file with changes asks first: **Save the
+changes?** Y saves it (a new file asks for a name), N drops the changes,
+Esc cancels. With four files open, New and Open replace the open file, with
+the same question. File -> Save all saves every file with a name. The first
+save of a file in a run keeps the old file as `name.bak`. File -> Recent
+files lists the last 8 files opened (kept in `ide.rec`). The open files
+hold up to 640 lines together.
 
-**Undo.** Edit -> Undo (EXTEND Z) undoes the last change, Edit -> Redo
-(EXTEND Y) does it again; each file keeps 32 KB of its changes. Typing is
-undone a word at a time, a run of DELETEs at once, the other commands
+**Undo.** Edit -> Undo (Ctrl+Z) undoes the last change, Edit -> Redo
+(Ctrl+Y) does it again; the IDE keeps 4 KB of changes. Typing is
+undone a word at a time, a run of deletes at once, the other commands
 (paste, cut, replace all, format ...) one each. When the changes are undone
-to the saved text, the `*` goes. A change bigger than 32 KB cannot be
-undone (the status line says so).
+to the saved text, the `*` goes. A change bigger than that cannot be undone
+(the status line says so).
 
 **Typing.** ENTER keeps the indentation of the line, one level (4 spaces)
 more after the first line of a block (`function`, `if ... then`, `else`,
 `while ... do`, an open bracket ...). `end`, `else` or a closing bracket
 typed alone on a line goes back to the indentation of its block. Edit ->
-Indent (EXTEND T) and Unindent (EXTEND, then CAPS+T) move the lines of the
-selection (or the cursor's line) by 4 spaces; Edit -> Comment (EXTEND -)
-puts `-- ` before them, or takes it away when they all have it.
+Indent (Tab) and Unindent (Shift+Tab) move the lines of the selection (or
+the cursor's line) by 4 spaces; Edit -> Comment (Ctrl+-) puts `-- ` before
+them, or takes it away when they all have it.
 
-**Search.** Find (EXTEND F) selects the match (typing replaces it); EXTEND
-J and EXTEND P find the next and the previous one, around the end of the
-text. Letters match in any case unless Search -> Match case is on. Replace
-(EXTEND E) asks for the text and the new text, then at each match: Y
-replaces it, N goes to the next one, A replaces all of them in the text,
-BREAK stops. Search -> Definition (EXTEND D) goes to the `function`,
-`struct`, `class`, `interrupt`, `const` or `asset` that defines the word
-under the cursor: in this file, the other open files, then in the files the
-program includes (opened in a tab). Search -> Functions (EXTEND U) lists the
-functions, structs, classes and interrupt handlers of the file; ENTER goes
-to one. Bookmarks (EXTEND 9 sets or clears one, EXTEND 0 goes to the next)
-are shown by `>` in the line numbers. A bracket at the cursor and its pair,
-and a block word (`function`, `if`, `do` ... and its `end`), are
-highlighted.
+**Search.** Find (Ctrl+F) selects the match (typing replaces it); Ctrl+J
+and Ctrl+P find the next and the previous one, around the end of the text.
+Letters match in any case unless Search -> Match case is on. Replace
+(Ctrl+E) asks for the text and the new text, then at each match: Y replaces
+it, N goes to the next one, A replaces all of them in the text, Esc stops.
+Search -> Definition (Ctrl+D) goes to the `function`, `struct`, `class`,
+`interrupt`, `const` or `asset` that defines the word under the cursor: in
+this file, the other open files, then in the files the program includes
+(opened in a tab). Search -> Functions (Ctrl+U) lists the functions,
+structs, classes and interrupt handlers of the file; ENTER goes to one.
+Bookmarks (Ctrl+9 sets or clears one, Ctrl+0 goes to the next) are shown by
+`>` in the line numbers. A bracket at the cursor and its pair, and a block
+word (`function`, `if`, `do` ... and its `end`), are highlighted.
 
-**Compile** (Build -> Compile, EXTEND B) saves the files with changes and
+**Compile** (Build -> Compile, Ctrl+B) saves the files with changes and
 starts the compiler; it comes back to the IDE with the result and the same
 files open (a new file's text is kept too). The program compiled is the main
 file when the open file is one it includes, else the open file. While it
-works the IDE's screen stays behind the compiler's window, with its
-messages (and the time of each stage), and the mouse arrow still moves; the IDE shows
-them again afterwards (Build -> Build output, EXTEND L). An error is in red
-and puts the cursor on its line (in an included file it opens that file in
-a tab). **Compile & run** starts the program when it compiled.
+works the compiler shows its messages (and the time of each stage) in a
+window; the IDE shows them again afterwards (Build -> Build output,
+Ctrl+L). An error is in red and puts the cursor on its line (in an included
+file it opens that file in a tab). **Compile & run** starts the program when
+it compiled.
 
-**Edit -> Format code** (EXTEND I) indents every line by its blocks, 4
+**Edit -> Format code** (Ctrl+I) indents every line by its blocks, 4
 spaces a level: `function`, `if`, `while` / `for` ... `do`, `struct`,
 `class`, `interrupt` and `asm` open a level, `end` closes it, `else` and
 `elseif` stand one level back, and the lines inside open brackets (a
@@ -1837,29 +1713,32 @@ the names starting with it, `<type a name>` asks for a name.
 
 **Help -> Language manual** shows this manual, without the parts about the
 PC: left / right go to the chapters, ENTER on a line of the contents opens
-its chapter, F finds a text, N finds it again. EXTEND H opens it at the
-word under the cursor.
+its chapter, F finds a text, N finds it again. F1 (or Ctrl+H) opens it at
+the word under the cursor.
 
 ### 25.2 The stages
 
-The compiler runs as stages, each a `.nex` program that starts the next one:
-`lexer.nex` (tokens, includes and modules) -> `assets.nex` (pictures,
-samples, music; only when the program has assets) -> `codegen.nex` (the
-assembly, `out.asm`) -> `asm.nex` (`out.nex`). By hand, without the IDE:
+The compiler runs as stages, each a MOS program that starts the next one:
+`lexer.bin` (tokens, includes and modules) -> `assets.bin` (pictures and
+sprite patterns; only when the program has assets) -> `codegen.bin` (the
+assembly, `out.asm`) -> `asm.bin` (`out.bin`). By hand, without the IDE:
+save the program as `in.lz80n`, then
 
 ```
-COPY "myprog.lz80n" TO "in.lz80n"
-.nexload lexer.nex
+load lexer.bin
+run
 ```
 
 Errors go to `codegen.err`, `asm.err` or `assets.err`; `build.log` has the
-messages of the stages, which also appear on the screen in a window (over the
-IDE's screen when the IDE started them). A small program takes about 2 seconds of work at
-28 MHz (plus loading the stages from the SD card); one that uses the Layer 2
-module about 9 seconds. Only the functions the program can call are
-compiled (a module has many it does not use), the runtime comes
-ready-made (`lib/rt_core.bin`), the standard modules come lexed
-(`lib/*.tok`), and the assembler makes one pass.
+messages of the stages, which also appear on the screen. A small program
+takes about 3 seconds (plus loading the stages from the SD card), most of
+it in the assembler, which assembles the runtime with every program. Only
+the functions the program can call are compiled (a module has many it does
+not use), and the standard modules come lexed (`lib/*.tok`).
+
+Limits: a program of up to 8000 tokens, 5200 syntax tree nodes and 1500
+names (the compiler's own sources are larger: it does not compile itself
+on the Agon).
 
 The language is the same as with `lz80nc` on a PC (`selfhost/README.md`
 lists the details).

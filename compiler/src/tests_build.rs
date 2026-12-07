@@ -1,5 +1,5 @@
 //! Building programs: the MOS executable's layout, the modules and the
-//! symbols they bring, and clear errors for the ZX Spectrum Next hardware
+//! symbols they bring, and clear errors for what the Agon does not have
 //! (running programs: tests_lang, tests_ez80 on the built-in emulator).
 
 use std::path::PathBuf;
@@ -105,26 +105,26 @@ print(file_exists("t.txt"), file_delete("t.txt"), file_exec("cd /"))
 #[test]
 fn next_hardware_errors() {
     for (src, msg) in [
-        ("nextreg[7] = 3", "Next hardware: not available on the Agon"),
-        ("byte x = port[254]", "Next hardware: not available on the Agon"),
+        ("nextreg[7] = 3", "are not available on the Agon"),
+        ("byte x = port[254]", "are not available on the Agon"),
         ("copper_start()", "the copper module is not available on the Agon"),
         ("sample_stop()", "`sample_stop` is not available on the Agon"),
-        ("interrupt raster(96)\n    print(1)\nend", "raster interrupts are ZX Spectrum Next hardware"),
+        ("interrupt raster(96)\n    print(1)\nend", "raster interrupts are not available on the Agon"),
         ("asset snd = \"../examples/assets/x.wav\"", "not available on the Agon"),
         ("asm\n    nextreg $07,3\nend", ""),
     ] {
         match agon(src) {
             Err(e) => assert!(e.contains(msg), "{src}: {e}"),
             Ok(asm) => {
-                // Z80N instructions in inline asm: the assembler reports them
+                // instructions the eZ80 lacks in inline asm: the assembler reports them
                 let e = crate::asm::assemble(&asm, &dir()).err().unwrap_or_else(|| panic!("{src}: no error"));
-                assert!(e[0].msg.contains("Z80N"), "{src}: {}", e[0]);
+                assert!(e[0].msg.contains("not an eZ80 instruction"), "{src}: {}", e[0]);
             }
         }
     }
 }
 
-/// Layer 2 drawing through the VDP: every function of the module.
+/// Drawing through the VDP: every function of the module.
 #[test]
 fn layer2_module() {
     let (_, syms) = build(

@@ -1,281 +1,53 @@
 # Changelog
 
-## 1.6.0 — 2026-12-03
+## 1.0.0 — 2026-12-07
+
+The first version of LZ80N for the Agon Light and the Agon Console8 (MOS 3).
+
+**Compiler (`lz80nc`)**
+
+* Compiles LZ80N into eZ80 code in ADL (24-bit) mode and writes a MOS
+  executable (`.bin`, loaded at `$040000`). The code may be larger than
+  64 KB; variables, strings and the stack share one 64 KB data segment.
+* A built-in eZ80 assembler (`.SIS` / `.LIL` suffixes, `MLT`, `LEA`, 24-bit
+  `dl` data); `-S` writes the assembly, `--sym` a symbol file, an `.asm`
+  input is assembled as it is.
+* A peephole optimizer; 32-bit multiplication and division with fast paths
+  for 16-bit operands; `far` array elements reached with one 24-bit
+  address computation.
+
+**Language**
+
+* `byte sbyte word sword bool fixed long fixed16 string`, constants,
+  multi-dimensional arrays with initialisers, structs and classes with
+  constructors and inheritance, struct values, recursion, `include`,
+  `asset`, inline `asm`, `interrupt frame`, `far` arrays in the memory after
+  the program (up to the top of the Agon's 512 KB).
 
 **Library**
 
-* `draw_image_part(img, x, y, sx, sy, w, h)`: draws the `w` x `h` part of a
-  picture whose top left corner is at (`sx`, `sy`), e.g. one tile of a tile
-  sheet; clipped to the picture and to the screen, transparent pixels
-  skipped, in every Layer 2 mode. In the compiler on the Next too.
-* New example: `tiles.lz80n`, a map with a flowing river drawn from the
-  16x16 tiles of one picture.
+* Text: `print`, `write`, `at`, `ink`, `cls` (VDU text of the VDP).
+* Keyboard (`key`, `any_key`, `wait_key`) through the MOS keyboard map, a
+  joystick on port 1 of the Console8 and the cursor keys (`kempston`).
+* Graphics through the VDP: 256 × 192, 320 × 240 or 640 × 240 in 64
+  colours, points, lines, rectangles, circles, ellipses, triangles, double
+  buffering, PNG pictures as VDP bitmaps, `draw_image_part` for tiles.
+* Palettes (VDU 19), VDP sprites (128 sprites, mirrored, rotated and scaled
+  variants made on first use), sound on 9 VDP audio channels (tones, noise,
+  `beep`, tunes played in the background).
+* Files on the SD card through the MOS API, `file_run` to start another
+  program.
 
-**LZ80N IDE**
+**Self-hosted compiler and IDE**
 
-* Several files: up to four open at once, in tabs on the right of the menu
-  bar (the main program in brackets, `*` after a changed file). File -> New
-  and Open open a new tab; EXTEND W goes to the next tab, EXTEND 1-4 to a
-  tab, a click on a tab too; File -> Close (EXTEND Q), File -> Save all. A
-  compile keeps the open files (and the text of a new file).
-* Undo and redo (EXTEND Z / EXTEND Y, Edit menu): 32 KB of changes for each
-  file; typing is undone a word at a time, a run of DELETEs at once. The `*`
-  goes when the changes are undone to the saved text.
-* "Save the changes?" (Y / N / BREAK) before a file with changes is closed
-  or replaced, instead of repeating the command.
-* A new Search menu. Find selects the match and finds letters in any case
-  (Search -> Match case to change it); find next (EXTEND J) and previous
-  (EXTEND P); Replace (EXTEND E): one at a time (Y / N) or all (A).
-* ENTER indents one level more after the first line of a block; `end`,
-  `else` and a closing bracket go back by themselves.
-* Edit -> Indent / Unindent (EXTEND T, EXTEND CAPS+T) and Comment (EXTEND -)
-  for the lines of the selection.
-* Search -> Definition (EXTEND D): the definition of the word under the
-  cursor, in the open files and in the included files. Search -> Functions
-  (EXTEND U): the functions of the file. Bookmarks: EXTEND 9 sets one,
-  EXTEND 0 goes to the next.
-* The bracket at the cursor and its pair, and a block word and its `end`,
-  are highlighted.
-* File -> Recent files (the last 8, in `ide.rec`); the first save of a file
-  keeps the old one as `name.bak`.
-* The text can be 3060 lines in all the open files (2040 in one file).
-* While compiling, the stages show the IDE's screen as it was (`ide.scr`)
-  behind their window.
-* CAPS LOCK and EDIT held down do not repeat (CAPS LOCK blinked).
-* The mouse arrow moves during a compile too (the stages move it in their
-  frame interrupt) and on the splash screen (Help -> About).
+* The compiler written in LZ80N runs on the Agon: lexer, assets, code
+  generator and assembler as MOS programs that start each other, the same
+  output as `lz80nc`. `lz80nc --export-selfhost DIR` writes them with their
+  runtime files and the manual.
+* The LZ80N IDE on the Agon: 80 × 60 text, menus, tabs, undo, find and
+  replace, syntax highlighting, the mouse, Build -> Compile / Compile & run.
 
-**Compiler**
+**Tests**
 
-* With SjASMPlus (`--sjasmplus`), long data lines (strings, array
-  initialisers) are split into several `db` / `dw` / `dd` lines: SjASMPlus
-  takes at most 128 bytes in one. The built-in assembler, the default, was
-  not affected.
-
-## 1.5.0 — 2026-11-23
-
-**Faster compiling on the Next**
-
-* A small program (`hello`) compiles in 1.8 seconds instead of 4.1, one with
-  the Layer 2 module (`life`) in about 9 seconds instead of 20 (in CSpect at
-  28 MHz, without loading the stages).
-* The export lexes the standard modules (`lib/*.tok`), so the Next only
-  copies their tokens. The stages read and write in blocks.
-* The assembler makes one pass: the lines with forward references are
-  assembled again at the end; data lines and INCBIN go in blocks.
-* The large work arrays of the compiler are not cleared at startup.
-
-**Language**
-
-* `far noinit` arrays: not cleared when the program starts, for large
-  arrays that are filled before they are read.
-
-**Compiler**
-
-* Banked code: small functions stay resident (the last function moved to a
-  code page is the smallest one that is enough), and calls between
-  functions of the same code page go straight, without `rt_bcall`.
-
-**LZ80N IDE**
-
-* Edit -> Format code (EXTEND I): the lines are indented by their blocks;
-  `asm` blocks stay as they are.
-* The compiler's window no longer shows the program in the background.
-* `noinit` is highlighted.
-
-## 1.4.0 — 2026-11-22
-
-**LZ80N on the Next: the compiler and the LZ80N IDE**
-
-* The compiler is now also written in LZ80N (`selfhost/`): lexer, asset
-  converter (PNG, WAV, ProTracker 3), code generator and Z80N assembler, as
-  `.nex` programs that start one another on the Next (2 MB). It compiles the
-  same language as `lz80nc`, compiles itself (the bootstrap reaches a fixed
-  point), and its stages are tested against the Rust compiler.
-* `lz80nc --export-selfhost DIR` writes it for the SD card: the `.nex`
-  files; `lib/` with the runtime and module texts, the manual (laid out
-  for the 80-column screen) and `version.txt`; `src/` with its sources. The
-  release's Next package adds `examples/`. A program's includes and assets
-  are relative to its own folder.
-* The **LZ80N IDE** (`ide.nex`): a full-screen editor in the 80-column text
-  mode with menus, syntax highlighting, a scroll bar, the Kempston mouse
-  (click, drag to select, double click, a right-button menu, the wheel),
-  selections, a clipboard, find and go to line, a file browser, the
-  language manual without the parts about the PC (EXTEND H: at the word
-  under the cursor), and Build -> Compile / Compile & run: the compiler's
-  messages appear in a window on a screen that looks like the IDE, and in
-  the IDE afterwards; an error puts the cursor on its line, in included
-  files too. The Next keyboard's extra keys
-  (NextRegs `$B0` / `$B1`) work as well.
-* Compiling on the Next: the runtime is assembled once by the export
-  (`lib/rt_core.bin` and its labels) instead of with every program; the
-  assembler reads blocks and skips the work its first pass does not need;
-  the code generator compiles only the functions the program can call;
-  a small program compiles about 6 times faster than at first (about 2
-  seconds of work at 28 MHz), one with the Layer 2 module about 2.5 times
-  (about 13 seconds).
-* The release packages contain it in `next/lz80n`; it is also a separate
-  archive, `lz80n-1.4.0-zxnext-sdcard.zip`.
-
-**Language and library**
-
-* File module: files on the SD card through the esxDOS API (`file_open`,
-  `file_close`, `file_read`, `file_write`, `file_getc`, `file_seek`,
-  `file_pos`, `file_size`, `file_exists`, `file_delete`, `file_status`),
-  folders (`file_opendir`, `file_readdir`) and dot commands (`file_exec`).
-  esxDOS is called with the system variables mapped, so it works from
-  banked code too.
-
-**Tools**
-
-* A built-in Z80N assembler and NEX writer: `lz80nc` no longer needs
-  SjASMPlus (`--sjasmplus` still uses it; the NEX files are the same).
-* Errors in included files name the file.
-* `lz80nc.exe` carries its version information on Windows (Properties ->
-  Details): version, product, description, author, copyright and licence,
-  taken from `Cargo.toml`.
-* The built-in emulator: the Kempston mouse, the MMU registers' start
-  values, folders on the virtual SD card.
-
-## 1.3.0 — 2026-11-21
-
-**Language**
-
-* Sprite collision detection: `sprite[a].overlaps(sprite[b])` compares the
-  two sprites' squares, `sprite_collision()` reads the pixel-exact hardware
-  flag (port `$303B`). The built-in emulator models the flag.
-
-**Speed**
-
-* `line` 3.7x for lines on the 256x192 screen (a register loop that steps
-  the pixel address directly); lines that cross the edge or are drawn in
-  320x256 / 640x256 are about 8% faster.
-* `circle` / `ellipse` 2.3-3x, `fill_circle` / `fill_ellipse` 1.4-2.1x: the
-  half width of each row is stepped with additions (no square root,
-  multiplication or division per row), and shapes on the screen skip the
-  clipping. Same pixels as before.
-* No measured case is slower (32 cases from 1-pixel lines to clipped
-  circles in all three modes).
-
-**Tools**
-
-* `PROFILE=shooter cargo test --release profile -- --ignored --nocapture`
-  shows where a program spends its time, per function.
-
-**Fixes**
-
-* Circles and ellipses (`circle`, `fill_circle`, `ellipse`, `fill_ellipse`)
-  no longer have single-pixel spikes at the top, bottom and sides: the
-  half widths use the radius r + 1/2.
-* Examples: `banks` and `samples` clear Layer 2 (garbage on real hardware),
-  the moon in `shapes` goes behind the planet, and the planet's ring is
-  drawn in one piece.
-
-## 1.2.1 — 2026-11-20
-
-**Tools**
-
-* Program icon: `lz80nc.exe` carries the LZ80N icon on Windows, and the
-  macOS packages set it as the Finder icon of `lz80nc`.
-* VS Code extension 1.2.1: right-click menus in the editor and the Explorer
-  (Build, Build and Run, Build without optimisation `-O0`, Build with code
-  banking `--bank-all`, Show Generated Assembly, Check File, Reveal .nex).
-* Release archives are published to the c64va.pro download area by the
-  `publish` workflow.
-
-No language or compiler changes.
-
-## 1.2.0 — 2026-11-20
-
-**Speed** (measurements: `docs/performance-review.md`, section 6)
-
-* In assembly: `Sprite.update`, the sound driver, `line`, `vline`.
-* `vline` 7.8x, `hline` 3x (DMA from 32 pixels), 640x256 `hline` 29x,
-  circles and triangles 1.6-2x, number output 2.7x, `sqrt(word)` 2.3x,
-  string appending 6.4x, `long`/`fixed16` += constant inline.
-* Shorter branches: `and`/`or`/`not` jump directly, comparisons with
-  constants, rotated `while` loops; `x op= y` on elements and fields works
-  in memory.
-
-**Fixes**
-
-* `fill_triangle`: big triangles in 320x256 / 640x256 were drawn wrong
-  (a 16-bit overflow).
-* Calling `sound_tick()` from the main program is reported as an error.
-
-**Benchmarks**: LZ80N vs NextBASIC measured in CSpect: LZ80N is 20-435x
-faster (`benchmarks/README.md`).
-
-## 1.1.0 — 2026-11-19
-
-**Language**
-
-* `long` (32-bit) and `fixed16` (16.16 fixed point).
-* Struct values: `{...}` lists (also for arrays of structs), constructors
-  `Type(args)` with an optional `init` method, functions returning structs,
-  `class B extends A` with `super`.
-* Layer 2 320x256 and 640x256 (`layer2_mode`, `layer2_width`,
-  `layer2_height`); second palettes (`PAL_LAYER2_2` ..., `palette_select`).
-* Main programs larger than the 31 KB area: big statements of the
-  top-level code move into hidden, banked functions automatically.
-* Recursion, direct and mutual (the caller's frame is saved on the stack
-  only around calls that can come back; stack overflow is caught).
-* `include "file.lz80n"`: programs in several source files (paths relative
-  to the including file, every file included once).
-
-**Sound**
-
-* Samples: `.wav` assets played on the DAC in the background by the zxnDMA
-  (`sample_play`, `sample_loop`, `sample_stop`, `sample_playing`).
-* ProTracker 3 music: `.pt3` assets rendered into AY register frames when
-  compiling, played by the frame interrupt (`music_play`, `music_once`,
-  `music_stop`, `music_playing`).
-
-**Tools**
-
-* VS Code extension 1.1.0: the new keywords, types, functions and
-  constants.
-* The test emulator plays zxnDMA transfers to the DAC and reads AY
-  registers back.
-
-**Examples**: 24 programs (new: `modules`, `recursion`, `bignum`,
-`inherit`, `hires`, `samples`, `music`).
-
-## 1.0.0 — 2026-11-19
-
-The first release of LZ80N, a statically typed, Lua-inspired language that
-compiles to native Z80N code for the ZX Spectrum Next (`.nex` files).
-
-**Language**
-
-* Types `bool`, `byte`, `sbyte`, `word`, `sword`, `fixed` (8.8), `string`
-  (up to 64 characters); constants, casts, character literals.
-* Arrays with up to 4 dimensions, initialiser lists (`byte t[] = {1, 2, 3}`,
-  nested lists for rows), `far` arrays in memory banks (up to 64 KB each).
-* Operators including `/= %= <<= >>=` and the other compound assignments.
-* `if / elseif / else`, `while`, `for` with step, `break`; functions with
-  return values (also strings); structs and classes with methods.
-* `interrupt frame` and `interrupt raster(n)` handlers; inline `asm`.
-* Reserved words and standard library names are reserved in every program.
-
-**Libraries**
-
-* Text on the tilemap (`print`, `write`, `at`, `ink`, 16 colours).
-* Keyboard and Kempston joystick; `vsync`, `frames`, `random`, `cpu_speed`.
-* Math: `abs min max clamp sqrt sin cos atan2 round`; string functions.
-* Layer 2: pixels, lines, rectangles, circles, ellipses, triangles (filled
-  and clipped), double buffering, PNG pictures (`asset x = image(...)`,
-  `draw_image`).
-* Hardware sprites from PNG sprite sheets; palettes; copper; zxnDMA.
-* AY sound on all three chips: tones, noise, `beep`, background music.
-
-**Compiler**
-
-* `lz80nc` (Rust) → SjASMPlus → `.nex`; peephole optimiser, constant
-  multiplication and division by multiplication, a fast text path.
-* Programs larger than the 31 KB program area: functions move into 8 KB
-  code pages automatically; big data goes into `far` arrays.
-* Test suite running the compiled programs in a built-in Z80N emulator.
-
-**Examples**: 17 programs in `examples/`, from `hello.lz80n` to the
-`shooter.lz80n` space shooter.
+* A built-in Agon emulator (eZ80, MOS and VDP) runs the compiled programs,
+  the examples and the self-hosted compiler in `cargo test`.

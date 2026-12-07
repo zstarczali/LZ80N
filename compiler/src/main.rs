@@ -259,7 +259,7 @@ pub fn token_records(src: &str) -> Vec<u8> {
     out
 }
 
-/// A program built for the SD card: (file name, NEX, symbols).
+/// A program built for the SD card: (file name, MOS executable, symbols).
 pub type Built = (String, Vec<u8>, std::collections::HashMap<String, i64>);
 
 /// The self-hosted compiler (`--export-selfhost DIR`): the stages as MOS
@@ -281,7 +281,7 @@ pub fn export_selfhost_agon(dir: &Path) -> Result<Vec<Built>, String> {
         write(&format!("src/{name}"), src.as_bytes())?;
     }
     write("chain.on", b"1")?;
-    write("lib/help.txt", help_text(&helptext::for_the_next(include_str!("../../docs/manual-en.md"))).as_bytes())?;
+    write("lib/help.txt", help_text(&helptext::for_the_agon(include_str!("../../docs/manual-en.md"))).as_bytes())?;
     write("lib/version.txt", format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes())?;
     let mut built = vec![];
     for stage in ["lexer", "codegen", "assets", "asm", "ide"] {

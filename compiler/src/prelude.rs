@@ -49,10 +49,11 @@ function rgb9(byte r, byte g, byte b) -> word
 end
 "#;
 
-/// Sound: 9 channels on the three AY chips (channel = chip * 3 + voice).
-/// tone / noise / volume control the chips directly; beep and play are
-/// non-blocking and run in the background driver `sound_tick`, which the
-/// frame interrupt calls. Notes: n = octave * 12 + semitone (A4 = 57).
+/// Sound: 9 channels on the VDP's audio system, in three groups of three
+/// (channel = group * 3 + voice) with the registers of a three-voice sound
+/// chip (`ay_write`, mapped to VDP audio channels by `rt_ay_write`). beep
+/// and play are non-blocking and run in the background driver `sound_tick`,
+/// which `vsync()` calls. Notes: n = octave * 12 + semitone (A4 = 57).
 pub const SOUND: &str = r#"
 byte snd_mixer[3]
 byte snd_mode[9]          -- 0 idle, 1 beep, 2 tune, 3 looping tune
@@ -77,7 +78,6 @@ function sound_reset()
     end
 end
 
-nextreg[0x08] = nextreg[0x08] & 0x7F | 0x02    -- TurboSound: all three AY chips
 sound_reset()
 
 -- mixer: tone and/or noise on a channel
@@ -91,7 +91,7 @@ function sound_mix(byte ch, bool tone_on, bool noise_on)
     ay_write(chip, 7, m)
 end
 
--- tone with an AY period (frequency = 109375 / period Hz)
+-- tone with a period (frequency = 109375 / period Hz)
 function tone(byte ch, word period)
     byte chip = ch / 3
     byte v = ch % 3
@@ -100,7 +100,7 @@ function tone(byte ch, word period)
     sound_mix(ch, true, false)
 end
 
--- noise (period 0..31; the noise generator is shared by a chip's voices)
+-- noise (period 0..31; one noise setting for the three voices of a group)
 function noise(byte ch, byte period)
     ay_write(ch / 3, 6, period & 31)
     sound_mix(ch, false, true)
@@ -149,7 +149,7 @@ function playing(byte ch) -> bool
     return snd_mode[ch] ~= 0
 end
 
--- ---- background driver (runs in the frame interrupt) ----
+-- ---- background driver (run by vsync) ----
 
 byte snd_ch
 byte snd_chip
@@ -484,19 +484,15 @@ end
 /// Standard modules that the Agon target has.
 pub const AGON_MODULES: &[&str] = &["file", "layer2", "sprites", "sound", "palette"];
 
-/// The sound module on the Agon: the Next's, without switching on the
-/// TurboSound chips (the AY registers are mapped to VDP audio channels).
+/// The sound module's source.
 pub fn sound_agon() -> String {
-    let s = SOUND.replace("nextreg[0x08] = nextreg[0x08] & 0x7F | 0x02    -- TurboSound: all three AY chips\n", "");
-    assert!(s.len() < SOUND.len(), "the TurboSound line of SOUND");
-    s
+    SOUND.to_string()
 }
 
-/// Sprites on the Agon: the same `Sprite` class and `sprite[0..127]` as on
-/// the Next, shown by the VDP. Coordinates are the Next's: with L2_256 the
-/// 256x192 display is at (32, 32). The palette offset is not used;
-/// `sprite_collision` compares the squares of the visible sprites (as
-/// `overlaps`) instead of pixels. Changes show at the next `vsync()`.
+/// Sprites on the Agon: the `Sprite` class and `sprite[0..127]`, shown by the
+/// VDP. Coordinates are 9-bit: with L2_256 the 256x192 picture is at
+/// (32, 32). The palette offset is not used; `sprite_collision` compares the
+/// squares of the visible sprites (as `overlaps`). Changes show at the next `vsync()`.
 pub const SPRITES_AGON: &str = r#"
 class Sprite
     word x
@@ -573,10 +569,10 @@ function sprite_collision() -> bool
 end
 "#;
 
-/// Layer 2 drawing on the Agon: the same functions as `LAYER2`, drawn by
-/// the VDP (PLOT commands). The program starts in a 64-colour graphics mode
-/// (L2_256: 256x192 in the middle of 320x240); colours are RRRGGGBB as on
-/// the Next (the VDP shows them as RRGGBB), TRANSPARENT draws black.
+/// The graphics module on the Agon, drawn by the VDP (PLOT commands). The
+/// program starts in a 64-colour graphics mode (L2_256: 256x192 in the
+/// middle of 320x240); colours are RRRGGGBB (the VDP shows them as RRGGBB),
+/// TRANSPARENT draws black.
 /// Coordinates may be off the screen: the VDP clips.
 pub const LAYER2_AGON: &str = r#"
 const TRANSPARENT = 0xE3
@@ -586,7 +582,7 @@ const L2_640 = 2
 
 layer2_mode(L2_256)
 
--- the Next can hide Layer 2; the Agon has one screen: nothing to do
+-- the screen is always shown: nothing to do
 function layer2_visible(bool on)
 end
 
@@ -736,8 +732,7 @@ function ellipse(sword x, sword y, byte rx, byte ry, byte c)
 end
 "#;
 
-/// Files on the SD card of the Agon through the MOS API. The same functions
-/// as `FILE` (the esxDOS version of the Next). `file_mos` makes one MOS call
+/// Files on the SD card of the Agon through the MOS API. `file_mos` makes one MOS call
 /// from the registers below; `file_hlu` / `file_deu` are the upper bytes of
 /// HL / DE ($04: an address in the data segment, 0: a number). Buffers are
 /// in the data segment (any variable or array).
@@ -985,8 +980,7 @@ function file_exec(string cmd) -> bool
 end
 
 -- start another program in place of this one: file_run("lexer.bin") does not
--- come back; false if the file is not there (as on the Next, where it is
--- file_exec("nexload ..."))
+-- come back; false if the file is not there
 function file_run(string name) -> bool
     if not file_exists(name) then return false end
     asm
@@ -1088,7 +1082,7 @@ pub fn uses_palette(src: &str) -> bool {
     src.contains("palette") || src.contains("PAL_") || src.contains("rgb9")
 }
 
-/// Does the program use the Layer 2 module?
+/// Does the program use the graphics module?
 pub fn uses_layer2(src: &str) -> bool {
     ["layer2", "plot", "point", "hline", "vline", "line(", "rect", "rgb(", "TRANSPARENT", "circle", "ellipse", "triangle"]
         .iter()
@@ -1107,7 +1101,7 @@ pub fn uses_sprites(src: &str) -> bool {
 pub const LIBRARY_NAMES: &[(&str, &[&str])] = &[
     ("sprite", &["Sprite", "sprite", "sprites_visible", "sprite_collision"]),
     (
-        "Layer 2",
+        "graphics",
         &[
             "layer2_visible", "rgb", "vline", "line", "rect", "fill_rect", "TRANSPARENT", "circle",
             "L2_256", "L2_320", "L2_640",
@@ -1148,7 +1142,7 @@ pub fn library_module(name: &str) -> Option<&'static str> {
         return Some("file");
     }
     if name.starts_with("l2_") {
-        return Some("Layer 2");
+        return Some("graphics");
     }
     LIBRARY_NAMES.iter().find(|(_, names)| names.contains(&name)).map(|(m, _)| *m)
 }

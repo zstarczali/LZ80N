@@ -56,10 +56,7 @@ function expandHome(p) {
 }
 
 function compilerArgs(file, extra) {
-  const args = [file, ...extra];
-  const sj = cfg().get('sjasmplusPath');
-  if (sj) args.push('--sjasmplus', expandHome(sj));
-  return args;
+  return [file, ...extra];
 }
 
 /** Run lz80nc; resolves {code, out} (stdout + stderr interleaved). */
@@ -119,7 +116,7 @@ async function check(doc) {
   if (prev) prev.kill();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lz80n-'));
   const base = path.basename(doc.fileName, path.extname(doc.fileName));
-  const args = compilerArgs(doc.fileName, ['-S', '-o', path.join(tmp, base + '.nex')]);
+  const args = compilerArgs(doc.fileName, ['-S', '-o', path.join(tmp, base + '.bin')]);
   let me;
   const res = await runCompiler(doc.uri, args, (p) => { me = p; checks.set(key, p); });
   if (checks.get(key) !== me) return; // a newer check replaced this one
@@ -155,7 +152,7 @@ async function activeDoc(uri) {
   return doc;
 }
 
-/** Full build to .nex next to the source. Returns the .nex path or undefined. */
+/** Full build to .bin (a MOS executable) next to the source. Returns the .bin path or undefined. */
 async function build(doc, extra = []) {
   const args = compilerArgs(doc.fileName, [...cfg().get('compilerArgs'), ...extra]);
   output.clear();
@@ -170,23 +167,23 @@ async function build(doc, extra = []) {
     vscode.window.showErrorMessage(`LZ80N: build failed (${path.basename(doc.fileName)})`);
     return undefined;
   }
-  return doc.fileName.replace(/\.[^.\\/]*$/, '') + (extra.includes('-S') ? '.asm' : '.nex');
+  return doc.fileName.replace(/\.[^.\\/]*$/, '') + (extra.includes('-S') ? '.asm' : '.bin');
 }
 
 async function cmdBuild(uri, extra = []) {
   const doc = await activeDoc(uri);
   if (!doc) return;
-  const nex = await build(doc, extra);
-  if (nex) vscode.window.setStatusBarMessage(`$(check) LZ80N: wrote ${path.basename(nex)}`, 5000);
+  const bin = await build(doc, extra);
+  if (bin) vscode.window.setStatusBarMessage(`$(check) LZ80N: wrote ${path.basename(bin)}`, 5000);
 }
 
-/** Shows the .nex of the file in the system file manager, building it first if there is none. */
-async function cmdRevealNex(uri) {
+/** Shows the .bin of the file in the system file manager, building it first if there is none. */
+async function cmdRevealBin(uri) {
   const doc = await activeDoc(uri);
   if (!doc) return;
-  let nex = doc.fileName.replace(/\.[^.\\/]*$/, '') + '.nex';
-  if (!fs.existsSync(nex)) nex = await build(doc);
-  if (nex) vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(nex));
+  let bin = doc.fileName.replace(/\.[^.\\/]*$/, '') + '.bin';
+  if (!fs.existsSync(bin)) bin = await build(doc);
+  if (bin) vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(bin));
 }
 
 async function cmdShowAsm(uri) {
@@ -205,7 +202,7 @@ async function cmdRun(uri) {
   let emu = cfg().get('emulatorPath');
   if (!emu) {
     const pick = await vscode.window.showOpenDialog({
-      title: 'Select the emulator (e.g. CSpect.exe)',
+      title: 'Select the Agon emulator (e.g. fab-agon-emulator)',
       canSelectMany: false,
       filters: process.platform === 'win32' ? { Programs: ['exe'] } : undefined,
     });
@@ -214,13 +211,14 @@ async function cmdRun(uri) {
     await cfg().update('emulatorPath', emu, vscode.ConfigurationTarget.Global);
   }
   emu = expandHome(emu);
-  const nex = await build(doc);
-  if (!nex) return;
-  let args = cfg().get('emulatorArgs').map((a) => a.split('${file}').join(nex));
-  if (!cfg().get('emulatorArgs').some((a) => a.includes('${file}'))) args.push(nex);
+  const bin = await build(doc);
+  if (!bin) return;
+  const dir = path.dirname(bin);
+  const sub = (a) => a.split('${file}').join(bin).split('${dir}').join(dir).split('${name}').join(path.basename(bin));
+  const args = cfg().get('emulatorArgs').map(sub);
   output.appendLine(`> ${emu} ${args.join(' ')}`);
   try {
-    const p = cp.spawn(emu, args, { cwd: path.dirname(emu), detached: true, stdio: 'ignore' });
+    const p = cp.spawn(emu, args, { cwd: dir, detached: true, stdio: 'ignore' });
     p.on('error', (e) => vscode.window.showErrorMessage(`LZ80N: could not start the emulator: ${e.message}`));
     p.unref();
   } catch (e) {
@@ -310,7 +308,7 @@ function scan(doc) {
     } else if ((m = /^\s*(class|struct)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(c))) {
       const col = c.indexOf(m[2], c.indexOf(m[1]) + m[1].length);
       opened = { kind: m[1], name: m[2], line: i, sel: range(col, m[2].length), detail: m[1], children: [] };
-    } else if ((m = /^\s*interrupt\s+(raster\s*\([^)]*\)|frame)/.exec(c))) {
+    } else if ((m = /^\s*interrupt\s+(frame)/.exec(c))) {
       const col = c.indexOf('interrupt');
       opened = { kind: 'interrupt', name: 'interrupt ' + m[1].replace(/\s+/g, ''), line: i, sel: range(col, 9 + 1 + m[1].length), detail: '', children: [] };
     } else if ((m = /^\s*const\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(c)) && !inFunc) {
@@ -670,10 +668,9 @@ function activate(context) {
     diagnostics,
     vscode.commands.registerCommand('lz80n.build', (uri) => cmdBuild(uri)),
     vscode.commands.registerCommand('lz80n.buildNoOpt', (uri) => cmdBuild(uri, ['-O0'])),
-    vscode.commands.registerCommand('lz80n.buildBankAll', (uri) => cmdBuild(uri, ['--bank-all'])),
     vscode.commands.registerCommand('lz80n.run', cmdRun),
     vscode.commands.registerCommand('lz80n.showAsm', cmdShowAsm),
-    vscode.commands.registerCommand('lz80n.revealNex', cmdRevealNex),
+    vscode.commands.registerCommand('lz80n.revealBin', cmdRevealBin),
     vscode.commands.registerCommand('lz80n.check', async (uri) => {
       const d = await activeDoc(uri);
       if (d) check(d);

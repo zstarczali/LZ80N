@@ -60,13 +60,13 @@ function log_time()
 end
 
 -- The screen is the IDE's as it was when the compile started (ide.scr: the
--- tilemap and the IDE's palette, written by the IDE), with a window with the
+-- characters and colours of the screen, written by the IDE), with a window with the
 -- log in the middle; without ide.scr, a menu bar and a status line like the
 -- IDE's. The window's colours are pairs 48..55, after the IDE's.
-const LB_X = 6              -- the window: columns 6..73, rows 8..23
+const LB_X = 6              -- the window: columns 6..73, rows 22..37
 const LB_W = 68
-const LB_Y = 22  -- (Agon: rows 22..37)
-const LB_ROWS = 14          -- log rows 9..22
+const LB_Y = 22
+const LB_ROWS = 14          -- log rows 23..36
 const LS_ROW = 59   -- the status line
 const LB_TEXT = 64          -- characters of a log row
 -- colour pairs (attribute = pair * 2)
@@ -178,13 +178,12 @@ function log_start(bool fresh)
     log_len = 0
 end
 
--- the file of a stage: "lexer" -> "lexer.nex" (the Agon: "lexer.bin")
+-- the file of a stage: "lexer" -> "lexer.bin"
 function stage(string name) -> string
     return name .. ".bin"
 end
 
--- start the next program (on the Next with nexload); a message when it
--- cannot
+-- start the next program (file_run); a message when it cannot
 function log_exec(string nex)
     log_mouse_save()
     if not file_run(nex) then

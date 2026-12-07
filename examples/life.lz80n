@@ -3,7 +3,7 @@
 --  * byte cells[ROWS + 2][COLS + 2]: a grid with an empty border, so the
 --    neighbour count never needs a bounds check
 --  * a 2-D initializer places a glider and a "pentomino" at the start
---  * each cell is an 8x8 block on Layer 2; SPACE restarts, R adds random cells
+--  * each cell is an 8x8 block on the screen; SPACE restarts, R adds random cells
 
 const ROWS = 22
 const COLS = 32

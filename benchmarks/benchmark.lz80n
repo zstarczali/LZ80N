@@ -1,8 +1,8 @@
--- benchmark.lz80n -- the same seven tasks as benchmark.bas (NextBASIC)
+-- benchmark.lz80n -- seven typical tasks, timed on the Agon
 --
 -- Every task runs REP times; the time shown is for one run, in ms
--- (1 frame = 20 ms, so the resolution is 20 / REP ms). Both programs run
--- at 28 MHz. The results line lets you check both did the same work.
+-- (1 frame = 1/60 s, so the resolution is about 17 / REP ms). The results
+-- line lets you check that the work was done.
 
 const REP = 10
 
@@ -77,52 +77,49 @@ end
 byte row = 4
 word t0 = 0
 
--- start timing test `n` (NextReg $7F marks the point for the test emulator)
-function start(byte n)
+-- start timing a test
+function start()
     vsync()
-    nextreg[0x7F] = n
     t0 = frames()
 end
 
 function report(string name)
     word f = frames() - t0
-    nextreg[0x7F] = 0
     at(row, 2)
     ink(BRIGHT_CYAN)
     write(name)
     at(row, 12)
     ink(BRIGHT_WHITE)
-    write(f * 20 / REP, " ms")
+    write(f * 50 / (3 * REP), " ms")
     row += 1
 end
 
-layer2_clear(0)            -- NextZXOS leaves data in the Layer 2 banks
-layer2_visible(true)
+layer2_clear(0)
 ink(BRIGHT_YELLOW)
 at(1, 2)
-write("LZ80N benchmark, 28 MHz")
+write("LZ80N benchmark, Agon")
 
-start(1)
+start()
 for r = 1, REP do t_loop() end
 report("loop")
-start(2)
+start()
 for r = 1, REP do t_arith() end
 report("arith")
-start(3)
+start()
 for r = 1, REP do t_sieve() end
 report("sieve")
-start(4)
+start()
 for r = 1, REP do t_print() end
 at(20, 2)
 write("                ")
 report("print")
-start(5)
+start()
 for r = 1, REP do t_string() end
 report("string")
-start(6)
+start()
 for r = 1, REP do t_sqrt() end
 report("sqrt")
-start(7)
+start()
 for r = 1, REP do t_plot() end
 report("plot")
 

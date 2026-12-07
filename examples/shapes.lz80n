@@ -1,4 +1,4 @@
--- shapes.lz80n -- circles and ellipses on Layer 2
+-- shapes.lz80n -- circles and ellipses
 --
 --  * a planet (fill_circle) with a ring (line, along cos/sin) and a moon
 --    that goes behind the planet on the far half of its orbit

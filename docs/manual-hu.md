@@ -1,14 +1,15 @@
 # LZ80N programozói kézikönyv
 
-> A Lua egyszerűsége. A Z80N ereje.
+> A Lua egyszerűsége. Az eZ80 ereje.
 
-Az LZ80N statikusan típusos, Lua ihlette programozási nyelv a **ZX Spectrum
-Next** számára. Az `lz80nc` fordító az LZ80N forráskódot natív Z80N gépi kódra
-fordítja, és `.nex` fájlba csomagolja, amely közvetlenül fut a Nexten vagy
-emulátorban. Nincs interpreter, nincs virtuális gép és nincs szemétgyűjtő: amit
-leírsz, az Z80N utasításokká válik.
+Az LZ80N statikusan típusos, Lua ihlette programozási nyelv az **Agon
+Light** és az **Agon Console8** számára. Az `lz80nc` fordító az LZ80N
+forráskódot natív eZ80 gépi kódra fordítja, és MOS-programot (`.bin`) ír,
+amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
+virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
+válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.6.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.0.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -28,19 +29,19 @@ specifikáció: [`spec.md`](spec.md).
 10. [Fixpontos számok és matematika](#10-fixpontos-számok-és-matematika)
 11. [Szövegkiírás](#11-szövegkiírás)
 12. [Bevitel: billentyűzet és joystick](#12-bevitel-billentyűzet-és-joystick)
-13. [Idő, véletlenszámok, processzorsebesség](#13-idő-véletlenszámok-processzorsebesség)
-14. [Layer 2 grafika](#14-layer-2-grafika)
+13. [Idő és véletlenszámok](#13-idő-és-véletlenszámok)
+14. [Grafika](#14-grafika)
 15. [Paletták](#15-paletták)
-16. [Hardveres sprite-ok és erőforrások](#16-hardveres-sprite-ok-és-erőforrások)
+16. [Sprite-ok és erőforrások](#16-sprite-ok-és-erőforrások)
 17. [Hang és zene](#17-hang-és-zene)
-18. [Megszakítások és a copper](#18-megszakítások-és-a-copper)
-19. [Memória, portok, Next-regiszterek és DMA](#19-memória-portok-next-regiszterek-és-dma)
+18. [A képkocka-megszakítás](#18-a-képkocka-megszakítás)
+19. [Memória, far tömbök és fájlok](#19-memória-far-tömbök-és-fájlok)
 20. [Beépített assembly](#20-beépített-assembly)
 21. [Gyors kód írása](#21-gyors-kód-írása)
 22. [Hogyan fut egy program](#22-hogyan-fut-egy-program)
 23. [Korlátok és tervek](#23-korlátok-és-tervek)
 24. [Referenciatáblák](#24-referenciatáblák)
-25. [A fordító és az IDE a Nexten](#25-a-fordító-és-az-ide-a-nexten)
+25. [A fordító és az IDE az Agonon](#25-a-fordító-és-az-ide-az-agonon)
 
 ---
 
@@ -48,46 +49,47 @@ specifikáció: [`spec.md`](spec.md).
 
 ### 1.1 Amire szükséged van
 
-* Az **lz80nc** fordító. A generált kódot maga fordítja le, és maga írja a
-  `.nex` fájlt. A Windows, macOS és Linux release csomagok az
-  **SjASMPlus 1.24.0** assemblert is tartalmazzák, ezt a `--sjasmplus`
-  kapcsoló használja a beépített assembler helyett. (Forrásból fordítás:
-  lásd `README.md`.)
-* Vagy a fordító és az IDE magán a Nexten (25. fejezet).
-* Egy **ZX Spectrum Next** (3.0-s vagy újabb core) vagy a **CSpect** emulátor.
+* **lz80nc**, a fordító. A generált kódot a beépített eZ80 assemblerével
+  fordítja le, és megírja a MOS-programot. (Forrásból fordítás: lásd
+  `README.md`.)
+* Vagy a fordító és az IDE magán az Agonon (25. fejezet).
+* Egy **Agon Light**, **Agon Light 2** vagy **Agon Console8** MOS 3-mal,
+  vagy egy Agon-emulátor (például a Fab Agon Emulator).
 
-Az LZ80N kizárólag a Nextet célozza. Nincs 48K-s vagy 128K-s kompatibilitási
-mód. A program 28 MHz-re kapcsolja a processzort, és közvetlenül használja a
-Next hardverét (tilemap, Layer 2, sprite-ok, zxnDMA, copper).
+A program az eZ80 ADL (24 bites) módjában fut, és a képernyőhöz, a
+billentyűzethez, a hanghoz és a fájlokhoz a MOS-t és a VDP-t használja.
 
 ### 1.2 Egy program fordítása
 
-```powershell
-lz80nc examples/hello.lz80n            # hello.asm és hello.nex készül
-lz80nc game.lz80n -o build/game.nex    # kimeneti fájl megadása
-lz80nc game.lz80n -S                   # megáll az assemblynél (.asm)
+```sh
+lz80nc examples/hello.lz80n            # hello.asm és hello.bin
+lz80nc game.lz80n -o build/game.bin    # a kimeneti fájl megadása
+lz80nc game.lz80n -S                   # megáll az assembly (.asm) után
 lz80nc game.lz80n -O0                  # peephole optimalizálás nélkül
-lz80nc game.lz80n --bank-all           # minden függvény külön kódlapon (22.5)
-lz80nc game.lz80n --sjasmplus C:\tools\sjasmplus.exe
-lz80nc --export-selfhost D:\lz80n      # a fordító és az IDE a Nextre (25)
+lz80nc game.lz80n --sym                # szimbólumfájl (.sym) is
+lz80nc --export-selfhost /path/lz80n   # a fordító és az IDE az Agonra (25)
 ```
 
-A hibák formája `fájl:sor:oszlop: error: üzenet`. A fordító egy futásban annyi
-hibát jelez, amennyit csak talál.
+A hibák formája `fájl:sor:oszlop: error: üzenet`. A fordító egy futásban
+annyi hibát jelez, ahányat csak talál.
 
 ### 1.3 Futtatás
 
-* **CSpect**: `CSpect.exe -zxnext -w3 hello.nex`
-* **Next**: másold a `.nex` fájlt az SD-kártyára, és nyisd meg a Browserben.
+* **Agon**: másold a `.bin` fájlt az SD kártyára, majd a MOS promptnál
+  `load hello.bin` és `run` (vagy tedd a `bin` mappába, és írd be a nevét).
+* **Emulátor**: indítsd az emulátort úgy, hogy a `.bin` mappája legyen az
+  SD kártyája, utána ugyanezek a parancsok.
+
+Amikor a program véget ér, visszatér a MOS-hoz.
 
 ### 1.4 A projekt felépítése
 
 ```
-compiler/      a Rust fordító (lexer, parser, kódgenerátor, runtime, tesztek)
-docs/          ez a kézikönyv, a specifikáció, a koncepciódokumentum
+compiler/      a Rust fordító (lexer, parser, kódgenerátor, futtatórendszer, assembler, tesztek)
+docs/          ez a kézikönyv, a specifikáció, a tervezési dokumentum
 examples/      futtatható példaprogramok (.lz80n) és erőforrásaik
-benchmarks/    ugyanazok a feladatok LZ80N-ben és NextBASIC-ben
-tools/         SjASMPlus
+benchmarks/    jellemző feladatok időmérése az Agonon
+selfhost/      az LZ80N-ben írt fordító és IDE, az Agonra
 ```
 
 ---
@@ -101,25 +103,27 @@ function square(byte x) -> word
 end
 
 ink(BRIGHT_YELLOW)
-print("Hello, Next!")
+print("Hello, Agon!")
 ink(WHITE)
 for i = 1, 10 do
     print(i, square(i))
 end
 ```
 
-Néhány megfigyelés:
+Néhány dolog, amit érdemes megfigyelni:
 
-* Nincs `main` függvény. A legfelső szinten álló utasítások, a forrás
-  sorrendjében, alkotják a főprogramot. Függvényt bárhol lehet deklarálni a
-  fájlban, a használata előtt vagy után is.
+* Nincs `main` függvény. A legfelső szintű utasítások forrásbeli
+  sorrendjükben alkotják a főprogramot. A függvények a fájlban bárhol
+  deklarálhatók, a használatuk előtt vagy után is.
 * Minden változónak van típusa (`byte`, `word` …). Az `i` ciklusváltozó a
   határokból kapja a típusát.
 * Az `x * x` `word`-ként számolódik, mert a függvény `word`-öt ad vissza. Az
-  eredmény nem csonkul 8 bitre.
-* A `print` a Next szövegrétegére ír (40 × 32 karakter).
+  eredmény nem vágódik le 8 bitre.
+* A `print` a VDP-n keresztül ír a képernyőre, abban a képernyőmódban,
+  amelyben a MOS éppen van.
 
-Amikor a főprogram véget ér, a gép várakozik, és a képernyő változatlan marad.
+Amikor a főprogram véget ér, a program visszatér a MOS-hoz, a képernyő
+pedig úgy marad, ahogy volt.
 
 ---
 
@@ -183,7 +187,7 @@ objektum a metóduson belül).
 
 **Beépített függvények** (a fordító valósítja meg őket)
 
-`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `nextreg` `port` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing` `music_play` `music_once` `music_stop` `music_playing`
+`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height`
 
 **A szabványos könyvtár nevei** (LZ80N-ben írt függvények, típusok és
 konstansok). **Minden** programban foglaltak, akkor is, ha a program nem
@@ -193,17 +197,17 @@ hogy a program elkezdi használni a modult:
 | Modul | Nevek |
 |-------|-------|
 | sprite | `Sprite` `sprite` `sprites_visible` `sprite_collision` |
-| Layer 2 | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `TRANSPARENT` `L2_256` `L2_320` `L2_640` |
-| paletta | `palette` `palette9` `palette_select` `rgb9` `PAL_ULA` `PAL_LAYER2` `PAL_SPRITES` `PAL_TEXT` `PAL_ULA_2` `PAL_LAYER2_2` `PAL_SPRITES_2` `PAL_TEXT_2` |
-| copper | `copper_begin` `copper_wait` `copper_move` `copper_start` `copper_stop` |
+| grafika | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `TRANSPARENT` `L2_256` `L2_320` `L2_640` |
+| paletta | `palette` `palette9` `palette_select` `rgb9` `PAL_LAYER2` `PAL_SPRITES` `PAL_TEXT` (és a többi `PAL_` név) |
 | hang | `sound_reset` `sound_mix` `tone` `noise` `volume` `sound_off` `beep` `play` `play_loop` `playing` `sound_tick` |
+| fájl | a `file_` és `FILE_` kezdetű nevek |
 
 A **`snd_`** kezdetű nevek a hangmodul belső változóinak és függvényeinek,
-az **`l2_`** kezdetűek a Layer 2 modul segédfüggvényeinek vannak fenntartva.
+az **`l2_`** kezdetűek a grafikus modul segédfüggvényeinek vannak fenntartva.
 
 **Beépített konstansok** (már léteznek, ezért újra deklarálni hiba):
 `BLACK` … `WHITE`, `BRIGHT_BLACK` … `BRIGHT_WHITE`, `KEY_…`, `JOY_…`,
-`MHZ_3` `MHZ_7` `MHZ_14` `MHZ_28`, `NOT_FOUND`.
+`NOT_FOUND`.
 
 **Egy névtér.** A függvények, a típusok és a globális változók nevei közösek:
 egy változó nem kaphatja egy függvény vagy típus nevét.
@@ -262,7 +266,7 @@ title("My game")
 | `fixed16` | 4 | -32768 … 32767,99998 | 16.16 fixpontos, lépésköz 1/65536 (10.4) |
 | `string` | 65 | 0 … 64 karakter | szöveg |
 
-A legkisebb, még elegendő típust válaszd. A Z80-on a 8 bites műveletek a
+A legkisebb, még elegendő típust válaszd: a 8 bites műveletek a
 leggyorsabbak.
 
 ### 4.2 Változók
@@ -523,13 +527,13 @@ Hogyan működik, és mibe kerül:
   hívó a hívás előtt a veremre másolja a saját keretét, utána pedig
   visszaállítja. A közönséges hívások ezért semmivel sem lassabbak.
 * Egy rekurzív hívás ára a hívó keretével nő: a paraméterek és lokális
-  változók bájtjaira kb. 10 T-ciklus bájtonként. Nagy lokális tömböt ne
+  változók minden bájtja néhány órajelciklus. Nagy lokális tömböt ne
   tegyél rekurzív függvénybe (legyen globális).
-* A veremnek a program alatt kb. 1–2 KB hely jut, a program méretétől
-  függően. A túl mély rekurzió "stack overflow (recursion too deep)"
-  üzenettel megállítja a programot, és nem írja felül a memóriát.
-* Egy függvényt nem használhat egyszerre a főprogram és egy
-  megszakításkezelő (18. fejezet): a megszakítás akkor is jöhet, amikor a
+* A verem 4 KB az adatszegmensben. A túl mély rekurzió "stack overflow
+  (recursion too deep)" üzenettel megállítja a programot és visszatér a
+  MOS-hoz, nem írja felül a memóriát.
+* Egy függvényt nem használhat egyszerre a főprogram és a képkocka-
+  megszakítás kezelője (18. fejezet): a megszakítás akkor is jöhet, amikor a
   főprogram éppen benne jár. A fordító ezt hibaként jelzi.
 
 A `recursion.lz80n` példa fraktálfát rajzol, és megoldja a Hanoi tornyait.
@@ -687,10 +691,10 @@ Az `inherit.lz80n` példa mindezt bemutatja.
 ## 9. Stringek
 
 ```lua
-string name = "Next"
+string name = "Agon"
 string s = "Hello, " .. name .. "! Score: " .. 42
-print(s)                          -- Hello, Next! Score: 42
-if find(s, "Next") ~= NOT_FOUND then print(upper(name)) end
+print(s)                          -- Hello, Agon! Score: 42
+if find(s, "Agon") ~= NOT_FOUND then print(upper(name)) end
 ```
 
 ### 9.1 A stringek tárolása
@@ -745,9 +749,9 @@ print(greet(n))                -- Hi BOB!
 
 ### 10.1 Miért `fixed` és nem lebegőpontos
 
-A Z80N-nek nincs lebegőpontos egysége. Egy szoftveres lebegőpontos művelet
+Az eZ80-nak nincs lebegőpontos egysége. Egy szoftveres lebegőpontos művelet
 több száz vagy több ezer órajelciklusba kerül. Ezért az LZ80N egy 16 bites,
-**8.8 fixpontos** típust ad: 8 bit egészrész és 8 bit törtrész. A Next-játékok
+**8.8 fixpontos** típust ad: 8 bit egészrész és 8 bit törtrész. A játékok
 is ezt használják sima mozgáshoz, sebességhez és gravitációhoz.
 
 ```lua
@@ -840,11 +844,14 @@ plot(byte(x), byte(y), c)
 * `long` és `fixed16` lehet változó, tömbelem (inicializálással is),
   struktúramező, paraméter és visszatérési érték. Még nem: `far` tömb
   belőlük, és `long`-gal számoló `for` ciklus (helyette `while`).
-* Sebesség: az összeadás és az összehasonlítás néhány tucat T-ciklus, a
-  szorzás kb. 700, az osztás kb. 3000 (futtatórendszer-rutinok, a szorzás
-  a Z80N `MUL` utasítását használja). Ahol elég, használj 16 bites típust.
+* Sebesség: az összeadás és az összehasonlítás néhány tucat órajelciklus; a
+  szorzás és az osztás futtatórendszer-rutin (a szorzás az eZ80 `MLT`
+  utasítását használja), és sokkal gyorsabb, ha mindkét érték elfér 16
+  biten. Ahol elég, használj 16 bites típust.
 * A tizedesponttal írt szám `fixed`, ha elfér 8.8-ban, különben `fixed16`.
   `fixed16` változóba írva a teljes pontosságát megtartja.
+* A 32 bites rutinok a veremben dolgoznak, így a képkocka-megszakítás
+  kezelője is használhat `long`-ot.
 
 A `bignum.lz80n` példa mindkét típust használja.
 
@@ -852,18 +859,19 @@ A `bignum.lz80n` példa mindkét típust használja.
 
 ## 11. Szövegkiírás
 
-A szövegréteg a Next **tilemapjét** használja: 40 oszlop × 32 sor, 8 × 8
-pixeles karakterekkel, amelyek a teljes 320 × 256-os képet lefedik, a keretet
-is beleértve. A 256 × 192-es „papír” terület a 4–35. oszlop és a 4–27. sor. A
-betűkészlet a fordítóba van beépítve (32–127. karakter).
+A szöveg a VDP-n keresztül (VDU parancsokkal) kerül a képernyőre. Egy
+program, amely nem használ grafikát, abban a képernyőmódban ír, amelyben a
+MOS éppen van (általában a 0-s mód: 80 × 60 karakter); egy grafikát
+használó program (14. fejezet) grafikus módra vált, amelyben 30 sor van, 40
+vagy 80 karakterrel.
 
 | Hívás | Leírás |
 |-------|--------|
-| `print(a, b, …)` | értékek kiírása szóközzel elválasztva, majd új sor |
-| `write(a, b, …)` | értékek kiírása elválasztó és új sor nélkül |
-| `at(row, col)` | kiírási pozíció (sor 0–31, oszlop 0–39) |
+| `print(a, b, …)` | értékek kiírása szóközzel elválasztva, utána új sor |
+| `write(a, b, …)` | értékek kiírása elválasztás és új sor nélkül |
+| `at(row, col)` | a kiírási pozíció beállítása |
 | `ink(c)` | szövegszín 0–15 |
-| `cls()` | a szövegréteg törlése, kurzor a 0,0 pozícióra |
+| `cls()` | a képernyő törlése, kurzor a 0,0 pozícióra |
 
 ```lua
 cls()
@@ -876,19 +884,17 @@ print("")                 -- új sor
 print("x =", x, "fixed:", 1.5, "ok:", true)
 ```
 
-* A `print` és a `write` számot, `fixed` és `bool` értéket, valamint stringet
-  is elfogad.
-* A 40 karakternél hosszabb sor a következő sorban folytatódik. A képernyő
+* A `print` és a `write` számot, `fixed` értéket, `bool` értéket és
+  stringet fogad. A 32 alatti és 126 feletti karakterek helyén `?` látszik.
+* A képernyőnél hosszabb sor a következő sorban folytatódik. A képernyő
   alján a szöveg felfelé gördül.
 * Színek: `BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE` (0–7) és
   `BRIGHT_BLACK` … `BRIGHT_WHITE` (8–15).
-* A szöveg háttere átlátszó: a Layer 2, a sprite-ok és a háttérszín
-  átlátszanak rajta.
-* A `border(c)` az összes réteg mögötti háttérszínt állítja. Ez a keret, és
-  a papír is ott, ahol semmi más nincs rajzolva.
+* Grafikus módban a szöveg a grafika fölé kerül; kettős puffereléssel
+  (`layer2_flip`) a program megőrzi, és minden új képbe újra kirajzolja.
 * A `print` minden argumentumot a saját típusán számol ki: `byte m = 20`
-  esetén a `print(m * 13)` 4-et ír ki (8 bites körbefordulás). 260-hoz írd
-  így: `word(m) * 13`.
+  esetén a `print(m * 13)` 4-et ír ki (8 bites átfordulás). 260-hoz
+  `word(m) * 13` kell.
 
 ---
 
@@ -907,62 +913,75 @@ if j & JOY_LEFT ~= 0 then x -= 1 end
 | Hívás | Leírás |
 |-------|--------|
 | `key(KEY_x)` → bool | le van-e nyomva a billentyű |
-| `kempston()` → byte | a Kempston joystick bitjei (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`) |
+| `kempston()` → byte | joystick bitek (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`) |
 | `any_key()` → bool | le van-e nyomva bármelyik billentyű |
-| `wait_key()` | megvárja, hogy minden billentyű felengedjen, majd egy lenyomást |
+| `wait_key()` | megvárja, amíg minden billentyű felenged, aztán egy lenyomást |
 
 Billentyűkonstansok: `KEY_A` … `KEY_Z`, `KEY_0` … `KEY_9`, `KEY_SPACE`,
-`KEY_ENTER`, `KEY_CAPS` (Caps Shift), `KEY_SYM` (Symbol Shift).
+`KEY_ENTER`, `KEY_CAPS` (Shift), `KEY_SYM` (Ctrl). A `key` a MOS
+billentyűtérképét olvassa, így egyszerre több billentyű is lenyomva lehet.
+
+A `kempston()` a Console8 1-es joystick-portját (fel, le, balra, jobbra,
+bármelyik tűzgomb) a kurzorbillentyűkkel és a SPACE-szel együtt adja, így
+egy játék mindkettővel működik.
 
 ---
 
-## 13. Idő, véletlenszámok, processzorsebesség
+## 13. Idő és véletlenszámok
 
 | Hívás | Leírás |
 |-------|--------|
-| `vsync()` | várakozás a következő képkockára (másodpercenként 50) |
+| `vsync()` | várakozás a következő képkockáig (másodpercenként 60) |
 | `pause(n)` | `n` képkocka várakozás |
-| `frames()` → word | képkockaszámláló a program indulása óta |
+| `frames()` → word | képkockaszámláló (a MOS órája: képkockánként egy) |
 | `random(n)` → word | véletlenszám 0 … n-1; a `random(0)` teljes 16 bites értéket ad |
-| `seed(w)` | a véletlensorozat indítása `w`-ből (azonos mag → azonos sorozat) |
-| `cpu_speed(s)` | `MHZ_3`, `MHZ_7`, `MHZ_14`, `MHZ_28` (a program 28 MHz-en indul) |
+| `seed(w)` | a véletlen sorozat indítása `w`-ből (ugyanaz a mag → ugyanaz a sorozat) |
 
-Tipikus játékciklus:
+Egy tipikus játékciklus:
 
 ```lua
 while true do
-    vsync()          -- képkockánként egyszer, a kép alján
+    vsync()          -- képkockánként egyszer
     read_input()
     move_things()
     draw()
 end
 ```
 
+A `vsync()` a képkocka munkáját is elvégezteti a könyvtárral: megjelennek a
+sprite-ok változásai, és lejátszik a hangmeghajtó (17. fejezet). Grafikus
+módban előbb megvárja, hogy a VDP mindent kirajzoljon, amit előtte kapott,
+így a következő kép egy képkocka elején indul.
+
 Időmérés:
 
 ```lua
 word t = frames()
 do_work()
-print("took", (frames() - t) * 20, "ms")
+print("took", (frames() - t) * 50 / 3, "ms")
 ```
+
+A `border(c)` és a `cpu_speed(s)` elfogadott, és nem csinál semmit: az
+Agonnak nincs keretszíne, az eZ80 pedig 18,432 MHz-en fut.
 
 ---
 
-## 14. Layer 2 grafika
+## 14. Grafika
 
-A Layer 2 a Next 256 × 192-es bittérképes rétege, pixelenként egy bájttal. A
-szín 8 bites `RRRGGGBB` érték. A `TRANSPARENT` (`$E3`) átengedi az alatta lévő
-rétegeket.
+A grafikus függvények a VDP-n keresztül rajzolnak. Ha egy program
+használja valamelyiket, 64 színű grafikus módban indul. A szín egy 8 bites
+`RRRGGGBB` érték (`rgb(r, g, b)`); a VDP a vörös és a zöld felső két bitjét
+és a kék mindkét bitjét mutatja (RRGGBB). A `TRANSPARENT` (`$E3`) feketét
+rajzol.
 
 | Hívás | Leírás |
 |-------|--------|
-| `layer2_visible(on)` | a Layer 2 megjelenítése / elrejtése |
-| `layer2_clear(c)` | a képernyő kitöltése `c` színnel (zxnDMA, nagyon gyors) |
-| `plot(x, y, c)` | pixel rajzolása |
-| `point(x, y)` → byte | pixel kiolvasása |
+| `layer2_clear(c)` | a képernyő kitöltése `c` színnel |
+| `plot(x, y, c)` | egy képpont rajzolása |
+| `point(x, y)` → byte | egy képpont kiolvasása (a VDP-től kéri) |
 | `hline(x, y, len, c)` | vízszintes vonal |
 | `vline(x, y, len, c)` | függőleges vonal |
-| `line(x0, y0, x1, y1, c)` | szakasz két pont között |
+| `line(x0, y0, x1, y1, c)` | vonal két pont között |
 | `rect(x, y, w, h, c)` | téglalap körvonala |
 | `fill_rect(x, y, w, h, c)` | kitöltött téglalap |
 | `rgb(r, g, b)` → byte | szín összeállítása: r, g 0–7, b 0–3 |
@@ -971,19 +990,19 @@ rétegeket.
 | `ellipse(x, y, rx, ry, c)` | ellipszis körvonala, `rx` és `ry` sugárral |
 | `fill_ellipse(x, y, rx, ry, c)` | kitöltött ellipszis |
 | `triangle(x0, y0, x1, y1, x2, y2, c)` | háromszög körvonala |
-| `fill_triangle(x0, y0, x1, y1, x2, y2, c)` | kitöltött háromszög (a csúcsok sorrendje tetszőleges) |
-| `draw_image(img, x, y)` | kép kirajzolása (lásd 16.1) |
-| `draw_image_part(img, x, y, sx, sy, w, h)` | a kép (`sx`, `sy`) kezdetű, `w` × `h` méretű részének kirajzolása, pl. egy tile (16.1) |
-| `layer2_flip()` | dupla pufferelés: megjeleníti az eddig rajzolt képet, a rajzolás a másik pufferben folytatódik |
+| `fill_triangle(x0, y0, x1, y1, x2, y2, c)` | kitöltött háromszög (a csúcsok bármilyen sorrendben) |
+| `draw_image(img, x, y)` | kép rajzolása (lásd 16.1) |
+| `draw_image_part(img, x, y, sx, sy, w, h)` | a kép (`sx`, `sy`) kezdetű `w` × `h` részének rajzolása, pl. egy csempe (16.1) |
+| `layer2_flip()` | kettős pufferelés: megmutatja az eddig rajzolt képet, a rajzolás a másik pufferben folytatódik |
 | `layer2_mode(m)` | `L2_256`, `L2_320` vagy `L2_640` (14.1) |
-| `layer2_width()` / `layer2_height()` → word | a pillanatnyi mód mérete |
+| `layer2_width()` / `layer2_height()` → word | az aktuális mód mérete |
+| `layer2_visible(on)` | a teljesség kedvéért elfogadott: a képernyő mindig látszik |
 
-A kör, az ellipszis és a kitöltött háromszög `sword` koordinátákat kap, és
-**vágja** az alakzatot: az bármelyik szélen kilóghat a képernyőről. A sugár
+A körök, ellipszisek és kitöltött háromszögek `sword` koordinátát kapnak, és
+**vágódnak**: egy alakzat bármelyik szélen kilóghat a képernyőről. A sugár
 0–255.
 
 ```lua
-layer2_visible(true)
 layer2_clear(rgb(0, 0, 1))
 for x = 0, 255 do
     vline(byte(x), 0, 192, byte(x))     -- színsávok
@@ -992,84 +1011,70 @@ line(0, 0, 255, 191, rgb(7, 7, 3))
 fill_rect(100, 80, 56, 32, rgb(7, 0, 0))
 ```
 
-**Villogásmentes dupla pufferelés:** ha egy kép megrajzolása egy képkockánál
-tovább tart, rajzolj a rejtett pufferbe, majd cserélj:
+**Kettős pufferelés villogás nélkül:** ha egy kép megrajzolása egy
+képkockánál tovább tart, rajzolj a rejtett pufferbe, aztán cserélj:
 
 ```lua
 while true do
     layer2_clear(0)
     draw_scene()
-    layer2_flip()       -- egyszerre megjelenik, a rajzolás a másik pufferben folytatódik
+    layer2_flip()       -- egyszerre megmutatja, a rajzolás a másik pufferben megy tovább
 end
 ```
 
-A rétegek sorrendje **S-U-L**: felül a sprite-ok, alattuk a szöveg, legalul a
-Layer 2.
+Ha egy program meghívja a `layer2_flip`-et, a képernyőmódjának kettős
+pufferelésű változatát kapja. A sprite-ok a grafika és a szöveg fölé
+kerülnek.
 
-A `plot` a képernyőn kívüli pixeleket (256 × 192-ben a 192. és az alatti sorokat) figyelmen kívül hagyja. A pixelek az
-MMU 0. slotján (`$0000`–`$1FFF`) keresztül érhetők el. A `draw_image` másolás
-közben az 1. slotot (`$2000`–`$3FFF`) is használja, utána visszateszi oda a
-ROM-ot. Ha a program már
-rajzolt a Layer 2-re, a `memory[0]` … `memory[$1FFF]` az utoljára használt
-Layer 2 lapot mutatja, nem a ROM-ot.
-
-### 14.1 320 × 256 és 640 × 256
+### 14.1 Képernyőmódok
 
 ```lua
-layer2_mode(L2_320)        -- 320 x 256, 256 szín: a teljes kép, a kerettel együtt
-layer2_mode(L2_640)        -- 640 x 256, 16 szín (palettaindex 0..15)
-layer2_mode(L2_256)        -- vissza 256 x 192-re (ez az alapértelmezés)
+layer2_mode(L2_256)        -- 256 x 192 a 320 x 240-es képernyő közepén (alapértelmezés)
+layer2_mode(L2_320)        -- 320 x 240, az egész képernyő
+layer2_mode(L2_640)        -- 640 x 240
 word w = layer2_width()    -- 256, 320 vagy 640
-word h = layer2_height()   -- 192 vagy 256
+word h = layer2_height()   -- 192 vagy 240
 ```
 
-* Minden rajzoló hívás minden módban működik: x legfeljebb 639, y
-  legfeljebb 255 lehet. Az alakzatokat a pillanatnyi méretre vágja; a
-  `layer2_clear`, a `layer2_flip` és a `draw_image` is követi a módot.
-* 640 × 256-ban egy pixel 0–15 palettaindex, és fele olyan széles, mint
-  amilyen magas: kerek körhöz vízszintesen dupla sugár kell
-  (`fill_ellipse(x, y, 2 * r, r, c)`). A 16 színt a
-  `palette(PAL_LAYER2, i, szín)` tölti be.
-* A széles módok oszloponként tárolják a pixeleket: a függőleges vonal és a
-  `hline`/`fill_rect` 320 × 256-ban gyors, 640 × 256-ban pixelenként rajzol.
-* A két puffer ekkor a 8–17. 16K-s bankot foglalja (a 8–13. helyett), a képek
-  és a `far` tömbök fölöttük kezdődnek. Ezt a fordító intézi, ha a program
-  hívja a `layer2_mode`-ot.
+* Minden rajzoló hívás minden módban működik: x 639-ig mehet. Az alakzatok
+  az aktuális méretre vágódnak; a `layer2_clear`, a `layer2_flip` és a
+  `draw_image` is követi a módot.
+* 640 × 240-ben egy képpont fele olyan széles, mint amilyen magas: egy kerek
+  körhöz vízszintesen kétszeres sugár kell (`fill_ellipse(x, y, 2 * r, r, c)`).
+* A 640 × 240-nek nincs kettős pufferelésű változata: ott a `layer2_flip`
+  közvetlenül a képernyőre rajzol.
+* A módváltás törli a képernyőt.
 
-A `hires.lz80n` példa a két mód között vált.
+A `hires.lz80n` példa a két széles mód között vált.
 
 ---
 
 ## 15. Paletták
 
-Minden rétegnek saját palettája van, így a színek újrarajzolás nélkül
-változtathatók. Ez hasznos színciklushoz, áttűnéshez és villantáshoz.
+A grafikus módokban 64 elemű paletta van: az `n`-edik elem kezdetben az
+`n` RRGGBB szín, vagyis amit az `rgb()` színek kiválasztanak. Egy elem
+megváltoztatása mindent átszínez, amit vele rajzoltak, újrarajzolás nélkül:
+színciklushoz, áttűnéshez, villanáshoz hasznos.
 
 | Hívás | Leírás |
 |-------|--------|
-| `palette(layer, index, colour)` | 8 bites `RRRGGGBB` szín |
-| `palette9(layer, index, colour)` | 9 bites `RRRGGGBBB` szín |
+| `palette(layer, index, colour)` | az `index` elem beállítása 8 bites `RRRGGGBB` színre |
+| `palette9(layer, index, colour)` | az `index` elem beállítása 9 bites `RRRGGGBBB` színre |
 | `rgb9(r, g, b)` → word | 9 bites szín: r, g, b 0–7 |
-| `palette_select(layer, second)` | az első (`false`) vagy a második (`true`) paletta látszik |
 
-`layer`: `PAL_ULA`, `PAL_LAYER2`, `PAL_SPRITES`, `PAL_TEXT`.
-A `k` szövegszín a `PAL_TEXT` paletta `2k+1`. bejegyzése.
+A `layer` értéke `PAL_LAYER2` (az Agonnak egy palettája van, így a többi
+`PAL_` név ugyanezt adja). A `palette_select` elfogadott, és nem csinál
+semmit.
 
-Minden rétegnek van **második palettája** is: `PAL_ULA_2`, `PAL_LAYER2_2`,
-`PAL_SPRITES_2`, `PAL_TEXT_2`. A `palette_select(layer, second)` választja ki,
-melyiket mutassa a réteg, így egy előre elkészített színkészlet (éjszakai
-változat, villanás, áttűnés egy lépése) egyszerre jelenik meg:
+Az `i` (0–63) palettaelemet mutató rajzolószín:
+`(i & 0x30) << 2 | (i & 0x0C) << 1 | i & 3`:
 
 ```lua
-for i = 0, 255 do
-    palette(PAL_LAYER2_2, byte(i), dim(byte(i)))   -- a második paletta előkészítése
+function entry(byte i) -> byte
+    return (i & 0x30) << 2 | (i & 0x0C) << 1 | i & 3
 end
-palette_select(PAL_LAYER2, true)                   -- megjelenítés
-palette_select(PAL_LAYER2, false)                  -- és vissza
-```
 
-```lua
--- színciklus: minden képkockában 16 Layer 2 palettabejegyzés újraírása
+-- színciklus: 16 palettaelem újraírása minden képkockában
 byte phase = 0
 while true do
     vsync()
@@ -1080,11 +1085,11 @@ while true do
 end
 ```
 
-Lásd: `examples/palette.lz80n`.
+Lásd: `examples/palette.lz80n` és `examples/hires.lz80n`.
 
 ---
 
-## 16. Hardveres sprite-ok és erőforrások
+## 16. Sprite-ok és erőforrások
 
 ### 16.1 Erőforrások (asset)
 
@@ -1092,50 +1097,44 @@ Lásd: `examples/palette.lz80n`.
 asset sheet = "assets/sprites.png"
 ```
 
-Az `asset`-et a fordító fordításkor alakítja át és építi be a programba. Az
-útvonal a forrásfájlhoz képest relatív.
+Az `asset` fordításkor átalakul, és beépül a programba. Az útvonal a
+forrásfájlhoz képest értendő.
 
-* `.png`: a képet (szélessége és magassága 16 többszöröse) 16 × 16-os
-  sprite-mintákra vágja, balról jobbra és fentről lefelé, legfeljebb 64
-  mintát. A színeket a Next `RRRGGGBB` formátumára alakítja. Az átlátszó
-  pixelekből (alfa < 128) a sprite-átlátszósági szín (`$E3`) lesz.
-* `.spr`: nyers 8 bites sprite-minták (egyenként 256 bájt).
-* `.wav`: hangminta (17.3).
-* `.pt3`: zene (17.4).
+* `.png`: a kép (szélessége és magassága 16 többszöröse) 16 × 16-os
+  sprite-mintákra vágódik, balról jobbra és fentről lefelé, legfeljebb 64
+  minta. Az átlátszó képpontok (alfa < 128) átlátszók maradnak.
+* `.spr`: nyers 8 bites `RRRGGGBB` sprite-minták (egyenként 256 bájt, a
+  `$E3` átlátszó).
 
-**Képek a Layer 2-re**
+**Képek**
 
 ```lua
-asset title = image("assets/title.png")       -- legfeljebb 256 x 255 pixel
+asset title = image("assets/title.png")       -- legfeljebb 256 x 255 képpont
 asset logo = image("assets/logo.png")
 
 draw_image(title, 0, 0)                       -- teljes képernyős kép
-draw_image(logo, x, y)                        -- x, y: sword, lehet a képen kívül is
+draw_image(logo, x, y)                        -- x, y: sword, lehet a képernyőn kívül is
 const LOGO_W = image_width(logo)              -- a méret fordításkor ismert
 const LOGO_H = image_height(logo)
 ```
 
-* A PNG-t a fordító `RRRGGGBB` formátumra alakítja. A pixelek **saját
-  memórialapokra** kerülnek (a 14. 16K-s banktól felfelé), nem a 31 KB-os
-  programterületre, így egy teljes 256 × 192-es kép (48 KB) a programban
-  csak 6 bájtot foglal. A képek és a `far` tömbök (19.1) együtt kb. 780
-  KB-ot használhatnak.
-* A `draw_image` a képet a Layer 2-re másolja (abba a pufferbe, amelyikbe
-  éppen rajzolunk), minden szélen vágva. A sorokat `LDIR` másolja: egy teljes
-  képernyő 28 MHz-en kb. 2 képkocka.
-* A PNG átlátszó pixeleit (alfa < 128) **kihagyja**, ott a képernyő
-  tartalma látszik, mint a sprite-oknál. Átlátszó pixel nélküli képnél a
-  gyorsabb, sima másolás fut.
+* A PNG fordításkor a VDP RGBA2222 képpontjaira alakul. Ezek a programkód
+  után tárolódnak, nem a 64 KB-os adatszegmensben, így egy teljes
+  256 × 192-es kép (48 KB) semmibe sem kerül az adatszegmensből.
+* Első használatkor a kép bitmapként a VDP-hez kerül; utána a `draw_image`
+  egyetlen rövid VDP parancs, így az újrarajzolás gyors.
+* Az átlátszó PNG képpontok (alfa < 128) nem rajzolódnak ki, így alattuk
+  látszik a képernyő, mint a sprite-oknál.
 * Az `image_width` és az `image_height` konstans.
 
-**Tile-ok egy képből.** A `draw_image_part(img, x, y, sx, sy, w, h)` a
-képnek csak azt a `w` × `h` méretű téglalapját rajzolja ki a képernyő
-(`x`, `y`) pontjára, amelynek bal felső sarka a képen (`sx`, `sy`). Így egy
-PNG-ben elfér egy játék összes tile-ja, 8 × 8-as, 16 × 16-os vagy bármilyen
-méretű, és bármelyik kirajzolható:
+**Csempék egy képből.** A `draw_image_part(img, x, y, sx, sy, w, h)` csak a
+kép `w` × `h` méretű téglalapját rajzolja ki, amelynek bal felső sarka a
+képben (`sx`, `sy`), a képernyőn (`x`, `y`) helyre. Így egy PNG egy játék
+összes csempéjét tárolhatja, 8 × 8-asat, 16 × 16-osat vagy bármekkorát, és
+bármelyik kirajzolható:
 
 ```lua
-asset tiles = image("assets/tiles.png")         -- 16 x 16-os tile-ok, 8 egy sorban
+asset tiles = image("assets/tiles.png")         -- 16 x 16-os csempék, soronként 8
 const PER_ROW = image_width(tiles) / 16
 
 function put_tile(byte n, sword x, sword y)
@@ -1145,18 +1144,18 @@ function put_tile(byte n, sword x, sword y)
 end
 ```
 
-Az `x` és az `y` `sword`, a többi `word`. A rész a képhez és a képernyőhöz
-vágva jelenik meg, mint egy teljes kép, és az átlátszó pixelei is
-kimaradnak. Az `examples/tiles.lz80n` egy tile-lapból rajzol ki egy térképet,
-benne egy folyó vízzel.
+Az `x` és az `y` `sword`, a többi `word`. A részlet a képre és a
+képernyőre vágódik, mint egy egész kép, és az átlátszó képpontjai is
+kimaradnak. Az `examples/tiles.lz80n` egy csempekészletből rajzol térképet
+folyó patakkal.
 
 ### 16.2 Sprite-ok
 
-A Nextnek 128 hardveres sprite-ja van: `sprite[0]` … `sprite[127]`.
+A sprite-okat a VDP jeleníti meg: `sprite[0]` … `sprite[127]`.
 
 ```lua
 sprite_load(0, sheet)              -- a minták feltöltése a 0. helytől
-sprites_visible(true, false)       -- sprite-ok be, a kereten nem
+sprites_visible(true, false)       -- sprite-ok be
 
 sprite[0].position(152, 200)
 sprite[0].show(0)                  -- 0. minta, látható
@@ -1167,14 +1166,13 @@ sprite[1].pattern = 2
 sprite[1].mirror_x = true
 sprite[1].scale = 1                -- 0..3: x1, x2, x4, x8
 sprite[1].visible = true
-sprite[1].update()                 -- a módosított mezők elküldése a hardvernek
+sprite[1].update()                 -- a megváltozott mezők elküldése a VDP-nek
 ```
 
 | Mező | Leírás |
 |------|--------|
-| `x`, `y` | pozíció (word). A 256 × 192-es terület a 32, 32 pontnál kezdődik |
-| `pattern` | minta sorszáma |
-| `palette` | palettaeltolás 0–15 |
+| `x`, `y` | pozíció (word, 0–511; a 448–511 a -64 … -1, épp a bal vagy a felső szélen túl). `L2_256`-ban a 256 × 192-es kép a 32, 32 pozíciónál kezdődik; a többi módban a (0, 0) a képernyő bal felső sarka |
+| `pattern` | mintaszám |
 | `visible`, `mirror_x`, `mirror_y`, `rotate` | bool |
 | `scale` | 0–3 |
 | `id` | a sprite sorszáma (csak olvasható) |
@@ -1184,53 +1182,52 @@ sprite[1].update()                 -- a módosított mezők elküldése a hardve
 | `position(x, y)` | mozgatás és frissítés |
 | `show(pattern)` | minta beállítása és megjelenítés |
 | `hide()` | elrejtés |
-| `update()` | az összes mező elküldése a hardvernek |
-| `overlaps(other)` → bool | a két sprite négyzete átfedi-e egymást |
+| `update()` | minden mező elküldése a VDP-nek |
+| `overlaps(other)` → bool | átfedik-e egymást a két sprite négyzetei? |
+
+* A változások együtt, a következő `vsync()`-nél jelennek meg, így egy
+  képkocka összes mozgása egyszerre látszik.
+* Egy tükrözött, elforgatott vagy nagyított minta első használatkor saját
+  VDP bitmapet kap; utána nem kerül többe.
+* A `palette` mező létezik, de nincs használva.
 
 ### 16.3 Ütközésvizsgálat
 
-Két módszer van, és jól kiegészítik egymást:
-
 ```lua
-if sprite_collision() then            -- pixelpontos hardveres jelzés
+if sprite_collision() then            -- átfedik-e egymást látható sprite-ok?
     for e = 1, 8 do
         if sprite[0].overlaps(sprite[e]) then
-            -- a 0. sprite az e. sprite-tal ütközött
+            -- a 0. sprite eltalálta az e-ediket
         end
     end
 end
 ```
 
-* `sprite[a].overlaps(sprite[b])` → bool: a két sprite négyzete
-  (16 << `scale` pixel oldalú) átfedi-e egymást. Az árnyékmezőkből
-  (`x`, `y`, `scale`, `visible`) számol, így `update()` nélkül is a
-  beállított értékeket látja. Rejtett sprite-nál `false`. Az átlátszó
-  pixeleket is beleszámolja, és a képernyő szélén nem fordul át.
-  Pontosabb téglalapot (hitboxot) saját kóddal érdemes vizsgálni, mint az
-  `examples/shooter.lz80n`-ben.
-* `sprite_collision()` → bool: a hardver ütközésjelzője (`$303B` port,
-  0. bit). Akkor igaz, ha a legutóbbi hívás óta két látható sprite nem
-  átlátszó pixelei fedték egymást a megjelenített területen. Az olvasás
-  törli a jelzést. A hardver nem mondja meg, melyik két sprite ütközött:
-  ezt az `overlaps`-szel lehet kideríteni. A jelzést a hardver rajzolás
-  közben állítja be, ezért a mozgatás után legkorábban a következő
-  képkockában (`vsync()` után) jelez.
+* `sprite[a].overlaps(sprite[b])` → bool: átfedik-e egymást a két sprite
+  négyzetei (16 << `scale` képpont szélesek)? A mezőkből (`x`, `y`,
+  `scale`, `visible`) dolgozik, így az `update()` nélkül beállított
+  értékeket is látja. `false`, ha bármelyik sprite rejtett. Pontosabb
+  találati téglalaphoz hasonlíts téglalapokat a saját kódodban, ahogy az
+  `examples/shooter.lz80n` teszi.
+* `sprite_collision()` → bool: átfedi-e egymást a látható sprite-ok
+  bármelyik párja (a négyzeteik, mint az `overlaps`-nál)?
 
-Lásd: `examples/sprites.lz80n`, ahol egy osztály vezérli a sprite-okat.
+Lásd: `examples/sprites.lz80n`: egy osztály, amely sprite-okat irányít.
 
 ---
 
 ## 17. Hang és zene
 
-A Nextben három AY-3-8912 hangchip (TurboSound) van, ez **9 csatornát** ad:
-csatorna = chip × 3 + hang, azaz a 0–2. csatorna a 0. chipen, a 3–5. az 1.-en,
-a 6–8. a 2.-on szól.
+A hangmodul a VDP hangrendszerének **9 csatornáját** használja (0–8):
+négyszögjelet a hangokhoz, zajt az effektekhez. A dallamjelölés és a
+hangjegyszámok szempontjából a csatornák három hármas csoportot alkotnak,
+mint három hangchip: 0–2, 3–5 és 6–8.
 
 ### 17.1 Hangeffektek
 
 ```lua
 beep(3, 60, 12)            -- 60-as hang (C5) a 3. csatornán 12 képkockáig; nem vár
-tone(6, 300)               -- négyszögjel, AY-periódus 300
+tone(6, 300)               -- négyszögjel, periódus 300
 volume(6, 12)              -- 0..15
 noise(7, 18)               -- zaj a 7. csatornán
 sound_off(6)
@@ -1238,20 +1235,20 @@ sound_off(6)
 
 | Hívás | Leírás |
 |-------|--------|
-| `beep(ch, note, frames)` | hang lejátszása adott számú képkockáig, a háttérben |
+| `beep(ch, note, frames)` | egy hang lejátszása adott számú képkockáig, a háttérben |
 | `tone(ch, period)` | négyszögjel; frekvencia = 109375 / periódus Hz (periódus 1–4095) |
-| `noise(ch, period)` | zaj, periódus 0–31 (chipenként egy zajgenerátor) |
+| `noise(ch, period)` | zaj, periódus 0–31 (három csatornánként egy zajbeállítás) |
 | `volume(ch, v)` | hangerő 0–15 |
-| `sound_off(ch)` | csatorna elnémítása és dallamának leállítása |
+| `sound_off(ch)` | egy csatorna elnémítása és a dallamának leállítása |
 | `sound_reset()` | minden elnémítása |
-| `note_period(n)` → word | az `n` hang AY-periódusa |
-| `playing(ch)` → bool | szól-e még beep vagy dallam |
-| `ay_write(chip, reg, value)` | AY-regiszter közvetlen írása |
+| `note_period(n)` → word | az `n` hang periódusa |
+| `playing(ch)` → bool | szól-e még hang vagy dallam |
+| `ay_write(chip, reg, value)` | egy csatornacsoport (chip 0–2) regiszterének közvetlen írása: 0–5 a hangperiódusok, 6 a zajperiódus, 7 a keverő, 8–10 a hangerők |
 
-A hangok sorszáma `n = oktáv × 12 + félhang`: C4 = 48, A4 = 57 (440 Hz),
+A hangok számozása `n = oktáv × 12 + félhang`: C4 = 48, A4 = 57 (440 Hz),
 C5 = 60.
 
-Ereszkedő „lézer” hang, képkockánként frissítve:
+Egy ereszkedő "lézer" hang, képkockánként frissítve:
 
 ```lua
 byte laser = 15
@@ -1274,180 +1271,78 @@ play_loop(1, "o3 l24 c g c g c g < g > c")
 play(2, "o4 l8 c e g >c")              -- egyszer
 ```
 
-A dallamok jelölése a 128K / NextBASIC `PLAY` parancsához hasonló:
+A dallamok jelölése a BASIC `PLAY` parancsához hasonló:
 
 | Jel | Jelentés |
 |-----|----------|
 | `c d e f g a b` | hang. `#` vagy `+` = félhanggal fel, `-` = le. Utána szám = hossz képkockában: `c8`, `f#16` |
 | `r` | szünet (ugyanazok a hosszszabályok) |
-| `o4` | oktáv 0–8 (alapérték 4) |
+| `o4` | oktáv 0–8 (alapértelmezés 4) |
 | `>` `<` | egy oktávval fel / le |
-| `l10` | alapértelmezett hanghossz képkockában (alapérték 10; 50 képkocka = 1 másodperc) |
-| `v12` | hangerő 0–15 (alapérték 12) |
+| `l10` | alapértelmezett hanghossz képkockában (alapértelmezés 10; 60 képkocka = 1 másodperc) |
+| `v12` | hangerő 0–15 (alapértelmezés 12) |
 
-A szóközöket és az egyéb karaktereket a lejátszó figyelmen kívül hagyja. Minden
-hang utolsó képkockája csendes, így az ismételt hangok külön hallatszanak.
+A szóközök és más karakterek nem számítanak. Minden hang utolsó képkockája
+néma, így az ismételt hangok külön hallatszanak.
 
 A `play` és a `beep` **nem állítja meg a programot**. Egy LZ80N-ben írt
-hangmeghajtó fut a képkocka-megszakításban, és lépteti az összes csatornát. A
-játék közben tovább fut, miközben a zene szól.
+hangmeghajtó minden eltelt képkockára egyszer lépteti az összes csatornát; a
+`vsync()`-ben fut (és a `pause`-ban és a `wait_key`-ben, amelyek hívják),
+mert a VDP parancsfolyama megszakításból nem használható. Egy játék, amely
+minden képkockában hívja a `vsync()`-et, ezért szünet nélkül hallja a
+zenéjét.
 
 Lásd: `examples/sound.lz80n`.
 
-### 17.3 Minták (digitális hang)
-
-```lua
-asset boom = "assets/boom.wav"
-asset engine = "assets/engine.wav"
-
-sample_play(boom)            -- egyszer
-sample_loop(engine)          -- újra meg újra
-if sample_playing() then ... end
-sample_stop()
-```
-
-* A 8 vagy 16 bites PCM `.wav` fájlokat (mono vagy sztereó) a fordító 8 bites
-  monóvá alakítja. A 4 kHz és 31,25 kHz közötti mintavételezés megmarad, a
-  többit 15,6 kHz-re alakítja. A minták a képekhez hasonlóan saját
-  memórialapokon vannak, nem a 31 KB-os programterületen: egy másodperc
-  15,6 kHz-en kb. 15 KB.
-* A lejátszás **a háttérben** fut: a zxnDMA a minta ütemében küldi a
-  bájtokat a DAC-ra (`$DF` port), egy `$7000`–`$7FFF`-en lévő 4 KB-os
-  pufferen át, amelyet a képkocka-megszakítás tölt újra. A program tovább
-  fut, és az AY hang (17.1, 17.2) is működik.
-* Egyszerre egy minta szól; egy új `sample_play` lecseréli az előzőt.
-* Amíg minta szól, a DMA foglalt: a `dma_copy`, a `dma_fill` és a
-  `layer2_clear` ilyenkor a CPU-val dolgozik (helyesen, de lassabban: a
-  Layer 2 törlése kb. 2 képkocka).
-
-Lásd: `examples/samples.lz80n`.
-
-### 17.4 ProTracker 3 zene
-
-```lua
-asset tune = "assets/tune.pt3"
-
-music_play(tune)             -- ismétlődik, a modul ismétlési pontjától
-music_once(tune)             -- egyszer, utána csend
-music_play(tune, 2)          -- a 2-es AY chipen (0-2, alapból 0)
-if music_playing() then ... end
-music_stop()
-```
-
-* ProTracker 3 vagy Vortex Tracker II `.pt3` modulok (egy AY; TurboSound
-  modulból az első rész). Mind az öt hangjegytábla, a 3.3-3.4 és 3.5+
-  hangerőtábla, a minták, ornamentek, burkolók és az effektek (glissando,
-  portamento, minta- és ornament-eltolás, vibrato, burkoló-csúszás, tempó)
-  támogatottak.
-* A fordító **fordításkor** végigjátssza a modult, és képkockánként eltárolja
-  a 13 AY regisztert (csak a változókat, kb. 4-8 bájt képkockánként) saját
-  memórialapokon: egy 3 perces dal kb. 60 KB a bankokban, és csak néhány
-  bájt a programterületen. Játék közben a képkocka-megszakítás csak a
-  következő képkockát másolja a chipbe: szinte semmi CPU-idő.
-* A zene egy AY chipet foglal; a `beep`, a `play` és a `tone` a másik kettő
-  csatornáin működik (17.1: a 3-8. csatorna az 1-es és 2-es chip).
-* A minták (17.3) közben szólhatnak.
-
-Lásd: `examples/music.lz80n` (a dallamot az `assets/make_music.py` készíti).
-
 ---
 
-## 18. Megszakítások és a copper
-
-### 18.1 Megszakításkezelők
+## 18. A képkocka-megszakítás
 
 ```lua
 word ticks = 0
 
-interrupt frame             -- minden képkockában egyszer (másodpercenként 50-szer)
+interrupt frame             -- minden képkockában egyszer (másodpercenként 60-szor)
     ticks += 1
 end
-
-interrupt raster(96)        -- amikor a kép a 96. sorhoz ér
-    nextreg[0x4A] = 0x1C    -- háttérszín váltása a kép közepén
-end
-
-interrupt raster(160)
-    nextreg[0x4A] = 0
-end
 ```
 
-* Sorszámozás: 0–191 a kép, 192-től az alsó keret és a függőleges
-  visszafutás, a felső keret kb. 280–311 (50 Hz).
-* Minden sornak egy kezelője lehet. A sorszám 0–311 közötti konstans.
-* A kezelők legyenek **rövidek**. Egy rastersor 28 MHz-en kb. 1800
-  órajelciklus.
-* Konstans regiszterrel használd a `nextreg[…] = …` formát.
-* Kezelőből ne írj szöveget és ne rajzolj a Layer 2-re: a kurzor és a
-  memórialeképezés közös a főprogrammal.
-* A kezelőből hívott függvényeket a főprogram nem hívhatja (statikus keretek,
-  lásd 7.1).
-
-Ha vannak raster-kezelők, a `vsync()` a kép alján (192. sor) tér vissza, ez a
-kép frissítésének legjobb pillanata.
-
-### 18.2 Copper
-
-A copper egy kis társprocesszor, amely a megadott rasterpozíciókban
-Next-regisztereket ír át, a processzor igénybevétele nélkül.
-
-| Hívás | Leírás |
-|-------|--------|
-| `copper_begin()` | a copper leállítása és új lista írásának kezdete |
-| `copper_wait(line)` | várakozás, amíg a raster eléri a `line` sort |
-| `copper_move(reg, value)` | a `reg` Next-regiszter írása (0–127) |
-| `copper_start()` | a lista lezárása és futtatása minden képkockában |
-| `copper_stop()` | a copper leállítása |
-
-```lua
--- szivárvány háttér: 8 soronként új szín
-copper_begin()
-for i = 0, 23 do
-    copper_wait(word(i) * 8)
-    copper_move(0x4A, rgb(byte(i) & 7, byte(i >> 1) & 7, 2))
-end
-copper_start()
-```
-
-A tépődés elkerülésére a listát közvetlenül a `vsync()` után építsd újra. Lásd:
-`examples/raster.lz80n`.
+* A kezelő minden VBLANK-nél fut, a MOS saját kezelője előtt, minden
+  regiszter mentésével. Utána a főprogram folytatódik.
+* A kezelő legyen **rövid**.
+* A kezelőből ne írj szöveget, ne rajzolj és ne szólaltass meg hangot: a
+  VDP parancsfolyamán a főprogrammal osztozik.
+* A kezelőből hívott függvényeket a főprogram nem hívhatja (statikus
+  keretek, lásd 7.1).
+* A program végén a kezelő kikerül.
 
 ---
 
-## 19. Memória, portok, Next-regiszterek és DMA
+## 19. Memória, far tömbök és fájlok
 
 | Szerkezet | Leírás |
 |-----------|--------|
-| `memory[addr]` | bájt olvasása / írása 16 bites címen |
-| `port[n]` | 16 bites I/O port olvasása / írása |
-| `nextreg[n]` | Next-regiszter olvasása / írása |
+| `memory[addr]` | egy bájt olvasása / írása az adatszegmens 16 bites címén |
 | `addr(x)` → word | változó, tömb, elem vagy mező címe |
-| `dma_copy(src, dst, len)` | memóriamásolás a zxnDMA-val |
-| `dma_fill(dst, len, value)` | memória kitöltése a zxnDMA-val |
+| `dma_copy(src, dst, len)` | memória másolása (`LDIR`) |
+| `dma_fill(dst, len, value)` | memória kitöltése |
 
 ```lua
-nextreg[0x07] = 3                     -- közvetlen NEXTREG utasítás
-byte machine = nextreg[0x00]
-memory[0x5800] = 0x47
 dma_copy(addr(level), addr(backup[0]), 256)
 dma_fill(addr(map[0]), 256, 0)
+byte first = memory[addr(map[0])]
 ```
 
-A DMA-átvitel sokkal gyorsabb, mint a ciklusos másolás. A processzor megvárja,
-amíg az átvitel befejeződik. A címek processzorcímek, tehát az aktuális
-memórialeképezés érvényes rájuk.
+A változók, tömbök és stringek egy **64 KB-os adatszegmensben** vannak
+(`$040000`–`$04FFFF`, 22. fejezet), ezért a címük 16 bites.
 
----
+### 19.1 `far` tömbök: adatok az adatszegmensen kívül
 
-### 19.1 `far` tömbök: adatok memóriabankokban
-
-A programterület (kód és közönséges változók) kb. 31 KB. A nagy adatok a
-Next többi memóriájában is lakhatnak:
+A nagy adatok az Agon többi memóriájában is lehetnek:
 
 ```lua
-far byte level[22][720]                 -- 15840 bájt, a programterületen kívül
+far byte level[22][720]                 -- 15840 bájt, az adatszegmensen kívül
 far word scores[10000]
-far fixed curve[] = {0.5, 1, 1.5, 2}    -- kezdőérték is lehet
+far fixed curve[] = {0.5, 1, 1.5, 2}    -- kezdőértékkel is
 far byte map[64][64] = {{1, 1, 1}, {1, 0, 1}}
 
 level[y][x] = 3
@@ -1456,49 +1351,47 @@ scores[i] = scores[i - 1] + 10
 ```
 
 * Elemtípus: `byte`, `sbyte`, `word`, `sword`, `fixed`, `bool`; egy vagy
-  több dimenzió; tömbönként legfeljebb 64 KB. Csak a legfelső szinten
+  több dimenzió; tömbönként legfeljebb 64 KB. A legfelső szinten
   deklarálható.
-* Az adatok 8K-s lapokon vannak a 14. 16K-s banktól felfelé, a képekkel
-  (`image(...)`) közös területen: együtt kb. 780 KB. A kezdőérték a `.nex`
-  fájl része; a kezdőérték nélküli tömböket induláskor nullázza a program
-  (28 MHz-en 8 KB-onként kb. 1 ms).
-* A `far noinit byte buf[60000]` tömböt nem nullázza: amíg a program nem ír
-  az elemeibe, azt tartalmazzák, ami épp a memóriában volt. Nagy, olvasás
-  előtt úgyis feltöltött tömböknél megspórolja ezt az időt. Kezdőértéke nem
-  lehet.
-* Egy elem ugyanúgy olvasható és írható, mint bármely tömbelem. Hozzáféréskor
-  a megfelelő lap az MMU 1. slotjába (`$2000`–`$3FFF`) kerül, ezért kicsit
-  drágább egy közönséges tömbnél (kb. 60–80 T-ciklus, ha a lap már be van
-  lapozva). Megszakításkezelő is használhat `far` tömböt: a lapozást a
-  kezelő előtt elmenti, utána visszaállítja.
+* A tömbök a program után következnek a memóriában, `$0AF000`-ig (az Agon
+  memóriájának vége a MOS-é és a `file_run`-é). A kezdőértékek a `.bin`
+  fájl részei; a kezdőérték nélküli tömbök a program indulásakor
+  nullázódnak.
+* A `far noinit byte buf[60000]` nem nullázódik: amíg a program nem írja az
+  elemeit, azok azt tartalmazzák, ami a memóriában volt. Nagy tömböknél,
+  amelyeket olvasás előtt úgyis feltölt a program, megspórolja ezt az időt.
+  Ilyen tömbnek nincs kezdőértéke.
+* Egy elem ugyanúgy olvasható és írható, mint bármely tömbelem, 24 bites
+  címmel: csak néhány órajelciklussal kerül többe, mint egy közönséges
+  tömb. A képkocka-megszakítás kezelője is használhat `far` tömböt.
 * `far` elem nem adható át referenciaként és nem használható `addr()`-ral;
-  egy teljes sor (`level[y]`) önmagában nem használható.
+  egy egész sor (`level[y]`) önmagában nem használható.
 
 ### 19.2 Fájlok az SD kártyán
 
-A fájlmodul a NextZXOS esxDOS API-ján keresztül olvas és ír fájlokat az SD
-kártyán. Akkor kerül a programba, ha az `file_` vagy `FILE_` kezdetű nevet
-használ.
+A fájlmodul a MOS API-n keresztül olvas és ír fájlokat az SD kártyán. Akkor
+része a programnak, ha az `file_` vagy `FILE_` kezdetű nevet használ.
 
 | Függvény | Leírás |
 |----------|--------|
-| `file_open(név, mód)` → byte | fájl megnyitása: `FILE_READ`, `FILE_WRITE` (létrehozza vagy kiüríti) vagy `FILE_APPEND`; egy leíró vagy `FILE_ERROR` |
-| `file_close(h)` | fájl (vagy mappa) lezárása |
-| `file_read(h, cím, darab)` → word | legfeljebb `darab` bájt olvasása a `cím`-re (`$4000` vagy fölötte); a beolvasott bájtok száma, a végén 0 |
-| `file_write(h, cím, darab)` → word | `darab` bájt írása a `cím`-ről; a kiírt bájtok száma |
+| `file_open(name, mode)` → byte | fájl megnyitása: `FILE_READ`, `FILE_WRITE` (létrehozás vagy kiürítés) vagy `FILE_APPEND`; egy azonosító vagy `FILE_ERROR` |
+| `file_close(h)` | fájl (vagy mappa) bezárása |
+| `file_read(h, address, count)` → word | legfeljebb `count` bájt olvasása az `address` címre; a beolvasott szám, a végén 0 |
+| `file_write(h, address, count)` → word | `count` bájt írása az `address` címről; a kiírt szám |
 | `file_getc(h)` → word | a következő bájt, a végén `FILE_EOF` (pufferelt) |
-| `file_seek(h, poz)`, `file_pos(h)` → long, `file_size(h)` → long | a pozíció és a méret |
-| `file_exists(név)` → bool, `file_delete(név)` → bool | |
-| `file_opendir(út)` → byte | mappa megnyitása (`"."`: az aktuális) a `file_readdir`-hez; egy leíró vagy `FILE_ERROR` |
-| `file_readdir(h, cím)` → bool | a következő bejegyzés egy 280 bájtos pufferbe: attribútumok (4. bit: mappa), a 0-val záródó név, idő, dátum (2 + 2 bájt), méret (4 bájt); a végén hamis |
-| `file_exec(parancs)` → bool | pontparancs futtatása, pl. `file_exec("nexload game.nex")` (nem tér vissza, ha másik programot indít) |
-| `file_status` | az utolsó hívás esxDOS hibakódja (0: nincs hiba) |
+| `file_seek(h, pos)`, `file_pos(h)` → long, `file_size(h)` → long | a pozíció és a méret |
+| `file_exists(name)` → bool, `file_delete(name)` → bool | |
+| `file_opendir(path)` → byte | mappa megnyitása (`"."`: az aktuális) a `file_readdir`-hez; azonosító vagy `FILE_ERROR` |
+| `file_readdir(h, address)` → bool | a következő bejegyzés egy 280 bájtos pufferbe: attribútumok (4. bit: mappa), a név 0-val lezárva, idő, dátum (2 + 2 bájt), méret (4 bájt); a végén false |
+| `file_exec(command)` → bool | MOS parancs futtatása, pl. `file_exec("cd games")` |
+| `file_run(name)` → bool | másik program indítása ennek a helyén (nem tér vissza; false, ha a fájl nincs meg) |
+| `file_status` | az utolsó hívás MOS hibakódja (0: nincs hiba) |
 
 ```lua
 byte h = file_open("scores.txt", FILE_WRITE)
 if h ~= FILE_ERROR then
     string line = "hiscore " .. str(score) .. chr(10)
-    file_write(h, addr(line) + 1, len(line))   -- a string bájtjai a hossza után
+    file_write(h, addr(line) + 1, len(line))   -- a string bájtjai a hossza után jönnek
     file_close(h)
 end
 
@@ -1510,68 +1403,74 @@ end
 if d ~= FILE_ERROR then file_close(d) end
 ```
 
-A fájlnevek lehetnek hosszú nevek, és tartalmazhatnak mappát is
-(`levels/1.dat`).
+A fájlnevek hosszú nevek is lehetnek, és mappát is tartalmazhatnak
+(`levels/1.dat`). A címek az adatszegmens címei (bármely változó vagy tömb).
+
+---
 
 ## 20. Beépített assembly
 
 ```lua
-function fast_border(byte c)
+function beep_vdu()
     asm
-        ld a,(l_fast_border_c_1)   ; a paraméter címkéje: lásd az .asm fájlt
-        out ($FE),a
+        ld a,7                     ; VDU 7: csengő
+        rst.lis $10
     end
 end
 ```
 
-* Az `asm` és `end` közötti sorok változatlanul kerülnek a kimenetbe
-  (SjASMPlus szintaxis).
+* Az `asm` és az `end` közötti sorok változatlanul kerülnek a kimenetbe, és
+  a beépített eZ80 assembler fordítja őket.
+* A kód ADL módban fut, MB = `$04`-gyel: egy utasítás, amely 16 bites
+  címmel olvas vagy ír memóriát (`ld a,(label)`, `ld (hl),a` …), az
+  adatszegmenst éri el; az assembler `.SIS` utótagot tesz rá. 24 bites
+  eléréshez írj `.lil`-t (`ld.lil a,(hl)`); a hívások, az ugrások és a verem
+  24 bitesek.
+* A MOS a `rst.lis $08` (API) és a `rst.lis $10` (VDU kimenet) utasítással
+  érhető el.
 * A fordító az utasítások között nem tart értéket regiszterben, így egy
-  `asm` blokk szabadon használhatja az `AF BC DE HL IX IY` regisztereket és az
-  árnyékregisztereket.
-* Az `SP`-t és a verem egyensúlyát meg kell őriznie, és nem változtathatja
-  meg a megszakítási módot és az `I` regisztert.
+  `asm` blokk szabadon használhatja az `AF BC DE HL IX IY` és az árnyék
+  regisztereket.
+* Az `SP`-t és a vermet egyensúlyban kell hagynia, az `MB`-t `$04`-en kell
+  hagynia, és nem változtathatja meg a megszakítási módot.
 * Használj lokális címkéket (`.loop`) vagy egyedi neveket.
-* A peephole optimalizáló az `asm` blokkokat soha nem módosítja.
+* A peephole optimalizáló sosem változtat az `asm` blokkokon.
 
-Egy változó címkéjét úgy találod meg, hogy `-S` kapcsolóval fordítasz, és
-megnézed az `.asm` fájlt. A globálisok neve `g_<név>`, a lokálisoké
-`l_<függvény>_<név>_<szám>`.
+Egy változó címkéjét úgy találod meg, hogy `-S`-sel fordítasz, és megnézed
+az `.asm` fájlt. A globálisok neve `g_<név>`, a paramétereké
+`p_<függvény>_<név>`, a lokálisoké `l_<függvény>_<név>_<n>`.
 
 ---
 
 ## 21. Gyors kód írása
 
 Az LZ80N natív kódra fordít, így a legtöbb program külön odafigyelés nélkül
-is gyors. Ezek a szabályok akkor segítenek, ha minden ciklus számít:
+is gyors. Ezek a szabályok akkor segítenek, amikor minden ciklus számít:
 
-1. **Használd a legkisebb típust.** A `byte` műveletek gyakran feleannyiba
+1. **A legkisebb típust használd.** A `byte` műveletek gyakran feleannyiba
    kerülnek, mint a `word` műveletek.
-2. **A konstans szorzó és osztó olcsó.** Az `x * 10` eltolásokká és
-   összeadásokká alakul. Az `x / 10` és `x % 1000` (előjel nélküli)
-   reciprokkal való szorzás lesz, osztóciklus nélkül. Kettő hatványai
-   eltolások és `&` műveletek.
-3. **A változóval való osztás a legdrágább alapművelet** (16 lépéses ciklus).
+2. **A konstans szorzó és osztó olcsó.** Az `x * 10` léptetés és összeadás
+   lesz. Az `x / 10` és az `x % 1000` (előjel nélkül) egy reciprokkal való
+   szorzás lesz, osztóciklus nélkül. A kettő hatványai léptetéssé és
+   `&`-vé válnak.
+3. **A változóval osztás a legdrágább alapművelet** (16 lépéses ciklus).
    Belső ciklusban kerüld.
-4. **A ±1 lépésközű `for` ciklus a leggyorsabb ciklus.** Egy üres kör `word`
-   számlálóval 59 órajelciklus.
-5. **Lebegőpontos utánzat helyett `fixed`.** A `fixed + fixed` egyetlen 16
-   bites összeadás.
-6. **Használd a hardvert**: a `layer2_clear`, `dma_copy` és `dma_fill` DMA-t
-   használ; a `hline` `LDIR`-t; a sprite-ok és a copper nem visznek
-   processzoridőt.
-7. **Belső ciklusban kerüld a hosszú stringeket.** Minden stringértékadás
-   másolja a szöveget.
-8. **Nézd meg a generált kódot.** Az `lz80nc -S` megírja az `.asm` fájlt,
-   benne megjegyzésként a forrássorokkal.
+4. **A ±1 lépésközű `for` ciklus** a leggyorsabb ciklus.
+5. **A `fixed`-et válaszd az emulált lebegőpontos helyett.** A
+   `fixed + fixed` egyetlen 16 bites összeadás.
+6. **Rajzolj kevesebbet.** Minden rajzoló hívás egy VDP parancs a soros
+   vonalon: egy `fill_rect` sokkal olcsóbb sok `plot`-nál, és egy már a
+   VDP-hez küldött kép (`draw_image`) egyetlen rövid parancs.
+7. **Kerüld a hosszú stringeket a belső ciklusokban.** Minden
+   stringértékadás lemásolja a szöveget.
+8. **Nézd meg a generált kódot.** Az `lz80nc -S` megírja az `.asm` fájlt, a
+   forrássorokkal megjegyzésként.
 
 ### Sebességmérés
 
-A `benchmarks/` mappában ugyanaz a hét feladat van LZ80N-ben és NextBASIC-ben
-(ciklus, aritmetika, prímszita, kiírás, stringek, négyzetgyök,
-pixelrajzolás). A `benchmark_int.bas` a ciklust és az aritmetikát NextBASIC
-egész változókkal ismétli meg. A részletek és az eredmények a
-`benchmarks/README.md` fájlban vannak.
+A `benchmarks/benchmark.lz80n` hét feladat idejét méri (ciklus,
+aritmetika, prímszita, kiírás, stringek, négyzetgyök, képpontrajzolás). A
+részletek és az eredmények a `benchmarks/README.md`-ben vannak.
 
 ---
 
@@ -1579,80 +1478,55 @@ egész változókkal ismétli meg. A részletek és az eredmények a
 
 ### 22.1 Indulás
 
-1. Megszakítások ki, verem beállítása, **processzor 28 MHz-en**.
-2. Az ULA képernyő kikapcsol. Rétegsorrend S-U-L. A Layer 2 előkészítése
-   (256 × 192).
-3. A tilemap szövegréteg és a betűkészlet beállítása.
-4. Saját **IM2 megszakításkezelő**: képkockaszámláló, `interrupt` kezelők,
-   hangmeghajtó.
-5. A program által használt könyvtármodulok inicializálása (hang,
-   sprite-ok …).
-6. Megszakítások be, majd fut a főprogram.
+1. A MOS a `.bin` fájlt a `$040000` címre tölti, és ADL módban elindítja.
+2. A program elmenti a MOS-nak szükséges regisztereket, az `MB`-t `$04`-re
+   (az adatszegmensre) állítja, és az adatszegmensben beállítja a vermet.
+3. Megkeresi a MOS rendszerváltozóit és billentyűtérképét, kikapcsolja a
+   szövegkurzort, fehér tintát állít be, és törli a képernyőt.
+4. A kezdőérték nélküli `far` tömbök nullázódnak; egy grafikát használó
+   program átvált a képernyőmódjára.
+5. A program által használt könyvtári modulok inicializálódnak (hang,
+   sprite-ok …), és ha van képkocka-megszakítás, a kezelője beépül.
+6. Fut a főprogram.
 
-A program nem használja a ROM-ot és annak rendszerváltozóit. Amikor a
-főprogram véget ér, a processzor `EI : HALT` ciklusban várakozik.
+Amikor a főprogram véget ér (vagy meghívja a `file_run`-t), a
+képkocka-megszakítás kikerül, a kurzor visszakapcsol, és a program
+visszatér a MOS-hoz.
 
 ### 22.2 Memóriatérkép
 
 ```
-$0000..$1FFF  MMU 0. slot: Layer 2 rajzolóablak (rajzolás után)
-$4000..$5AFF  ULA képernyő (nem használt, törölve)
-$6000..$69FF  tilemap (szövegréteg)
-$6C00..$6FFF  betűkészlet
-$2000..$3FFF  MMU 1. slot: far adat- és képlapok, hozzáféréskor lapozva
-$4000..$5FFF  MMU 2. slot: bankolt kódlapok (bankolt függvény futása alatt)
-8-10. bank    Layer 2 1. puffer, 11-13. bank: 2. puffer (induláskor beállítva)
-14. banktól   képek és far tömbök
-$8000..$FCFF  programkód és adatok (fordításkor ellenőrizve)
-$FDFC..       verem (lefelé nő)
-$FDFD..$FDFF  JP a megszakításkezelőre
-$FE00..$FF00  IM2 vektortábla
+$040000         a MOS fejléc (jp az indulásra, "MOS" a $040040 címen)
+$04xxxx         indítókód és futtatórendszer
+                változók, tömbök, stringek (az adatszegmens: MB = $04,
+                16 bites címek), utána a 4 KB-os verem
+                a főprogram és a függvények (24 bites kód: túlnyúlhat a
+                $050000 címen)
+a kód után      képek (RGBA2222 képpontok) és far tömbök
+$0AF000         a file_run-é (a következő program betöltője)
 ```
+
+Az adatszegmensben mindennek el kell férnie a 64 KB-ban: ha nem fér el, az
+assembler hibával megáll. A kód, a képek és a `far` tömbök a memória többi
+részét használhatják `$0AF000`-ig.
 
 ### 22.3 Szabványos modulok
 
-Néhány könyvtár magában LZ80N-ben készült (sprite-ok, Layer 2 alakzatok,
-paletták, copper, hang). Ezek csak akkor kerülnek a programba, ha a program
-használja őket, így egy nem használt könyvtár nem foglal memóriát.
+Néhány könyvtár magában az LZ80N-ben készült (sprite-ok, grafikus
+alakzatok, paletták, hang, fájlok). Csak akkor fordulnak bele a programba,
+ha a program használja őket, így egy nem használt könyvtár nem foglal
+memóriát. A soha meg nem hívott függvények is kimaradnak.
 
 ### 22.4 A fordító
 
-`lexer → parser → AST → típusellenőrzés és Z80N kód → peephole optimalizáló →
-SjASMPlus → .nex`.
+`lexer → parser → AST → típusellenőrzés és eZ80 kód → peephole optimalizáló
+→ beépített eZ80 assembler → MOS .bin`.
 
-A tesztkészlet (`cargo test`) kis programokat fordít le, és egy beépített Z80N
-emulátorban futtatja őket (órajelciklus-számlálással, raster-időzítéssel, IM2
-megszakításokkal, copperrel, DMA-val és AY-regiszterekkel). Ellenőrzi a
-kimenetet, a képernyőt és a hardver állapotát.
-
-### 22.5 Kódbankolás
-
-A program nagyobb lehet a 31 KB-os programterületnél. Ha a rezidens rész
-nem férne el, a fordító a függvényeket 8K-s **kódlapokra** teszi,
-automatikusan, a legnagyobbakkal kezdve. A forrásban semmit nem kell
-változtatni.
-
-* A bankolt függvény az MMU 2. slotjában fut (`$4000`–`$5FFF`, ami szabad,
-  mert az ULA képernyő ki van kapcsolva). A hívás egy 8 bájtos csonkon
-  megy át, ami belapozza a függvény lapját, meghívja, majd visszalapozza a
-  hívó lapját, így a bankolt függvények lapokon át is hívhatják egymást,
-  adhatnak vissza értéket, és minden más is a szokásos módon működik. Egy
-  hívás kb. 150 T-ciklussal drágább.
-* A kódlapok a képek és a `far` tömbök után következnek (a 14. 16K-s
-  banktól felfelé). A megszakításkezelők rezidensek maradnak; az általuk
-  hívott függvények lehetnek bankoltak (a lapozást a kezelő elmenti és
-  visszaállítja).
-* A főprogram is lehet nagy. Ha még az összes függvénye bankolásával sem
-  fér el, a fordító a nagy utasításait (ciklusokat, `if` blokkokat, hosszú
-  utasításokat, a legbelsőkkel kezdve) rejtett függvényekbe emeli ki, és
-  ezeket ugyanígy bankolja. Ha egy `break` kilép az utasításból, vagy
-  `asm` van benne, az utasítás a helyén marad.
-* Ami mindig rezidens marad: a globális változók, a stringek és a többi
-  adat, a futtatórendszer és a főprogram kis utasításai. Ha ezek önmagukban
-  túl nagyok, az assembler jelzi; a nagy táblákat tedd `far` tömbökbe (19.1).
-* Az `lz80nc --bank-all game.lz80n` minden függvényt és a főprogram
-  nagyobb utasításait kódlapokra teszi, így kis programmal is kipróbálható
-  a bankolás (például az `examples/banks.lz80n`-nel).
+A tesztkészlet (`cargo test`) kis programokat fordít, egy beépített
+Agon-emulátorban futtatja őket (az eZ80 ADL módban, a MOS API, a VDP
+szöveg-, grafika-, sprite- és hangparancsai, a billentyűzet és a
+képkocka-megszakítás), és ellenőrzi a kimenetet, a képernyőt és a VDP-nek
+küldött parancsokat.
 
 ---
 
@@ -1660,12 +1534,14 @@ változtatni.
 
 Még nem támogatott:
 
-* kb. 31 KB-nál több globális változó és adat a programterületen (a nagy
+* a változók, a stringek és a verem együtt több mint 64 KB-ja (a nagy
   táblák helye a `far` tömb, 19.1)
+* `long` és `fixed16` `far` tömbök, `long`-gal számoló `for` ciklus
+* digitális minták és tracker-zene
 
-Tervezett sorrend: sebességmérés a NextBASIC ellen valódi gépen →
-`long`/`fixed16`/Layer 2 módok → konstruktorok és öröklődés → memóriabankok →
-mintalejátszás és zeneimport → köztes reprezentáció és regiszterallokáció.
+Tervben: előre lefordított futtatórendszer az Agonon futó fordítóhoz
+(gyorsabb fordítás ott), több VDP-képesség (több képernyőmód és szín), és
+regiszterallokáció a kódgenerátorban.
 
 ---
 
@@ -1675,17 +1551,16 @@ mintalejátszás és zeneimport → köztes reprezentáció és regiszteralloká
 
 | Függvény | Fejezet |
 |----------|---------|
-| `print`, `write`, `at`, `ink`, `cls`, `border` | 11 |
+| `print`, `write`, `at`, `ink`, `cls` | 11 |
 | `key`, `kempston`, `any_key`, `wait_key` | 12 |
-| `vsync`, `pause`, `frames`, `random`, `seed`, `cpu_speed` | 13 |
-| `layer2_visible`, `layer2_clear`, `layer2_flip`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
+| `vsync`, `pause`, `frames`, `random`, `seed` | 13 |
+| `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
 | `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
 | `palette`, `palette9`, `rgb9` | 15 |
 | `sprite_load`, `sprites_visible`, `sprite[n]`, `sprite_collision` | 16 |
 | `beep`, `tone`, `noise`, `volume`, `sound_off`, `sound_reset`, `play`, `play_loop`, `playing`, `note_period`, `ay_write` | 17 |
-| `copper_begin`, `copper_wait`, `copper_move`, `copper_start`, `copper_stop` | 18 |
-| `memory[]`, `port[]`, `nextreg[]`, `addr`, `dma_copy`, `dma_fill`, `far` tömbök | 19 |
-| `file_open`, `file_close`, `file_read`, `file_write`, `file_getc`, `file_seek`, `file_pos`, `file_size`, `file_exists`, `file_delete`, `file_opendir`, `file_readdir`, `file_exec` | 19.2 |
+| `memory[]`, `addr`, `dma_copy`, `dma_fill`, `far` tömbök | 19 |
+| `file_open`, `file_close`, `file_read`, `file_write`, `file_getc`, `file_seek`, `file_pos`, `file_size`, `file_exists`, `file_delete`, `file_opendir`, `file_readdir`, `file_exec`, `file_run` | 19.2 |
 | `len`, `sub`, `find`, `val`, `str`, `asc`, `chr`, `upper`, `lower` | 9 |
 | `abs`, `min`, `max`, `clamp`, `sqrt`, `sin`, `cos`, `atan2`, `round` | 10 |
 
@@ -1696,198 +1571,194 @@ mintalejátszás és zeneimport → köztes reprezentáció és regiszteralloká
 | `BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE` | 0–7 |
 | `BRIGHT_BLACK` … `BRIGHT_WHITE` | 8–15 |
 | `KEY_A` … `KEY_Z`, `KEY_0` … `KEY_9`, `KEY_SPACE`, `KEY_ENTER`, `KEY_CAPS`, `KEY_SYM` | billentyűkódok |
-| `JOY_RIGHT JOY_LEFT JOY_DOWN JOY_UP JOY_FIRE` | Kempston bitek |
-| `MHZ_3 MHZ_7 MHZ_14 MHZ_28` | 0–3 |
+| `JOY_RIGHT JOY_LEFT JOY_DOWN JOY_UP JOY_FIRE` | joystick bitek |
 | `NOT_FOUND` | 255 |
 | `TRANSPARENT` | `$E3` |
-| `PAL_ULA PAL_LAYER2 PAL_SPRITES PAL_TEXT` | palettaválasztók (első paletták) |
-| `PAL_ULA_2 PAL_LAYER2_2 PAL_SPRITES_2 PAL_TEXT_2` | második paletták |
-| `L2_256 L2_320 L2_640` | Layer 2 módok |
+| `PAL_LAYER2` | a paletta |
+| `L2_256 L2_320 L2_640` | képernyőmódok |
+| `FILE_READ FILE_WRITE FILE_APPEND FILE_ERROR FILE_EOF` | fájlok |
 
 ### 24.3 Példaprogramok
 
 | Fájl | Mit mutat |
 |------|-----------|
 | `hello.lz80n` | számok, függvények, `for`, színek |
-| `move.lz80n` | billentyűzet és Kempston joystick, `at` |
+| `move.lz80n` | billentyűzet és joystick, `at` |
 | `classes.lz80n` | struktúrák, osztályok, metódusok, objektumtömbök |
-| `inherit.lz80n` | konstruktorok, öröklődés, struktúra visszaadása, struktúralisták |
-| `text.lz80n` | a szövegréteg, 16 szín |
-| `layer2.lz80n` | Layer 2 rajzolás, rétegezés szöveggel és sprite-okkal |
-| `math.lz80n` | `fixed`, `sin`/`cos`/`atan2`/`sqrt`, dupla pufferelés |
-| `palette.lz80n` | színciklus, `dma_copy`, `addr` |
-| `hires.lz80n` | Layer 2 320 × 256 és 640 × 256, második paletták |
-| `raster.lz80n` | copper, raster- és képkocka-megszakítás, `random` |
-| `strings.lz80n` | stringek és stringfüggvények, futószöveg |
+| `inherit.lz80n` | konstruktorok, öröklődés, struktúra visszatérési értékek, struktúralisták |
+| `text.lz80n` | szövegkiírás, 16 szín |
+| `layer2.lz80n` | rajzolás, szöveg és sprite-ok a grafika fölött |
+| `math.lz80n` | `fixed`, `sin`/`cos`/`atan2`/`sqrt`, kettős pufferelés |
+| `palette.lz80n` | színciklus |
+| `hires.lz80n` | a 320 × 240-es és a 640 × 240-es mód, palettaváltás |
+| `strings.lz80n` | stringek és stringfüggvények, futó felirat |
 | `tables.lz80n` | tömb-kezdőértékek: menü, oszlopdiagram és színtáblák, `/=` `%=` |
-| `life.lz80n` | életjáték kétdimenziós tömbökkel, 2D kezdőértékek |
-| `shapes.lz80n` | körök, ellipszisek, vágás, dupla pufferelés |
-| `images.lz80n` | PNG képek a Layer 2-n, átlátszóság |
-| `tiles.lz80n` | térkép egyetlen kép tile-jaiból, `draw_image_part` |
-| `banks.lz80n` | `far` tömbök: 16 KB-os barlangtérkép memóriabankokban |
-| `bignum.lz80n` | `long` és `fixed16`: nagy pontszámok, 12!, ágyúgolyó pályája |
+| `life.lz80n` | életjáték 2D tömbökön, 2D kezdőértékek |
+| `shapes.lz80n` | körök, ellipszisek, vágás, kettős pufferelés |
+| `images.lz80n` | PNG képek, átlátszóság |
+| `tiles.lz80n` | egy kép csempéiből rajzolt térkép, `draw_image_part` |
+| `banks.lz80n` | `far` tömbök: 16 KB-os barlangtérkép az adatszegmensen kívül |
+| `bignum.lz80n` | `long` és `fixed16`: nagy pontszámok, 12!, egy ágyúgolyó pályája |
 | `recursion.lz80n` | rekurzió: fraktálfa, Hanoi tornyai, kölcsönös rekurzió |
-| `modules.lz80n` | program három fájlban: `include`, `lib/screen.lz80n`, `lib/ball.lz80n` |
-| `shooter.lz80n` | kis űrlövölde: képből kivágott játékos, ötféle 16x16-os pixel art ellenség, csillagok, hang |
+| `modules.lz80n` | egy program három fájlban: `include`, `lib/screen.lz80n`, `lib/ball.lz80n` |
+| `shooter.lz80n` | kis űrlövölde: képből kivágott játékos, ötféle 16x16-os pixel-art ellenfél, csillagok, hang |
 | `sound.lz80n` | háttérzene, `beep`, hangeffektek |
-| `samples.lz80n` | `.wav` minták a DAC-on, a háttérben |
-| `music.lz80n` | ProTracker 3 zene, hangerőmérők |
-| `sprites.lz80n` | hardveres sprite-ok, PNG erőforrások |
+| `sprites.lz80n` | sprite-ok, PNG erőforrások |
 | `benchmarks/benchmark.lz80n` | sebességmérés |
 
 ---
 
-## 25. A fordító és az IDE a Nexten
+## 25. A fordító és az IDE az Agonon
 
-Az LZ80N magán a ZX Spectrum Nexten is fut (2 MB-os gépen): a fordító
-szintén LZ80N-ben készült, és az `lz80nc` lefordítja a Nextre.
+Az LZ80N magán az Agonon is fut: a fordító is LZ80N-ben készült, és az
+`lz80nc` lefordítja az Agonra.
 
-```powershell
-lz80nc --export-selfhost D:\lz80n      # a .nex fájlok, a futtatókörnyezet, a kézikönyv
+```sh
+lz80nc --export-selfhost /path/lz80n   # a programok, a futtatórendszer fájljai, a kézikönyv
 ```
 
-A release csomagokban ez a `next/lz80n` mappa (és külön
-`lz80n-VERZIÓ-zxnext-sdcard.zip`). Másold az `lz80n` mappát az SD kártyára,
-majd NextBASIC-ben:
+Másold a mappát az SD kártyára, majd a MOS promptnál:
 
 ```
-.cd /lz80n
-.nexload ide.nex
+cd lz80n
+load ide.bin
+run
 ```
 
-A mappában van az öt `.nex` program; a `lib/` mappában a futtatókörnyezet, a
-modulok és a kézikönyvek; az `examples/` mappában a példaprogramok a
-képeikkel, hangjaikkal és include fájljaikkal (kezdésnek nyisd meg az
-`examples/hello.lz80n`-t). Egy program include-jai és erőforrásai a saját
-mappájához képest értendők.
+A mappában van az öt program (`ide.bin`, `lexer.bin`, `assets.bin`,
+`codegen.bin`, `asm.bin`), a `lib/`-ben a futtatórendszer, a modulok és a
+kézikönyv, az `src/`-ben a fordító forrása. Egy program include-jai és
+erőforrásai a saját mappájához képest értendők.
 
 ### 25.1 Az LZ80N IDE
 
-Az `ide.nex` teljes képernyős szerkesztő 80 oszlopos szöveges módban:
-menük (File, Edit, Search, Build, Help), egyszerre legfeljebb négy nyitott
-fájl fülekkel, szintaxiskiemelés, sorszámok, görgetősáv, állapotsor,
-Kempston egér mutatóval (kattintás, kijelölés húzással, szó kijelölése
-dupla kattintással, a sorszámra kattintva az egész sor, egy fülre kattintva
-annak a fájlja, a jobb gomb menüt nyit, a görgő görget, a görgetősáv lapoz
-és húzható). Indításkor nyitóképernyő jelenik meg (Help -> About újra
-megmutatja). A Next billentyűzet saját kurzor-, DELETE, EDIT, BREAK és
-EXTEND billentyűi is működnek.
+Az `ide.bin` teljes képernyős szerkesztő 80 × 60-as szöveges módban
+(640 × 480, 16 szín): menük (File, Edit, Search, Build, Help), legfeljebb
+négy megnyitott fájl fülekben, szintaxiskiemelés, sorszámok, görgetősáv,
+állapotsor, és az egér a VDP mutatójával (kattintás, húzással kijelölés,
+dupla kattintás egy szóra, egy sorszámra kattintva az egész sor, egy fülre
+kattintva a fájlja, a jobb gomb menüt nyit, a görgetősáv lapoz és húzható).
+Nyitóképpel indul (Help -> About újra megmutatja).
 
 | Billentyűk | |
 |------------|---|
-| CAPS+5 6 7 8 | kurzor balra, le, fel, jobbra |
-| CAPS+3 / CAPS+4 | lapozás fel / le |
-| CAPS+0 / CAPS+9 | törlés visszafelé / előre |
-| CAPS+1 (EDIT) | a menük |
-| CAPS+SPACE (BREAK) | mégse |
-| SYM+Q W E A S D F G X | `[` `]` `^` `~` `\|` `\` `{` `}` és a fordított aposztróf |
-| EXTEND (CAPS+SYM), majd N O S Q | új, megnyitás (fájlböngésző), mentés, bezárás |
-| EXTEND, majd W / 1 2 3 4 | a következő nyitott fájl / az adott fül fájlja |
-| EXTEND, majd Z / Y | visszavonás / újra |
-| EXTEND, majd M A C X V K | jelölés, mindent kijelöl, másolás, kivágás, beillesztés, sor törlése |
-| EXTEND, majd T / CAPS+T / - | a sorok behúzása / kijjebb húzása / megjegyzésbe tétele |
-| EXTEND, majd I | a kód formázása |
-| EXTEND, majd F J P E G | keresés, következő, előző, csere, ugrás sorra |
-| EXTEND, majd D / U | a kurzor alatti szó definíciója / a függvények listája |
-| EXTEND, majd 9 / 0 | könyvjelző be / ki / a következő könyvjelző |
-| EXTEND, majd B / R | fordítás / fordítás és futtatás |
-| EXTEND, majd L / H | a fordítás kimenete / a kézikönyv a kurzor alatti szónál |
+| kurzorbillentyűk, Page Up / Page Down | mozgás |
+| Home / End | a sor eleje / vége |
+| Ctrl + Home / Ctrl + End (vagy Ctrl + kurzor fel / le) | a szöveg eleje / vége |
+| Backspace / Delete | törlés visszafelé / előre |
+| F10 | a menük |
+| Esc | mégse |
+| Tab / Shift + Tab | a sorok beljebb / kijjebb húzása |
+| F1 | a kézikönyv a kurzor alatti szónál |
+| Ctrl + N O S Q | új, megnyitás (fájlböngésző), mentés, bezárás |
+| Ctrl + W / Ctrl + 1 2 3 4 | a következő megnyitott fájl / az adott fül fájlja |
+| Ctrl + Z / Ctrl + Y | visszavonás / újra |
+| Ctrl + M A C X V K | jelölés, mindent kijelöl, másolás, kivágás, beillesztés, a sor törlése |
+| Ctrl + - | a sorok megjegyzésbe tétele |
+| Ctrl + I | a kód formázása |
+| Ctrl + F J P E G | keresés, következő, előző, csere, ugrás egy sorra |
+| Ctrl + D / Ctrl + U | a kurzor alatti szó definíciója / a függvények |
+| Ctrl + 9 / Ctrl + 0 | könyvjelző be / ki, a következő könyvjelző |
+| Ctrl + B / Ctrl + R | fordítás / fordítás és futtatás |
+| Ctrl + L / Ctrl + H | a fordítás kimenete / a kézikönyv a kurzor alatti szónál |
 
-**Fájlok.** Egyszerre legfeljebb négy fájl lehet nyitva; a füleik a
-menüsor jobb oldalán vannak (a nyitott kiemelve, a változott fájl után `*`,
-a főprogram szögletes zárójelben). A File -> New (EXTEND N) és az Open
-(EXTEND O) új fület nyit; egy már nyitott fájlnál csak a fülére vált. Az
-EXTEND W a következő fülre lép, az EXTEND 1–4 az adott fülre, egy fülre
-kattintás is. A File -> Close (EXTEND Q) bezárja a fájlt. Ha a fájl
-változott, előbb kérdez: **Save the changes?** Az Y menti (új fájlnál nevet
-kér), az N eldobja a változásokat, a BREAK mégse. Négy nyitott fájlnál a New
-és az Open a nyitott fájl helyére tölt, ugyanezzel a kérdéssel. A File ->
-Save all minden névvel rendelkező fájlt ment. Egy fájl első mentése egy
-futás alatt a régi fájlt `név.bak` néven megtartja. A File -> Recent files
-az utoljára megnyitott 8 fájlt sorolja fel (az `ide.rec` tárolja).
+**Fájlok.** Legfeljebb négy fájl lehet nyitva; a füleik a menüsor jobb
+oldalán vannak (a megnyitott kiemelve, a változott fájl után `*`, a
+főprogram zárójelben). A File -> New (Ctrl+N) és az Open (Ctrl+O) új fület
+nyit; egy már megnyitott fájlnál csak a füle jelenik meg. A Ctrl+W a
+következő fülre, a Ctrl+1–4 az adott fülre lép, egy fülre kattintás is. A
+File -> Close (Ctrl+Q) bezárja a fájlt. Egy változott fájl előbb kérdez:
+**Save the changes?** Y menti (egy új fájl nevet kér), N eldobja a
+változásokat, Esc mégse. Négy nyitott fájlnál a New és az Open a
+megnyitott fájl helyére tölt, ugyanezzel a kérdéssel. A File -> Save all
+minden névvel rendelkező fájlt ment. Egy fájl első mentése egy futásban a
+régit `név.bak` néven megtartja. A File -> Recent files az utolsó 8
+megnyitott fájlt sorolja fel (az `ide.rec`-ben). A megnyitott fájlok
+együtt legfeljebb 640 sorosak lehetnek.
 
-**Visszavonás.** Az Edit -> Undo (EXTEND Z) visszavonja az utolsó
-változtatást, az Edit -> Redo (EXTEND Y) újra elvégzi; minden fájl 32 KB-nyi
-változtatást őriz. A gépelést szavanként vonja vissza, a DELETE-sorozatot
-egyben, a többi parancsot (beillesztés, kivágás, mindet cseréli, formázás
-...) egyenként. Ha a visszavonás a mentett szövegig ér, eltűnik a `*`. A
-32 KB-nál nagyobb változtatás nem vonható vissza (az állapotsor jelzi).
+**Visszavonás.** Az Edit -> Undo (Ctrl+Z) visszavonja az utolsó változást,
+az Edit -> Redo (Ctrl+Y) újra elvégzi; az IDE 4 KB változást őriz meg. A
+gépelés szavanként vonódik vissza, egy törléssorozat egyszerre, a többi
+parancs (beillesztés, kivágás, mindent cserél, formázás ...) egyenként. Ha a
+változások a mentett szövegig vonódnak vissza, a `*` eltűnik. Ennél
+nagyobb változás nem vonható vissza (az állapotsor jelzi).
 
 **Gépelés.** Az ENTER megtartja a sor behúzását, egy blokk első sora után
-(`function`, `if ... then`, `else`, `while ... do`, nyitott zárójel ...) egy
-szinttel (4 szóközzel) beljebb. Az egyedül begépelt `end`, `else` vagy
-záró zárójel visszaugrik a blokkja behúzására. Az Edit -> Indent (EXTEND
-T) és az Unindent (EXTEND, majd CAPS+T) 4 szóközzel mozgatja a kijelölés
-sorait (vagy a kurzor sorát); az Edit -> Comment (EXTEND -) `-- ` jelet tesz
-eléjük, vagy elveszi, ha már mindegyiken ott van.
+(`function`, `if ... then`, `else`, `while ... do`, nyitott zárójel ...)
+eggyel (4 szóközzel) többet. Az egyedül begépelt `end`, `else` vagy
+záró zárójel visszaugrik a blokkja behúzására. Az Edit -> Indent (Tab) és
+Unindent (Shift+Tab) a kijelölés (vagy a kurzor sorának) sorait 4 szóközzel
+mozgatja; az Edit -> Comment (Ctrl+-) `-- `-t tesz eléjük, vagy elveszi,
+ha mindegyiken ott van.
 
-**Keresés.** A Find (EXTEND F) kijelöli a találatot (gépeléssel felülírható);
-az EXTEND J és az EXTEND P a következőt és az előzőt keresi, a szöveg
-végén körbefordulva. A betűk kis- és nagybetűtől függetlenül egyeznek, hacsak
-a Search -> Match case be nincs kapcsolva. A Replace (EXTEND E) bekéri a
-keresett és az új szöveget, majd minden találatnál: az Y cseréli, az N a
-következőre lép, az A a szöveg összes találatát cseréli, a BREAK leállítja.
-A Search -> Definition (EXTEND D) a kurzor alatti szót definiáló
-`function`, `struct`, `class`, `interrupt`, `const` vagy `asset` sorra ugrik:
-ebben a fájlban, a többi nyitott fájlban, majd a program által include-olt
-fájlokban (azt új fülön nyitja meg). A Search -> Functions (EXTEND U)
-felsorolja a fájl függvényeit, struktúráit, osztályait és
-megszakításkezelőit; az ENTER odaugrik. A könyvjelzőket (az EXTEND 9 be- vagy
-kikapcsol egyet, az EXTEND 0 a következőre ugrik) `>` jelöli a sorszámok
-mellett. A kurzornál álló zárójel és a párja, valamint egy blokkszó
-(`function`, `if`, `do` ... és az `end`-je) ki van emelve.
+**Keresés.** A Find (Ctrl+F) kijelöli a találatot (gépeléssel felülírható);
+a Ctrl+J és a Ctrl+P a következőt és az előzőt keresi, a szöveg végén
+körbefordulva. A betűk kis- és nagybetűtől függetlenül egyeznek, hacsak a
+Search -> Match case nincs bekapcsolva. A Replace (Ctrl+E) bekéri a
+szöveget és az újat, aztán minden találatnál: Y cseréli, N a következőre
+lép, A mindet cseréli a szövegben, Esc megáll. A Search -> Definition
+(Ctrl+D) a kurzor alatti szót definiáló `function`, `struct`, `class`,
+`interrupt`, `const` vagy `asset` sorra ugrik: ebben a fájlban, a többi
+megnyitott fájlban, aztán a program által beemelt fájlokban (fülben
+megnyitva). A Search -> Functions (Ctrl+U) felsorolja a fájl függvényeit,
+struktúráit, osztályait és megszakításkezelőit; az ENTER odaugrik. A
+könyvjelzőket (Ctrl+9 be- vagy kikapcsol egyet, Ctrl+0 a következőre ugrik)
+`>` jelzi a sorszámoknál. A kurzornál álló zárójel és a párja, valamint egy
+blokkszó (`function`, `if`, `do` ... és az `end`-je) kiemelődik.
 
-A **fordítás** (Build -> Compile, EXTEND B) elmenti a változott fájlokat és
-elindítja a fordítót, amely az eredménnyel és ugyanazokkal a nyitott
+**Fordítás** (Build -> Compile, Ctrl+B): menti a változott fájlokat, és
+elindítja a fordítót; az eredménnyel és ugyanazokkal a megnyitott
 fájlokkal tér vissza az IDE-be (egy új fájl szövege is megmarad). A
-lefordított program a fő fájl, ha a nyitott fájl annak egyik include-ja,
-egyébként a nyitott fájl. Fordítás közben az IDE képernyője a fordító
-ablaka mögött marad, az ablakban a fordító üzenetei (és az egyes lépések
-ideje) jelennek meg, és az egérmutató is mozog; utána az IDE is megmutatja őket (Build -> Build
-output, EXTEND L). A hiba piros, és a kurzor a hibás sorra áll
-(include-olt fájlban hibánál azt a fájlt új fülön nyitja meg). A **Compile &
-run** sikeres fordítás után el is indítja a programot.
+lefordított program a főfájl, ha a megnyitott fájlt az emeli be, különben
+a megnyitott fájl. Munka közben a fordító egy ablakban mutatja az üzeneteit
+(és a lépések idejét); az IDE utána újra megmutatja őket (Build -> Build
+output, Ctrl+L). A hiba piros, és a kurzort a sorára teszi (beemelt fájlnál
+fülben megnyitja azt). A **Compile & run** el is indítja a programot, ha
+lefordult.
 
-Az **Edit -> Format code** (EXTEND I) minden sort a blokkjai szerint húz be,
+**Edit -> Format code** (Ctrl+I): minden sort a blokkjai szerint húz be,
 szintenként 4 szóközzel: a `function`, `if`, `while` / `for` ... `do`,
-`struct`, `class`, `interrupt` és `asm` egy szintet nyit, az `end` lezárja,
-az `else` és az `elseif` egy szinttel kijjebb áll, a nyitott zárójelen belüli
-sorok (egy több soros `{...}` lista) egy szinttel beljebb. A sorvégi
-szóközöket is törli. Az `asm` blokk sorai változatlanok maradnak; a
-szövegek és a megjegyzések nem számítanak. Az állapotsor kiírja, hány sor
-változott, vagy hogy egy blokk vagy zárójel nincs lezárva.
+`struct`, `class`, `interrupt` és `asm` szintet nyit, az `end` zárja, az
+`else` és az `elseif` egy szinttel kijjebb áll, a nyitott zárójelen belüli
+sorok (egy több soros `{...}` lista) eggyel beljebb. A sorvégi szóközöket is
+eltávolítja. Az `asm` blokk sorai maradnak, ahogy vannak; a stringek és a
+megjegyzések nem számítanak. Az állapotsor megmondja, hány sor változott,
+vagy hogy egy blokk vagy zárójel nincs lezárva.
 
-A **File -> Open** fájlböngésző: egy mappa almappáit és programfájljait
-(`.lz80n`, `.asm`, `.txt`, `.md`, `.bas`, `.log`) mutatja méretükkel, elöl
-a mappákkal; az ENTER vagy a dupla kattintás megnyitja, egy betű az azzal
+**File -> Open** fájlböngésző: egy mappa almappái és programfájljai
+(`.lz80n`, `.asm`, `.txt`, `.md`, `.bas`, `.log`) a méretükkel, elöl a
+mappák; az ENTER vagy a dupla kattintás megnyit egyet, egy betű az azzal
 kezdődő nevekre ugrik, a `<type a name>` nevet kér.
 
-A **Help -> Language manual** a kézikönyv angol változatát mutatja, a PC-s
-használatról szóló részek nélkül: balra / jobbra a fejezetek között lép, a
-tartalomjegyzék egy során az ENTER megnyitja a fejezetet, az F szöveget
-keres, az N újra keresi. Az EXTEND H a kurzor alatti szónál nyitja meg.
+**Help -> Language manual** ezt a kézikönyvet mutatja (angolul), a PC-ről
+szóló részek nélkül: balra / jobbra a fejezetek között lép, a tartalom egy
+során az ENTER megnyitja a fejezetét, F szöveget keres, N újra keresi. Az F1
+(vagy Ctrl+H) a kurzor alatti szónál nyitja meg.
 
 ### 25.2 A fordítás lépései
 
-A fordító lépésekben fut, mindegyik egy `.nex` program, amely elindítja a
-következőt: `lexer.nex` (tokenek, include-ok, modulok) -> `assets.nex`
-(képek, minták, zene; csak ha a programnak vannak erőforrásai) ->
-`codegen.nex` (az assembly, `out.asm`) -> `asm.nex` (`out.nex`). Kézzel, az
-IDE nélkül:
+A fordító lépésekben fut, mindegyik egy MOS-program, amely elindítja a
+következőt: `lexer.bin` (tokenek, include-ok és modulok) -> `assets.bin`
+(képek és sprite-minták; csak ha a programnak vannak erőforrásai) ->
+`codegen.bin` (az assembly, `out.asm`) -> `asm.bin` (`out.bin`). Kézzel, az
+IDE nélkül: mentsd a programot `in.lz80n` néven, aztán
 
 ```
-COPY "myprog.lz80n" TO "in.lz80n"
-.nexload lexer.nex
+load lexer.bin
+run
 ```
 
-A hibák a `codegen.err`, `asm.err` vagy `assets.err` fájlba kerülnek; a
-`build.log` a lépések üzeneteit tartalmazza, amelyek fordítás közben egy ablakban is
-megjelennek (az IDE képernyője fölött, ha az IDE indította őket). Egy kis program
-fordítása 28 MHz-en kb. 2 másodperc munka (plusz a lépések betöltése az SD
-kártyáról); egy Layer 2 modult használó programé kb. 9 másodperc. Csak azok
-a függvények fordulnak le, amelyeket a program meghívhat (egy modulban sok
-olyan van, amit nem használ), a futtatókörnyezet előre lefordítva
-(`lib/rt_core.bin`), a standard modulok előre lexelve érkeznek (`lib/*.tok`),
-az assembler pedig egy menetben dolgozik.
+A hibák a `codegen.err`, az `asm.err` vagy az `assets.err` fájlba kerülnek;
+a `build.log` a lépések üzeneteit tartalmazza, amelyek a képernyőn is
+megjelennek. Egy kis program kb. 3 másodperc (plusz a lépések betöltése az
+SD kártyáról), ennek nagy része az assembler, amely minden programmal
+lefordítja a futtatórendszert is. Csak azok a függvények fordulnak le,
+amelyeket a program meghívhat (egy modulban sok olyan van, amit nem
+használ), és a szabványos modulok tokenizálva érkeznek (`lib/*.tok`).
 
-A nyelv ugyanaz, mint a PC-s `lz80nc`-vel (a részletek: `selfhost/README.md`).
+Korlátok: egy program legfeljebb 8000 token, 5200 szintaxisfa-csomópont és
+1500 név lehet (a fordító saját forrása ennél nagyobb: az Agonon nem tudja
+lefordítani önmagát).
+
+A nyelv ugyanaz, mint az `lz80nc`-vel a PC-n (a részleteket a
+`selfhost/README.md` sorolja fel).

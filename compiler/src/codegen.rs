@@ -72,7 +72,7 @@ enum Sym {
     SConst(String),
     /// Embedded data; `patterns` is set for sprite pattern assets.
     Asset { label: String, patterns: Option<u32>, image: Option<(u32, u32)> },
-    /// `far` array: elements of `ty` from 8K page `page` on.
+    /// `far` array: elements of `ty` from 8K block `page` on.
     Far { ty: Ty, len: u32, sub: [u32; 3], page: u32 },
 }
 
@@ -185,7 +185,7 @@ struct Gen {
     structs: Vec<StructDef>,
     struct_ids: HashMap<String, usize>,
     assets: Vec<(String, Vec<u8>)>,
-    /// Layer 2 pictures: (label, image, first 8K page).
+    /// Pictures: (label, image, first 8K block).
     /// Agon: data kept above the 64K data segment (label, bytes), such as
     /// pictures (RGBA2222, uploaded to the VDP on first use)
     agon_far: Vec<(String, Vec<u8>)>,
@@ -193,11 +193,11 @@ struct Gen {
     agon_bss: Vec<(String, usize, bool)>,
     /// Agon: the label of every `far` array (Sym::Far's `page` is the index)
     agon_far_arrays: Vec<String>,
-    /// Contents of the banked 8K pages (pictures, far arrays): (page, bytes, note).
+    /// Contents of the 8K blocks after the code (pictures, far arrays): (block, bytes, note).
     far_pages: Vec<(u32, Vec<u8>, String)>,
     /// pages of `far noinit` arrays: not cleared at startup
     noinit_pages: std::collections::HashSet<u32>,
-    /// Compiled functions, kept apart so they can be banked: (key, label, code).
+    /// Compiled functions, kept apart: (key, label, code).
     fn_chunks: Vec<(String, String, String)>,
     base_dir: std::path::PathBuf,
     file_dirs: Vec<std::path::PathBuf>,
@@ -211,7 +211,7 @@ struct Gen {
     uses_long: bool,
 }
 
-/// Built-in functions of the Next hardware that the Agon target lacks (so far).
+/// Built-in functions the Agon does not have (yet): samples and music.
 const AGON_MISSING: &[&str] = &[
     "sample_play", "sample_loop", "sample_playing", "sample_stop",
     "music_play", "music_once", "music_playing", "music_stop",
@@ -302,8 +302,8 @@ pub(crate) fn notes_asm() -> String {
     out
 }
 
-/// Built-in constants. Keys are encoded as `row * 8 + bit` of the
-/// Spectrum keyboard matrix (row = address line A8..A15 of port $xxFE).
+/// Built-in constants. Key codes are `row * 8 + bit` of a 8 x 5 table of
+/// the keys (the runtime maps them to bits of MOS's keyboard map).
 pub(crate) fn builtin_consts() -> Vec<(String, i64)> {
     let rows = [
         ["CAPS", "Z", "X", "C", "V"],
@@ -1572,7 +1572,7 @@ impl Gen {
 
     fn declare_interrupt(&mut self, line: Option<&Expr>, pos: Pos) -> R<()> {
         if line.is_some() {
-            return Err(Diag::new(pos, "raster interrupts are ZX Spectrum Next hardware: not available on the Agon (`interrupt frame` is)"));
+            return Err(Diag::new(pos, "raster interrupts are not available on the Agon (`interrupt frame` is)"));
         }
         let n = match line {
             None => None,
@@ -2148,7 +2148,7 @@ impl Gen {
             },
             ExprKind::Index(b, _) => {
                 if Self::is_hw(e, "nextreg") || Self::is_hw(e, "port") {
-                    return Err(Diag::new(e.pos, "`nextreg[...]` and `port[...]` are ZX Spectrum Next hardware: not available on the Agon"));
+                    return Err(Diag::new(e.pos, "`nextreg[...]` and `port[...]` are not available on the Agon"));
                 }
                 if Self::is_hw(e, "memory") {
                     return Ok(Obj::new(Lay::Prim(Ty::Byte), None));
@@ -2300,7 +2300,7 @@ impl Gen {
     /// HL = index expression * element size.
     fn scaled_index(&mut self, i: &Expr, esz: u32) -> R<()> {
         if (!esz.is_power_of_two() || esz >= 4) && esz < 256 && self.natural(i)? == Some(Ty::Byte) {
-            // Z80N: one MUL D,E for byte index * small element size
+            // one MLT (written `mul d,e`) for byte index * small element size
             self.gen_expr(i, Ty::Byte)?;
             self.e("ld d,a");
             self.e(&format!("ld e,{esz}"));
@@ -3906,7 +3906,7 @@ impl Gen {
     }
 
     fn gen_arith(&mut self, op: BinOp, l: &Expr, r: &Expr, ty: Ty, pos: Pos) -> R<()> {
-        // Z80N: byte * byte -> word with a single MUL D,E
+        // byte * byte -> word with a single MLT (written `mul d,e`)
         if op == BinOp::Mul && ty.size() == 2 {
             let (a, b) = (self.natural(l)?, self.natural(r)?);
             // only for leaf operands: a compound byte expression must still
@@ -5646,7 +5646,7 @@ fn insn_size(op: &str, args: &str) -> usize {
             if ops.first().is_some_and(|o| R16.contains(o)) {
                 1
             } else {
-                4 // Z80N push nn
+                4 // (push nn: expanded)
             }
         }
         "ret" | "rst" | "pop" | "ex" | "exx" | "di" | "ei" | "halt" | "nop" | "scf" | "ccf" | "cpl"
@@ -5670,7 +5670,7 @@ fn insn_size(op: &str, args: &str) -> usize {
             match ops.get(1) {
                 Some(&"a") => 2,
                 Some(o) if R16.contains(o) => 1,
-                _ => 4, // Z80N add rr,nn
+                _ => 4, // (add rr,nn: expanded)
             }
         }
         _ => {

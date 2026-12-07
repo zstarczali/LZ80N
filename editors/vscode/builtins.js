@@ -7,29 +7,29 @@ const FUNCTIONS = {
   // 11 text output
   print: ['print(a, b, …)', 'Print values separated by spaces, then a new line.', 11],
   write: ['write(a, b, …)', 'Print values without separators and without a new line.', 11],
-  at: ['at(row, col)', 'Set the print position (row 0–31, column 0–39).', 11],
+  at: ['at(row, col)', 'Set the print position (`VDU 31`; 30 rows in the graphics modes).', 11],
   ink: ['ink(c)', 'Text colour 0–15.', 11],
-  cls: ['cls()', 'Clear the text layer, cursor to 0,0.', 11],
-  border: ['border(c)', 'Set the background colour behind every layer (Next register $4A).', 11],
+  cls: ['cls()', 'Clear the screen, cursor to 0,0.', 11],
+  border: ['border(c)', 'Does nothing on the Agon (accepted for completeness).', 11],
   // 12 input
   key: ['key(KEY_x) -> bool', 'Is the key held down.', 12],
-  kempston: ['kempston() -> byte', 'Kempston joystick bits (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`).', 12],
+  kempston: ['kempston() -> byte', 'Joystick port 1 of the Console8, or the cursor keys and SPACE: bits `JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`.', 12],
   any_key: ['any_key() -> bool', 'Is any key held down.', 12],
   wait_key: ['wait_key()', 'Wait until all keys are released, then wait for a key press.', 12],
-  // 13 time, random, cpu
-  vsync: ['vsync()', 'Wait for the next frame (50 per second).', 13],
+  // 13 time, random
+  vsync: ['vsync()', 'Wait for the next frame (60 per second); shows the sprites\' changes and runs the sound driver.', 13],
   pause: ['pause(n)', 'Wait `n` frames.', 13],
   frames: ['frames() -> word', 'Frame counter since the program started.', 13],
   random: ['random(n) -> word', 'Random number 0 … n-1; `random(0)` gives a full 16-bit value.', 13],
   seed: ['seed(w)', 'Start the random sequence from `w` (same seed → same sequence).', 13],
-  cpu_speed: ['cpu_speed(s)', '`MHZ_3`, `MHZ_7`, `MHZ_14`, `MHZ_28` (the program starts at 28 MHz).', 13],
-  // 14 layer 2
-  layer2_visible: ['layer2_visible(on)', 'Show / hide Layer 2.', 14],
-  layer2_clear: ['layer2_clear(c)', 'Fill the screen with colour `c` (zxnDMA, very fast).', 14],
+  cpu_speed: ['cpu_speed(s)', 'Does nothing on the Agon (accepted for completeness).', 13],
+  // 14 graphics
+  layer2_visible: ['layer2_visible(on)', 'Does nothing on the Agon: the screen is always shown.', 14],
+  layer2_clear: ['layer2_clear(c)', 'Fill the screen (the picture area in `L2_256`) with colour `c`.', 14],
   layer2_flip: ['layer2_flip()', 'Double buffering: show the image drawn so far, draw into the other buffer.', 14],
-  layer2_mode: ['layer2_mode(m)', '`L2_256` (256x192, default), `L2_320` (320x256) or `L2_640` (640x256, 16 colours).', 14],
-  layer2_width: ['layer2_width() -> word', 'Width of the current Layer 2 mode: 256, 320 or 640.', 14],
-  layer2_height: ['layer2_height() -> word', 'Height of the current Layer 2 mode: 192 or 256.', 14],
+  layer2_mode: ['layer2_mode(m)', '`L2_256` (256x192 in the middle of 320x240, default), `L2_320` (320x240) or `L2_640` (640x240).', 14],
+  layer2_width: ['layer2_width() -> word', 'Width of the current graphics mode: 256, 320 or 640.', 14],
+  layer2_height: ['layer2_height() -> word', 'Height of the current graphics mode: 192 or 240.', 14],
   plot: ['plot(x, y, c)', 'Draw a pixel.', 14],
   point: ['point(x, y) -> byte', 'Read a pixel.', 14],
   hline: ['hline(x, y, len, c)', 'Horizontal line.', 14],
@@ -48,52 +48,37 @@ const FUNCTIONS = {
   draw_image_part: ['draw_image_part(img, x, y, sx, sy, w, h)', 'Draw the `w` × `h` part of a picture whose top left corner is at (`sx`, `sy`) in the picture, e.g. one tile of a tile sheet. Clipped to the picture and to the screen.', 16],
   image_width: ['image_width(img)', 'Width of a picture asset (a compile-time constant).', 16],
   image_height: ['image_height(img)', 'Height of a picture asset (a compile-time constant).', 16],
-  image: ['image("file.png")', 'In an `asset` declaration: convert a PNG into a Layer 2 picture at compile time.', 16],
+  image: ['image("file.png")', 'In an `asset` declaration: convert a PNG into a picture (RGBA2222) at compile time.', 16],
   // 15 palette
-  palette: ['palette(layer, index, colour)', '8-bit `RRRGGGBB` colour. `layer`: `PAL_ULA`, `PAL_LAYER2`, `PAL_SPRITES`, `PAL_TEXT`.', 15],
+  palette: ['palette(layer, index, colour)', 'Set palette entry `index` to an 8-bit `RRRGGGBB` colour (`VDU 19`). `layer` is not used (`PAL_LAYER2`).', 15],
   palette9: ['palette9(layer, index, colour)', '9-bit `RRRGGGBBB` colour.', 15],
-  palette_select: ['palette_select(layer, second)', 'Show the first (`false`) or the second (`true`) palette of a layer.', 15],
-  rgb9: ['rgb9(r, g, b) -> word', '9-bit colour: r, g, b 0–7.', 15],
+    rgb9: ['rgb9(r, g, b) -> word', '9-bit colour: r, g, b 0–7.', 15],
   // 16 sprites
-  sprite_load: ['sprite_load(first, asset)', 'Upload the sprite patterns of a PNG asset, starting at pattern slot `first`.', 16],
-  sprites_visible: ['sprites_visible(on, over_border)', 'Turn the sprite layer on/off, optionally over the border.', 16],
-  sprite_collision: ['sprite_collision() -> bool', 'Hardware collision flag: the non-transparent pixels of two sprites overlapped since the last call (port `$303B`, cleared by the read). Find the pair with `sprite[a].overlaps(sprite[b])`.', 16],
+  sprite_load: ['sprite_load(first, asset)', 'Upload the 16x16 patterns of a PNG asset to the VDP, starting at pattern `first`.', 16],
+  sprites_visible: ['sprites_visible(on, over_border)', 'Turn the sprites on or off (`over_border` is not used).', 16],
+  sprite_collision: ['sprite_collision() -> bool', 'Do any two visible sprites overlap (their 16 << scale squares)? Find the pair with `sprite[a].overlaps(sprite[b])`.', 16],
   // 17 sound
   beep: ['beep(ch, note, frames)', 'Play a note for a number of frames, in the background.', 17],
   tone: ['tone(ch, period)', 'Square wave; frequency = 109375 / period Hz (period 1–4095).', 17],
-  noise: ['noise(ch, period)', 'Noise, period 0–31 (one noise generator per chip).', 17],
+  noise: ['noise(ch, period)', 'Noise, period 0–31 (one noise setting per group of three channels).', 17],
   volume: ['volume(ch, v)', 'Volume 0–15.', 17],
   sound_off: ['sound_off(ch)', 'Silence a channel and stop its tune.', 17],
   sound_reset: ['sound_reset()', 'Silence everything.', 17],
-  sound_mix: ['sound_mix(ch, tone_on, noise_on)', 'Turn the tone and noise of a channel on or off in the AY mixer.', 17],
-  sound_tick: ['sound_tick()', 'Advance the music driver by one frame (called from the frame interrupt).', 17],
-  sample_play: ['sample_play(s)', 'Play a `.wav` sample asset once, in the background (zxnDMA to the DAC).', 17],
-  sample_loop: ['sample_loop(s)', 'Play a `.wav` sample asset over and over until `sample_stop()`.', 17],
-  sample_stop: ['sample_stop()', 'Stop the sample that is playing.', 17],
-  sample_playing: ['sample_playing() -> bool', 'Is a sample sounding?', 17],
-  music_play: ['music_play(m, chip = 0)', 'Play a `.pt3` music asset on an AY chip (0–2), looping from the module\'s loop position.', 17],
-  music_once: ['music_once(m, chip = 0)', 'Play a `.pt3` music asset once, then silence the chip.', 17],
-  music_stop: ['music_stop()', 'Stop the music and silence its chip.', 17],
-  music_playing: ['music_playing() -> bool', 'Is music playing?', 17],
+  sound_mix: ['sound_mix(ch, tone_on, noise_on)', 'Turn the tone and noise of a channel on or off.', 17],
+  sound_tick: ['sound_tick()', 'The sound driver (run by `vsync()`).', 17],
   play: ['play(ch, "music")', 'Play a PLAY-style tune once, in the background (e.g. `"o4 l8 c e g >c"`).', 17],
   play_loop: ['play_loop(ch, "music")', 'Play a PLAY-style tune in a loop, in the background.', 17],
   playing: ['playing(ch) -> bool', 'Is a beep or tune still playing.', 17],
-  note_period: ['note_period(n) -> word', 'AY period of note `n`.', 17],
-  ay_write: ['ay_write(chip, reg, value)', 'Write an AY register directly.', 17],
-  // 18 copper
-  copper_begin: ['copper_begin()', 'Stop the copper and start writing a new list.', 18],
-  copper_wait: ['copper_wait(line)', 'Wait until the raster reaches `line`.', 18],
-  copper_move: ['copper_move(reg, value)', 'Write Next register `reg` (0–127).', 18],
-  copper_start: ['copper_start()', 'Finish the list and run it every frame.', 18],
-  copper_stop: ['copper_stop()', 'Stop the copper.', 18],
+  note_period: ['note_period(n) -> word', 'Tone period of note `n` = octave × 12 + semitone (A4 = 57 = 440 Hz).', 17],
+  ay_write: ['ay_write(group, reg, value)', 'Write a sound register directly (group 0–2, register 0–10).', 17],
   // 19 memory
   addr: ['addr(x) -> word', 'Address of a variable, array, element or field.', 19],
-  dma_copy: ['dma_copy(src, dst, len)', 'Copy memory with the zxnDMA.', 19],
-  dma_fill: ['dma_fill(dst, len, value)', 'Fill memory with the zxnDMA.', 19],
+  dma_copy: ['dma_copy(src, dst, len)', 'Copy memory in the data segment.', 19],
+  dma_fill: ['dma_fill(dst, len, value)', 'Fill memory in the data segment.', 19],
   // 19.2 files
   file_open: ['file_open(name, mode) -> byte', 'Open a file on the SD card: `FILE_READ`, `FILE_WRITE` (create or empty) or `FILE_APPEND`; a handle or `FILE_ERROR`.', 19],
   file_close: ['file_close(h)', 'Close a file or a folder.', 19],
-  file_read: ['file_read(h, address, count) -> word', 'Read up to `count` bytes to `address` (`$4000` or above); the number read, 0 at the end.', 19],
+  file_read: ['file_read(h, address, count) -> word', 'Read up to `count` bytes to `address`; the number read, 0 at the end.', 19],
   file_write: ['file_write(h, address, count) -> word', 'Write `count` bytes from `address`; the number written.', 19],
   file_getc: ['file_getc(h) -> word', 'The next byte of a file (buffered), or `FILE_EOF` at the end.', 19],
   file_seek: ['file_seek(h, pos)', 'Move to byte `pos` from the start of the file.', 19],
@@ -103,7 +88,7 @@ const FUNCTIONS = {
   file_delete: ['file_delete(name) -> bool', 'Delete a file.', 19],
   file_opendir: ['file_opendir(path) -> byte', 'Open a folder (`"."`: the current one) for `file_readdir`; a handle or `FILE_ERROR`.', 19],
   file_readdir: ['file_readdir(h, address) -> bool', 'The next folder entry into a 280-byte buffer: attributes (bit 4: a folder), the name ending with 0, time, date, size; false at the end.', 19],
-  file_exec: ['file_exec(command) -> bool', 'Run a dot command, e.g. `file_exec("nexload game.nex")` (does not come back when it starts another program).', 19],
+  file_exec: ['file_exec(command) -> bool', 'Run a MOS command, e.g. `file_exec("cd games")`.', 19],
   // 9 strings
   len: ['len(s) -> byte', 'Length of a string.', 9],
   sub: ['sub(s, from, count) -> string', 'Part of a string.', 9],
@@ -128,10 +113,8 @@ const FUNCTIONS = {
 
 /** hardware arrays / objects */
 const ARRAYS = {
-  memory: ['memory[address]', 'Read or write a byte of memory.', 19],
-  nextreg: ['nextreg[reg]', 'Read or write a Next register.', 19],
-  port: ['port[port]', 'Read or write an I/O port.', 19],
-  sprite: ['sprite[n]', 'Hardware sprite 0–127 (`Sprite` object): `x y pattern mirror_x scale visible`, `position(x, y)`, `show(pattern)`, `hide()`, `update()`, `overlaps(other)`.', 16],
+  memory: ['memory[address]', 'Read or write a byte of the data segment.', 19],
+  sprite: ['sprite[n]', 'Sprite 0–127 (`Sprite` object): `x y pattern mirror_x scale visible`, `position(x, y)`, `show(pattern)`, `hide()`, `update()`, `overlaps(other)`.', 16],
 };
 
 const TYPES = {
@@ -144,13 +127,13 @@ const TYPES = {
   long: 'Signed 32-bit integer, -2147483648 … 2147483647.',
   fixed16: '16.16 fixed point number, -32768 … 32767.99998.',
   string: 'String value, up to 64 characters (65 bytes; literals and constants up to 255). By-value copy, `..` concatenates.',
-  Sprite: 'Standard library class of a hardware sprite (`sprite[n]`).',
+  Sprite: 'Standard library class of a sprite (`sprite[n]`).',
 };
 
 const KEYWORDS = [
   'and', 'or', 'not', 'if', 'then', 'elseif', 'else', 'end', 'while', 'do', 'for',
   'function', 'return', 'break', 'const', 'var', 'true', 'false', 'asm', 'struct',
-  'class', 'asset', 'interrupt', 'far', 'noinit', 'include', 'self', 'raster', 'frame',
+  'class', 'asset', 'interrupt', 'far', 'noinit', 'include', 'self', 'frame',
   'extends', 'super',
 ];
 
@@ -162,22 +145,18 @@ COLOURS.forEach((c, i) => {
 });
 for (const c of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') CONSTANTS['KEY_' + c] = 'Key code for `key()`.';
 for (const k of ['SPACE', 'ENTER', 'CAPS', 'SYM']) CONSTANTS['KEY_' + k] = 'Key code for `key()`.';
-for (const j of ['RIGHT', 'LEFT', 'DOWN', 'UP', 'FIRE']) CONSTANTS['JOY_' + j] = 'Kempston bit, test with `kempston() & JOY_' + j + '`.';
-[3, 7, 14, 28].forEach((m, i) => (CONSTANTS['MHZ_' + m] = `CPU speed ${m} MHz (= ${i}) for \`cpu_speed()\`.`));
+for (const j of ['RIGHT', 'LEFT', 'DOWN', 'UP', 'FIRE']) CONSTANTS['JOY_' + j] = 'Joystick bit, test with `kempston() & JOY_' + j + '`.';
 CONSTANTS.NOT_FOUND = '255, returned by `find()`.';
-CONSTANTS.TRANSPARENT = '`$E3`, the transparent colour of Layer 2 and sprites.';
-for (const p of ['ULA', 'LAYER2', 'SPRITES', 'TEXT']) {
-  CONSTANTS['PAL_' + p] = 'Palette selector for `palette()` / `palette9()`.';
-  CONSTANTS['PAL_' + p + '_2'] = 'The second palette of the layer, for `palette()` / `palette9()`; shown with `palette_select()`.';
-}
-CONSTANTS.L2_256 = 'Layer 2 256x192, 256 colours, for `layer2_mode()`.';
-CONSTANTS.L2_320 = 'Layer 2 320x256, 256 colours, for `layer2_mode()`.';
-CONSTANTS.L2_640 = 'Layer 2 640x256, 16 colours, for `layer2_mode()`.';
+CONSTANTS.TRANSPARENT = '`$E3`: drawn as black; transparent in `.spr` sprite patterns.';
+CONSTANTS.PAL_LAYER2 = 'The palette, for `palette()` / `palette9()`.';
+CONSTANTS.L2_256 = '256x192 in the middle of the 320x240 screen, 64 colours, for `layer2_mode()`.';
+CONSTANTS.L2_320 = '320x240, 64 colours, for `layer2_mode()`.';
+CONSTANTS.L2_640 = '640x240, 64 colours, no double buffering, for `layer2_mode()`.';
 CONSTANTS.FILE_READ = '`file_open()` mode: read an existing file.';
 CONSTANTS.FILE_WRITE = '`file_open()` mode: create or empty a file for writing.';
 CONSTANTS.FILE_APPEND = '`file_open()` mode: open or create a file, write at its end.';
 CONSTANTS.FILE_ERROR = '255: `file_open()` / `file_opendir()` failed; see `file_status`.';
 CONSTANTS.FILE_EOF = '`$FFFF`: `file_getc()` at the end of the file.';
-CONSTANTS.file_status = 'The esxDOS error code of the last file call (0: no error).';
+CONSTANTS.file_status = 'The MOS error code of the last file call (0: no error).';
 
 module.exports = { FUNCTIONS, ARRAYS, TYPES, KEYWORDS, CONSTANTS };

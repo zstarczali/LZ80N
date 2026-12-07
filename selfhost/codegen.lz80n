@@ -127,8 +127,8 @@ function otok(word t)
     otext(toff_(t), tlen_(t))
 end
 
--- tpool[o..o+n) into the output, straight from its 8K pages
-byte ot_buf[256]          -- (the Agon: otext)
+-- tpool[o..o+n) into the output, straight from its 8K blocks
+byte ot_buf[256]
 
 function odec(word v)
     dec32(0, v)
@@ -250,7 +250,7 @@ end
 
 -- ---------------------------------------------------------------- structs
 
--- small tables, packed into two far arrays (each far array takes whole 8K pages)
+-- small tables, packed into two far arrays
 const W_ST_NAME = 0
 const W_ST_SIZE = 200
 const W_ST_FF = 400
@@ -372,7 +372,7 @@ far noinit byte sdim[MAXSY]         -- arrays of more dimensions: the record of 
                             -- functions: 1 = `interrupt frame`, 2 = `interrupt raster(slen)`
 far noinit byte sdead[MAXSY]        -- out of scope
 far noinit byte snp[MAXSY]          -- functions: number of parameters
-far noinit byte spage[MAXSY]        -- far arrays: first 8K page (0 = not far)
+far noinit byte spage[MAXSY]        -- non-zero: a far array (0 = not far)
 far noinit byte sstruct[MAXSY]      -- methods: struct number + 1 (0 = a plain function)
 far noinit word snext[MAXSY]        -- the previous symbol with the same name hash
 far word shead[1024]        -- name hash -> the newest symbol
@@ -1344,7 +1344,7 @@ function text_isx(word t, string s)-> bool
     return j == tlen_(t)
 end
 
--- memory[] 1, port[] 2, nextreg[] 3, else 0
+-- memory[] 1, port[] 2, nextreg[] 3 (the last two: errors), else 0
 function is_hw(word e) -> byte
     word base = n1[e]
     if nk[base] ~= E_NAME then return 0 end
@@ -1356,7 +1356,6 @@ function is_hw(word e) -> byte
     return 0
 end
 
--- A far element is mapped into MMU slot 1 last (after the index).
 -- ---- arrays of more dimensions
 -- `m[4][8]`: slen = 4 and a record of the inner sizes {8, 0, 0}. A part of
 -- an array is a "view": record * 4 + the index of its next inner size, 0
@@ -1656,8 +1655,7 @@ function scale_n(word sz)
 end
 
 -- the address of a variable, element or field in HL; its type in pl_ty,
--- its element count in pl_len (0 = not an array). A far element is mapped
--- into MMU slot 1 last.
+-- its element count in pl_len (0 = not an array).
 byte pl_ty
 word pl_len
 word pl_dv = 0
@@ -3445,7 +3443,7 @@ end
 
 const AK_PAT = 1            -- a PNG sheet of 16x16 patterns (converted: a_NAME.bin)
 const AK_RAW = 2            -- the file as it is (.spr: patterns)
-const AK_IMG = 3            -- a picture for Layer 2, in 8K pages
+const AK_IMG = 3            -- a picture (RGBA2222), after the code
 const MAXASSET = 64
 byte nassets = 0
 word far_arr_pages = 0      -- pages of far arrays (cleared at startup)
@@ -3482,7 +3480,7 @@ function ext_is(string e) -> bool
 end
 
 -- `asset name = "file"` / `asset name = image("file.png")`: what the file
--- holds is read now (sizes); asset.nex converts it after this stage
+-- holds is read now (sizes); assets.bin converts it before this stage
 function declare_asset(word it)
     word name = n1[it]
     if lookup(name) ~= 0 then
@@ -3551,7 +3549,7 @@ function declare_asset(word it)
             long n = long(ai_wid / 16) * long(ai_hgt / 16)
             if n > 64 then
                 ai_close()
-                asset_err(it, "more than the 64 8-bit patterns the Next holds")
+                asset_err(it, "more than 64 patterns")
                 return
             end
             tabw[W_AS_N + a] = word(n)
@@ -3885,7 +3883,7 @@ function func_by_text(word a, word b) -> word
 end
 
 -- the first i in [i, e) with tpool[i] `f` or `r`, e if there is none (the
--- bytes of each 8K page are scanned in assembly)
+-- bytes of each 8K block are scanned in assembly)
 
 -- the functions named `f_name` in the inline assembly of node list n
 -- become live roots
@@ -5050,10 +5048,9 @@ function store_at_hl(byte t)
     end
 end
 
--- port[n] / nextreg[n] -> HL (a byte)
--- the Agon has none of the Next's registers and ports
+-- port[n] / nextreg[n]: not on the Agon
 function hw_error(word e)
-    if fail_node(e) then msg("`nextreg[...]` and `port[...]` are ZX Spectrum Next hardware: not available on the Agon") end
+    if fail_node(e) then msg("`nextreg[...]` and `port[...]` are not available on the Agon") end
 end
 
 -- load the value at HL (element type t) into HL / DE:HL

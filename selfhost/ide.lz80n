@@ -1,28 +1,25 @@
--- selfhost/ide.lz80n - the LZ80N IDE for the ZX Spectrum Next
+-- selfhost/ide.lz80n - the LZ80N IDE for the Agon
 --
--- A full-screen editor in the 80x32 tilemap mode: a menu bar (File, Edit,
+-- A full-screen editor in the 80x60 text mode: a menu bar (File, Edit,
 -- Search, Build, Help) with the tabs of up to 4 open files, syntax
--- highlighting, a scroll bar, the Kempston mouse with a sprite mouse arrow
--- (click, drag to select, double click a word, right click a menu, the
--- wheel), undo / redo, find and replace, and Build -> Compile / Compile &
--- run, which saves the program, starts the self-hosted compiler (lexer.nex
--- -> ... -> asm.nex) and comes back here with the result; an error puts
--- the cursor on its line.
+-- highlighting, a scroll bar, the mouse (click, drag to select, double
+-- click a word, right click a menu, the wheel), undo / redo, find and
+-- replace, and Build -> Compile / Compile & run, which saves the program,
+-- starts the self-hosted compiler (lexer.bin -> ... -> asm.bin) and comes
+-- back here with the result; an error puts the cursor on its line.
 --
--- Keys (Spectrum keyboard; the Next's extra keys give the same codes):
---   CAPS+5..8 cursor, CAPS+0 DELETE (backspace), CAPS+9 GRAPH (delete
---   forward), CAPS+3 / CAPS+4 page up / down, CAPS+1 EDIT (the menus),
---   CAPS+SPACE BREAK (cancel), CAPS+2 caps lock, SYMBOL SHIFT for the
---   symbols of the keys (and SYM+Q `[`, SYM+W `]`, SYM+E `^`, SYM+A `~`,
---   SYM+S `|`, SYM+D `\`, SYM+F `{`, SYM+G `}`, SYM+X backquote).
---   EXTEND (CAPS+SYMBOL) then: N new, O open, S save, Q close, W next file,
+-- Keys (MOS key events, made into the IDE's key codes by ag_key):
+--   the cursor keys, Page Up / Down, Backspace, Delete, Enter; Esc cancels
+--   (BREAK); F10 the menus; F1 the manual at the word under the cursor;
+--   Tab / Shift+Tab indent / unindent; Home / End start / end of the line,
+--   Ctrl+Home / End top / end of the text.
+--   Ctrl + a key (EXTEND): N new, O open, S save, Q close, W next file,
 --   1-4 a file, Z undo, Y redo, B compile, R compile and run, F find, J
 --   find next, P find previous, E replace, G go to line, D definition, U
 --   functions, 9 bookmark, 0 next bookmark, M mark (the cursor keys then
 --   select), A select all, C copy, X cut, V paste (the line without a
---   selection), K delete line, T indent, CAPS+T unindent, - comment, I
---   format the code, L build output, H the manual; cursor left / right =
---   start / end of the line, cursor up / down = top / end of the text.
+--   selection), K delete line, - comment, I format the code, L build
+--   output, H the manual.
 --
 -- Files: the program as text (LF lines); ide.ses keeps the session (the
 -- open files, their cursors) across a compile, ide.rec the recent files.
@@ -30,8 +27,6 @@
 -- tests), and the IDE ends at its end (with ide.once: ide.key is deleted
 -- once read).
 
--- What differs on the Next and on the Agon (the screen, the keyboard, the
--- mouse, the limits) is in ide_next.lz80n / ide_agon.lz80n
 -- a PC key (MOS key event) as the IDE's key code: Ctrl + a key is an
 -- EXTEND command; Home / End and Ctrl + the cursor keys as EXTEND + cursor
 function ag_key(byte asc_, byte mods, byte vk) -> word
@@ -134,7 +129,7 @@ word ag_my = 0
 word ag_mx = 0
 byte ag_whc = 0
 byte ag_wh = 0
--- the mouse buttons and wheel as the Kempston mouse gives them: bit 1
+-- the mouse buttons and wheel in the IDE's own form: bit 1
 -- left, bit 0 right (0 = pressed), bits 4..7 the wheel counter (the Agon:
 -- the MOS mouse variables; take: the wheel's last move is used up)
 byte ag_mb = 0
@@ -447,7 +442,7 @@ function mouse_move()
     end
 end
 
--- the screen as it is (the tilemap, the palette) into ide.scr: the compiler's
+-- the screen as it is (characters and colours) into ide.scr: the compiler's
 -- stages show it behind their window
 function save_screen()
     return
@@ -480,7 +475,7 @@ const STATUS_ROW = ROWS - 1
 const GUTTER = 5            -- line numbers
 const TW = 74               -- text columns (column 79: the scroll bar)
 
--- colours: tilemap colour pairs (paper, ink)
+-- colours: colour pairs (paper, ink)
 const C_TEXT = 20
 const C_KEY = 21
 const C_TYPE = 22
@@ -1839,7 +1834,7 @@ function draw_thumb()
     end
 end
 
--- the first line on the screen: for a few lines the tilemap rows move and
+-- the first line on the screen: for a few lines the screen rows move and
 -- only the new ones are drawn
 function set_top(word t)
     if t == top then return end
@@ -4143,7 +4138,7 @@ function save_all_cmd()
     redraw_all = true
 end
 
--- save (every file with a name), then the compiler: lexer.nex ... asm.nex,
+-- save (every file with a name), then the compiler: lexer.bin ... asm.bin,
 -- which come back here
 function cmd_compile(bool run)
     if fname == "" then
@@ -5782,7 +5777,7 @@ function row_centre(string t, byte colour)
     row_text(40 - len(t) / 2, t, colour)
 end
 
--- the version of the compiler (version.txt next to the .nex files)
+-- the version of the compiler (lib/version.txt)
 function version_text() -> string
     if not file_exists("lib/version.txt") then return "" end
     sh = file_open("lib/version.txt", FILE_READ)
@@ -5812,7 +5807,7 @@ function splash(bool start)
         if r >= 8 and r <= 11 then logo_row("LZ80N", 25, byte(r - 8)) end
         if r >= 13 and r <= 16 then
             logo_row("IDE", 31, byte(r - 13))
-            -- the Spectrum stripes next to it
+            -- the rainbow stripes next to it
             byte s_ = 0
             while s_ < 4 do
                 byte x = 53 + s_ * 2 - byte(r - 13)

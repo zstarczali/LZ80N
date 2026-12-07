@@ -83,11 +83,11 @@ fn ez80_examples_run() {
         let src = std::fs::read_to_string(&path).unwrap();
         let asm = match crate::compile_for(&src, Some(&path), true, &ex) {
             Ok(a) => a,
-            Err(_) => continue, // (Next only)
+            Err(_) => continue, // (a library the Agon does not have)
         };
         let bin = match crate::asm::assemble(&asm, &ex) {
             Ok(o) => o.bin.unwrap(),
-            Err(_) => continue, // (Next hardware in inline assembly)
+            Err(_) => continue, // (instructions the eZ80 lacks in inline assembly)
         };
         let mut files: Vec<(String, Vec<u8>)> = vec![];
         for e in std::fs::read_dir(ex.join("assets")).unwrap().flatten() {
@@ -223,4 +223,15 @@ fn ez80_bench_selfhost() {
         assert!(mos.files.contains_key("out.bin"), "{name}: no out.bin");
     }
     eprintln!("total {total} cycles");
+}
+
+/// `benchmarks/benchmark.lz80n` on the built-in Agon (run with `--ignored
+/// --nocapture`): its screen, the times of the seven tasks.
+#[test]
+#[ignore]
+fn ez80_benchmark_program() {
+    let src = std::fs::read_to_string(dir().join("../benchmarks/benchmark.lz80n")).unwrap();
+    let m = run(&src);
+    eprintln!("{}", screen(&m));
+    assert!(screen(&m).contains("arith 500  primes 303  sqrt 20615"), "{}", screen(&m));
 }

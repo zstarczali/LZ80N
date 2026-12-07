@@ -1,5 +1,5 @@
--- sprites.lz80n -- Next hardware sprites
--- A ship (Q/A/O/P or joystick) and bouncing balls, all hardware sprites.
+-- sprites.lz80n -- VDP sprites
+-- A ship (Q/A/O/P or joystick) and bouncing balls, all sprites of the VDP.
 -- The sprite sheet is converted from PNG at compile time.
 
 asset sheet = "assets/sprites.png"   -- 32x16 PNG = 2 patterns (ship, ball)
@@ -46,7 +46,7 @@ sprite_load(0, sheet)
 sprites_visible(true, false)
 border(BLACK)
 cls()
-print("LZ80N hardware sprites")
+print("LZ80N sprites")
 print("QAOP / joystick moves the ship")
 
 Ball balls[NBALLS]

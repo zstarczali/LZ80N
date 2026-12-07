@@ -1,6 +1,6 @@
 -- shooter.lz80n -- a little space shooter
 --
--- Layer 2 (double buffered). O / P / Q / A or a Kempston joystick to fly,
+-- the graphics screen (double buffered). O / P / Q / A or a joystick to fly,
 -- SPACE / fire to shoot.
 
 asset sheet = "assets/ships.png"
@@ -324,7 +324,7 @@ function fire()
     end
 end
 
--- draw the stars into the hidden Layer 2 buffer
+-- draw the stars into the hidden buffer
 function stars()
     layer2_clear(0)
     for i = 0, NSTARS - 1 do

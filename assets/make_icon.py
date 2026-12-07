@@ -18,7 +18,7 @@ LOGO = ASSETS / "Glossy Purple LZ80N Rainbow Logo.png"
 SMALL_SIZES = [16, 24, 32]
 LARGE_SIZES = [48, 64, 128, 256]
 
-# 16x16: "LZ" over the Spectrum stripe on a purple tile.
+# 16x16: "LZ" over a rainbow stripe on a purple tile.
 # ' ' transparent, '.' tile, '-' tile edge, 'W' the L, 'R' the Z, 'r y g c' the stripe
 PIXELS = [
     " -------------- ",

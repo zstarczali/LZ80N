@@ -1,7 +1,6 @@
-//! The manuals (Markdown) as the help text of the IDE on the Next.
+//! The manuals (Markdown) as the help text of the IDE on the Agon.
 //!
-//! The Next's font has the characters 32..127 only, and the IDE shows the
-//! text in 80 columns, so the Markdown is turned into plain, ready-wrapped
+//! The IDE shows the characters 32..127 only, in 80 columns, so the Markdown is turned into plain, ready-wrapped
 //! lines here: headings, lists, code blocks and tables are laid out, the
 //! Markdown marks (`#`, `**`, backticks, link targets, table bars) go, and
 //! the letters outside ASCII become their nearest ASCII ones.
@@ -350,13 +349,13 @@ mod tests {
     }
 }
 
-/// The manual for the IDE on the Next: without what is about the PC (the
-/// command line compiler, CSpect, the Rust sources, the roadmap).
-pub fn for_the_next(md: &str) -> String {
+/// The manual for the IDE on the Agon: without what is about the PC (the
+/// command line compiler, the Rust sources, the roadmap).
+pub fn for_the_agon(md: &str) -> String {
     const SKIP_SECTIONS: [&str; 4] = ["## 1. Getting started", "### 22.4 The compiler", "## 23. Limitations and roadmap", "### Benchmarks"];
     const SKIP_CONTENTS: [&str; 2] = ["1. [Getting started]", "23. [Limitations"];
-    const PC_WORDS: [&str; 10] = ["lz80nc", "cargo", "CSpect", "manual-hu.md", "VS Code", "powershell", "--export-selfhost", "release packages", "benchmarks/", "with `-S`"];
-    const INTRO: &str = "LZ80N is a statically typed, Lua-inspired programming language for the ZX Spectrum Next. This manual describes the language and its libraries; chapter 25 is about this IDE (EXTEND H opens the manual at the word under the cursor).";
+    const PC_WORDS: [&str; 7] = ["lz80nc", "cargo", "manual-hu.md", "VS Code", "--export-selfhost", "benchmarks/", "with `-S`"];
+    const INTRO: &str = "LZ80N is a statically typed, Lua-inspired programming language for the Agon. This manual describes the language and its libraries; chapter 25 is about this IDE (F1 opens the manual at the word under the cursor).";
     let lines: Vec<&str> = md.lines().collect();
     // 1. whole sections and their lines in the contents
     let mut kept: Vec<&str> = vec![];
@@ -388,7 +387,7 @@ pub fn for_the_next(md: &str) -> String {
             return;
         }
         let text = block.join("\n");
-        if !*intro_done && text.contains("translates LZ80N source code") {
+        if !*intro_done && text.contains("Lua-inspired programming language for the") {
             out.push(INTRO.to_string());
             *intro_done = true;
         } else if !PC_WORDS.iter().any(|w| text.contains(w)) {
@@ -433,15 +432,15 @@ pub fn for_the_next(md: &str) -> String {
 }
 
 #[cfg(test)]
-mod next_tests {
+mod agon_tests {
     #[test]
     fn manual_without_the_pc() {
         let md = include_str!("../../docs/manual-en.md");
-        let h = super::for_the_next(md);
-        for w in ["lz80nc", "CSpect", "cargo", "Getting started", "Limitations and roadmap", "22.4 The compiler", "benchmarks/", "release packages", "Benchmarks"] {
+        let h = super::for_the_agon(md);
+        for w in ["lz80nc", "cargo", "Getting started", "Limitations and roadmap", "22.4 The compiler", "benchmarks/", "Benchmarks"] {
             assert!(!h.contains(w), "{w} is still in the manual");
         }
-        for w in ["## 2. A first program", "## 25. The compiler and the IDE on the Next", "### 25.1 The LZ80N IDE", "upper(s)", "chapter 25 is about this IDE"] {
+        for w in ["## 2. A first program", "## 25. The compiler and the IDE on the Agon", "### 25.1 The LZ80N IDE", "upper(s)", "chapter 25 is about this IDE"] {
             assert!(h.contains(w), "{w} is missing");
         }
     }

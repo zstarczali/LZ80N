@@ -124,7 +124,7 @@ pub fn png_to_patterns(data: &[u8]) -> Result<Asset, String> {
     }
     let n = (bytes.len() / 256) as u32;
     if n > 64 {
-        return Err(format!("{n} patterns; the Next holds at most 64 8-bit sprite patterns"));
+        return Err(format!("{n} patterns; at most 64 sprite patterns"));
     }
     Ok(Asset { bytes, patterns: Some(n) })
 }

@@ -47,8 +47,8 @@ fn ide_pairs() -> Vec<(u8, u8)> {
     table("ag_fg").into_iter().zip(table("ag_bg")).collect()
 }
 
-/// The colour pair at (r, c) (the first pair with these colours), as the
-/// Next's tilemap attribute (pair number).
+/// The colour pair at (r, c) (the first pair with these colours): the
+/// pair number.
 fn ide_attr(cpu: &Agon, r: usize, c: usize) -> u8 {
     let i = r * cpu.vdp.cols + c;
     let (fg, bg) = (cpu.vdp.fg_at[i], cpu.vdp.bg_at[i]);
@@ -201,7 +201,7 @@ fn selfhost_ide_format() {
     assert_eq!(got, want, "status: {}", ide_row(&cpu, STATUS));
 }
 
-/// Scrolling: the tilemap rows move and only the new rows are drawn; the
+/// Scrolling: the screen rows move and only the new rows are drawn; the
 /// screen must be the same as drawn from scratch.
 #[test]
 fn selfhost_ide_scroll() {
@@ -233,7 +233,7 @@ fn selfhost_ide_browser() {
     let files: [(&str, &[u8]); 5] = [
         ("zz.txt", b"notes\n"),
         ("a.lz80n", b"print(1)\n"),
-        ("x.nex", b"NEX"),
+        ("x.bin", b"BIN"),
         ("sub/b.lz80n", b"print(\"b\")\n"),
         ("sub/deep/c.lz80n", b"print(3)\n"),
     ];
@@ -255,7 +255,7 @@ fn selfhost_ide_browser() {
     assert_eq!(box_rows[2], "sub/");
     assert!(box_rows[3].starts_with("a.lz80n") && box_rows[3].ends_with(" 9"), "{:?}", box_rows[3]);
     assert!(box_rows[4].starts_with("zz.txt"), "{:?}", box_rows[4]);
-    assert_eq!(box_rows[5], "", "x.nex is left out");
+    assert_eq!(box_rows[5], "", "x.bin is left out");
     assert_eq!(ide_attr(&cpu, 4, 20), 29, "sub/ selected");
     // into sub/, down to b.lz80n (past ../ and deep/), open it
     let cpu = run(&[0x80 | b'o', 13, 2, 2, 13]);
@@ -270,7 +270,7 @@ fn selfhost_ide_browser() {
 /// a text, ENTER on a line of the contents opens the chapter.
 #[test]
 fn selfhost_ide_manual() {
-    let help = crate::help_text(&crate::helptext::for_the_next(include_str!("../../docs/manual-en.md")));
+    let help = crate::help_text(&crate::helptext::for_the_agon(include_str!("../../docs/manual-en.md")));
     let run = |keys: &[u8]| {
         let cpu = ide_run_files(&[("lib/help.txt", help.as_bytes()), ("ide.key", keys)]);
         cpu

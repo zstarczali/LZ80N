@@ -1,4 +1,4 @@
--- move.lz80n -- move a star with Q/A/O/P (or a Kempston joystick)
+-- move.lz80n -- move a star with Q/A/O/P (or a joystick)
 byte x = 20
 byte y = 16
 

@@ -13,9 +13,9 @@
 //! * 8-bit register-only instructions, which have no 16/24-bit form.
 //!
 //! An explicit suffix (`ld.lil hl,label`, `rst.lil $08`, `ld.sis ...`) sets the
-//! mode of one instruction. Z80N instructions with a short eZ80 equivalent
-//! are expanded (`mul d,e` -> `mlt de`, `add hl,a`, barrel shifts, ...); the
-//! rest are errors.
+//! mode of one instruction. Extended mnemonics with a short eZ80 equivalent
+//! are expanded (`mul d,e` -> `mlt de`, `add hl,a`, barrel shifts, ...); other
+//! instructions the eZ80 lacks are errors.
 
 use super::encode::{encode, Ctx};
 use super::expr::Scope;
@@ -42,7 +42,7 @@ fn wide(op: &str) -> bool {
 }
 
 fn unsupported(mn: &str) -> String {
-    format!("`{mn}` is a ZX Spectrum Next (Z80N) instruction: the eZ80 of the Agon does not have it")
+    format!("`{mn}` is not an eZ80 instruction")
 }
 
 /// Encode one instruction (`mn` lower case, maybe with a `.sis`/`.lil`...
@@ -69,7 +69,7 @@ pub fn encode_adl(mn: &str, ops: &[String], pc: i64, scope: &dyn Scope, strict: 
     if let Some(r) = ez80_only(base, ops, &ctx(true, false)) {
         return r;
     }
-    if let Some(r) = z80n_expansion(base, ops, pc, scope, strict) {
+    if let Some(r) = extended_mnemonic(base, ops, pc, scope, strict) {
         return r;
     }
     let lo: Vec<String> = ops.iter().map(|o| o.trim().to_ascii_lowercase()).collect();
@@ -121,8 +121,9 @@ fn ez80_only(mn: &str, ops: &[String], c: &Ctx) -> Option<Result<Vec<u8>, String
     })
 }
 
-/// Z80N instructions as eZ80 sequences (flags may differ).
-fn z80n_expansion(mn: &str, ops: &[String], pc: i64, scope: &dyn Scope, strict: bool) -> Option<Result<Vec<u8>, String>> {
+/// Extended mnemonics (`mul d,e`, `add hl,a`, `test n`, barrel shifts, ...) as
+/// eZ80 sequences (flags may differ).
+fn extended_mnemonic(mn: &str, ops: &[String], pc: i64, scope: &dyn Scope, strict: bool) -> Option<Result<Vec<u8>, String>> {
     let lo: Vec<String> = ops.iter().map(|o| o.trim().to_ascii_lowercase()).collect();
     let lo: Vec<&str> = lo.iter().map(|s| s.as_str()).collect();
     // a sequence of simple instructions (no labels, no immediates beyond `imm`)
@@ -249,7 +250,7 @@ mod tests {
             ("mlt de", &[0xED, 0x5C]),
             ("ld mb,a", &[0xED, 0x6D]),
             ("tst a,$80", &[0xED, 0x64, 0x80]),
-            // Z80N expansions
+            // extended mnemonics
             ("mul d,e", &[0xED, 0x5C]),
             ("test $0F", &[0xED, 0x64, 0x0F]),
             ("add hl,a", &[0xD5, 0x5F, 0x16, 0x00, 0x40, 0x19, 0xD1]),
@@ -264,7 +265,7 @@ mod tests {
     fn adl_errors() {
         // 16-bit data access to code beyond the segment
         assert!(enc("ld hl,code").unwrap_err().contains("outside the data segment"));
-        assert!(enc("nextreg $07,3").unwrap_err().contains("Z80N"));
-        assert!(enc("ldirx").unwrap_err().contains("Z80N"));
+        assert!(enc("nextreg $07,3").unwrap_err().contains("not an eZ80 instruction"));
+        assert!(enc("ldirx").unwrap_err().contains("not an eZ80 instruction"));
     }
 }

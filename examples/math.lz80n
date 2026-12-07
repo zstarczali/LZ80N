@@ -3,12 +3,12 @@
 --  * a five-pointed star rotates with sin/cos (angles: 256 units per turn)
 --  * a ball falls with gravity; its speed is a `fixed` value
 --  * a pointer in the star's centre follows the ball with atan2
---  * Layer 2 double buffering: draw into the hidden buffer, then
+--  * double buffering: draw into the hidden buffer, then
 --    layer2_flip() shows it, so the picture never flickers
 
 asset sheet = "assets/sprites.png"
 
-const CX = 128                    -- star centre (Layer 2 pixels)
+const CX = 128                    -- star centre (pixels)
 const CY = 96
 const R = 70                      -- star radius
 
@@ -50,7 +50,7 @@ byte angle = 0
 while true do
     vsync()
     layer2_flip()                            -- show the finished picture
-    layer2_clear(0)                          -- and start a new one (DMA)
+    layer2_clear(0)                          -- and start a new one
 
     -- rotate and draw the star
     for i = 0, 4 do
@@ -74,7 +74,7 @@ while true do
     word ball_y = word(round(by)) + 40       -- display y of the ball
     sprite[1].position(bx, ball_y + 32)
 
-    -- pointer from the centre towards the ball (both in Layer 2 pixels)
+    -- pointer from the centre towards the ball (both in pixels)
     byte dir = atan2(sword(ball_y) + 8 - CY, sword(bx) - 32 + 8 - CX)
     byte px = byte(CX + sword(cos(dir) * 30))
     byte py = byte(CY + sword(sin(dir) * 30))

@@ -3,7 +3,7 @@
 --  * long: whole numbers up to +-2 147 483 647 (scores, factorials,
 --    a 32-bit random number generator)
 --  * fixed16: 16.16 fixed point, -32768 .. 32767.99998 with steps of
---    1/65536 (precise physics: a cannonball's path on Layer 2)
+--    1/65536 (precise physics: a cannonball's path on the screen)
 
 -- 12! still fits in a long
 function factorial(byte n) -> long

@@ -214,7 +214,7 @@ function text_add(byte c)
 end
 
 const T_ASSET = 27
-bool has_assets = false     -- an `asset` declaration: assets.nex runs next
+bool has_assets = false     -- an `asset` declaration: assets.bin runs next
 
 -- the source files: in.lz80n is 0, the others (includes, modules) 1..7 in
 -- the order they are read (7: the 7th and later ones); a token's line is
@@ -1047,7 +1047,7 @@ if sfh ~= FILE_ERROR then
     end
     file_close(sfh)
 end
--- assets.on: the program declares assets (assets.nex converts them before
+-- assets.on: the program declares assets (assets.bin converts them before
 -- the code generator reads them)
 if has_assets and not failed then
     byte ah = file_open("assets.on", FILE_WRITE)

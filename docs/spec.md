@@ -1,15 +1,19 @@
 # LZ80N 1.0 - implemented language and decisions
 
-This is the *working* specification for what `lz80nc` 1.0 implements. It turns
-the open questions of the concept document into concrete (and revisable)
-decisions. Anything not listed here is not implemented yet.
+This is the *working* specification for what `lz80nc` 1.0 implements for
+the Agon Light and the Agon Console8. It turns the open questions of the
+design document into concrete (and revisable) decisions. Anything not
+listed here is not implemented yet.
 
 ## Toolchain
 
 * Host cross-compiler written in Rust (`compiler/`, binary `lz80nc`).
-* Output: Z80N assembly in sjasmplus syntax (`.asm`), assembled with
-  SjASMPlus 1.24.0 (`tools/`) into a `.nex` file (`SAVENEX`, core 3.0.0+).
-* `lz80nc prog.lz80n [-o out.nex] [-S]` — `-S` stops after the `.asm`.
+* Output: eZ80 assembly (`.asm`, `DEVICE AGON`), assembled by the built-in
+  eZ80 assembler (`compiler/src/asm/`) into a MOS executable (`.bin`,
+  loaded and started at `$040000` in ADL mode, the `MOS` header at
+  `$040040`).
+* `lz80nc prog.lz80n [-o out.bin] [-S] [-O0] [--sym]` — `-S` stops after
+  the `.asm`; an `.asm` input is assembled as it is.
 
 ## Lexical
 
@@ -31,14 +35,14 @@ decisions. Anything not listed here is not implemented yet.
 | `sword` | 2    | signed |
 | `fixed` | 2    | signed 8.8 fixed point: -128 .. 127.996, step 1/256 |
 | `string` | 65  | up to 64 characters (length byte + text), copied by value |
-
-Later phases: `long`, `fixed16` (16.16), `color`, `rgb333`, `pointer`, `farptr`.
+| `long`  | 4    | signed 32-bit (see 32-bit types) |
+| `fixed16` | 4  | signed 16.16 fixed point |
 
 ### Fixed point (`fixed`)
 
-There is no floating point: the Z80N has no FPU and a software float costs
-hundreds to thousands of T-states per operation. `fixed` is a 16-bit
-8.8 number (raw value / 256), which is what Next games use for smooth
+There is no floating point: the eZ80 has no FPU and a software float costs
+hundreds to thousands of cycles per operation. `fixed` is a 16-bit
+8.8 number (raw value / 256), which is what games use for smooth
 movement, speeds and gravity.
 
 * Literals with a decimal point are `fixed`: `1.5`, `-0.25`, `0.1` (stored
@@ -49,7 +53,7 @@ movement, speeds and gravity.
   comparisons: write `fixed(n)`. Exceptions, because they are exact and
   cheap: `fixed * integer`, `integer * fixed` and `fixed / integer` are
   plain 16-bit operations (`v * 2` is one `ADD HL,HL`).
-* `fixed * fixed` and `fixed / fixed` use runtime routines (`MUL D,E`
+* `fixed * fixed` and `fixed / fixed` use runtime routines (`MLT`
   based; results truncated toward zero, overflow wraps, `/ 0` gives 127.99).
 * Conversions: `fixed(n)` from an integer; `sword(f)`, `byte(f)` … floor;
   `round(f)` → `sword` rounds half up.
@@ -93,7 +97,7 @@ around for free: `angle += 1`.
 * Division truncates toward zero; `%` takes the sign of the dividend.
   Division by a constant zero is a compile error; at run time `x / 0`
   gives `$FFFF` (remainder = dividend).
-* Shift counts use the low 5 bits (Z80N barrel shifter); `>>` is
+* Shift counts use the low 5 bits; `>>` is
   arithmetic for signed and logical for unsigned types.
 * Conditions must be `bool` — Lua's "0 is true" rule is deliberately **not**
   adopted; write `x ~= 0`.
@@ -111,7 +115,7 @@ const SPEED = 2         -- compile-time constant (folded)
 byte buf[64]            -- fixed-size array
 byte t[] = {1, 2, 3}    -- initialised array (size from the list)
 byte m[4][8]            -- multi-dimensional (up to 4), m[y][x], row-major
-far byte big[20000]     -- banked array (8K pages via MMU slot 1)
+far byte big[20000]     -- array outside the data segment (24-bit addresses)
 
 x = x + 1               -- also += -= *= /= %= &= |= <<= >>=
 if c then ... elseif d then ... else ... end
@@ -119,7 +123,7 @@ while c do ... end
 for i = a, b [, step] do ... end   -- inclusive; step is a nonzero constant
 break
 return [expr]
-asm ... end             -- raw Z80N assembly lines
+asm ... end             -- raw eZ80 assembly lines
 ```
 
 * Top-level declarations are globals, visible to all functions.
@@ -134,37 +138,25 @@ asm ... end             -- raw Z80N assembly lines
   element (fields in order, nested lists for nested structs / array fields).
   Multi-dimensional: nested lists are rows (`{{1,2},{3,4}}`) or one flat
   list; only the first size may be `[]`.
-* `asset name = image("file.png")`: a Layer 2 picture (<= 256 x 255) stored
-  in 8K pages from page 28 (no row crosses a page), drawn with
-  `draw_image(name, x, y)` (clipped, TRANSPARENT pixels skipped);
-  `draw_image_part(name, x, y, sx, sy, w, h)` draws the w x h rectangle at
-  (sx, sy) of the picture (x, y: sword; the rest word; the part is clipped
-  to the picture, then like a whole picture; `rt_draw_part`: the rows above
-  it are skipped through `rt_img_adv`, which steps by the picture's width);
+* `asset name = image("file.png")`: a picture (<= 256 x 255) converted to
+  RGBA2222 pixels, stored after the code (24-bit `dl` address in its
+  descriptor `a_NAME`: loaded flag, buffer id, width, height, address,
+  length). On first use it is sent to the VDP as a bitmap (buffer commands
+  `VDU 23,0,&A0`); `draw_image(name, x, y)` then draws it (clipped,
+  transparent pixels skipped); `draw_image_part(name, x, y, sx, sy, w, h)`
+  draws the w x h rectangle at (sx, sy) of the picture (x, y: sword; the
+  rest word; clipped to the picture, then like a whole picture);
   `image_width` / `image_height` are compile-time constants.
-* `far` arrays (top level, numeric/bool elements, <= 64 KB): pages from the
-  same pool as pictures (page 28 up). Element access = byte offset in HL,
-  `rt_far_map` (A = first page) maps page + (offset >> 13) into slot 1 and
-  returns $2000 + (offset & $1FFF). `rt_farpage` mirrors NR $51; the ISR
-  saves/restores it when any banked page exists. Values are evaluated
-  before the target is mapped. All-zero pages are not stored in the .nex
-  (SAVENEX AUTO skips empty banks) and are cleared at startup
-  (`rt_far_zero`), except those of `far noinit` arrays (no initialiser; they
-  hold garbage until written; `noinit` is a word only after `far`). No place()/by-ref/addr() for far elements.
-* Code banking: functions are compiled into separate chunks. If the
-  estimated resident size (asm_size, ~exact) exceeds 30500 bytes, the
-  largest non-interrupt functions move into 8K code pages (first fit,
-  <= 7800 est. bytes per page) assembled at $4000 via `MMU 2 e`. Each gets
-  a resident stub `f: ld hl,f_bank / ld a,page / jp rt_bcall`; rt_bcall
-  saves rt_codepage, maps NR $52, calls, restores (keeps A via rt_bret, HL;
-  flags not kept). The ISR saves/restores rt_codepage and rt_bret.
-  `--bank-all` (tests: compile_opts) = one function per page.
-* Large main programs: if the result is still above the limit, the whole
-  program is compiled again with outlining: every main-program statement
-  (innermost first) whose code is >= 48 est. bytes becomes a hidden chunk
-  `mp_N: ... ret` called from where it was, and is bankable like a
-  function. Statements with a `break` leaving them or with `asm` stay.
-  `--bank-all` outlines too.
+* `far` arrays (top level, numeric/bool elements, <= 64 KB): after the code
+  and the pictures. Arrays with an initialiser are part of the image;
+  the others are `far_NAME equ __program_end + offset` and are cleared at
+  startup, except `far noinit` arrays (no initialiser; they hold garbage
+  until written; `noinit` is a word only after `far`). The end of the
+  last one is checked against `$0AF000` (`ASSERT`). Element access: the
+  16-bit byte offset is widened to 24 bits and added to the base
+  (`ld.lil hl,far_NAME / add.lil hl,de`, a constant index folds into one
+  `ld.lil hl,far_NAME+off`), then `.lil` loads / stores. Values are
+  evaluated before the address. No place()/by-ref/addr() for far elements.
 * Reserved names: keywords, type names, `self`, built-in functions, built-in
   constants, and the public names of the standard modules (always, even
   when the module is not used) plus the `snd_` prefix
@@ -226,14 +218,14 @@ if balls[i].move() then ... end
   Inside a method, fields are always accessed via `self.`.
 * Address computation picks the cheapest form: constant offsets fold
   into the address at assembly time; a `byte` index into an array of
-  non-power-of-two-sized elements uses one `MUL D,E`.
+  non-power-of-two-sized elements uses one `MLT`.
 
 ## Strings
 
 ```lua
-string name = "Next"
+string name = "Agon"
 string s = "Hello, " .. name .. "! " .. 42     -- numbers are formatted like print
-if s ~= "" and find(s, "Next") ~= NOT_FOUND then print(upper(s)) end
+if s ~= "" and find(s, "Agon") ~= NOT_FOUND then print(upper(s)) end
 ```
 
 * A `string` variable, field or array element holds up to **64**
@@ -272,22 +264,27 @@ number into a string and printing it use the same code.
 
 ## Sound (standard module)
 
-The Next has three AY-3-8912 chips (TurboSound, enabled at startup):
-**9 channels**, channel = chip × 3 + voice (A/B/C).
+**9 channels** on the VDP's audio system (channels 0..8, `VDU 23,0,&85`).
+For the notation they form three groups of three (channel = group × 3 +
+voice), each with the registers of a three-voice sound chip: tone periods
+(0..5), noise period (6), mixer (7) and volumes (8..10). `rt_ay_write`
+keeps the registers and sends a channel's waveform (square / noise),
+frequency (109375 / period Hz) and volume (logarithmic table) when they
+change.
 
 | Call | |
 |------|---|
 | `tone(ch, period)` | square wave; frequency = 109375 / period Hz (period 1..4095) |
-| `noise(ch, period)` | noise, period 0..31 (one noise generator per chip) |
+| `noise(ch, period)` | noise, period 0..31 (one noise setting per group) |
 | `volume(ch, v)` | 0..15 |
 | `sound_off(ch)`, `sound_reset()` | silence one channel / everything (also stops tunes) |
 | `note_period(n)` → word | period of note `n` = octave × 12 + semitone (C4 = 48, A4 = 57 = 440 Hz) |
 | `beep(ch, note, frames)` | play a note for a number of frames, **without waiting** |
 | `play(ch, tune)` / `play_loop(ch, tune)` | play a tune in the background (once / repeating) |
 | `playing(ch)` → bool | a beep or tune is still running |
-| `ay_write(chip, reg, value)` | raw AY register write |
+| `ay_write(chip, reg, value)` | raw register write (group 0..2, register 0..10) |
 
-Tunes use a notation close to the 128K / NextBASIC `PLAY` command:
+Tunes use a notation close to BASIC's `PLAY` command:
 
 | | |
 |---|---|
@@ -295,19 +292,18 @@ Tunes use a notation close to the 128K / NextBASIC `PLAY` command:
 | `r` | rest (same length rules) |
 | `o4` | octave 0..8 (default 4) |
 | `>` `<` | octave up / down |
-| `l10` | default note length in frames (default 10; 50 frames = 1 s) |
+| `l10` | default note length in frames (default 10; 60 frames = 1 s) |
 | `v12` | volume 0..15 (default 12) |
 
 Other characters (spaces, `|`) are ignored. The last frame of each note is
 silent so repeated notes stay separate. A tune may be up to 255 characters;
-`play` copies it (with the DMA), so it can be a temporary string.
+`play` copies it, so it can be a temporary string.
 
 `beep` and tunes run in the background: the sound driver `sound_tick`
-(written in LZ80N, `compiler/src/prelude.rs`) is called from the frame
-interrupt. `ay_write` holds interrupts off for its select + write pair and
-restores the previous interrupt state, so the main program, interrupt
-handlers and the driver can all use the chips. The driver's functions
-must not be called from the main program (compile-time check).
+(written in LZ80N, `compiler/src/prelude.rs`) runs from `vsync()` once for
+every frame since its last run (the VDP command stream cannot be used from
+an interrupt). The driver's functions must not be called from the main
+program (compile-time check).
 
 ## Assets
 
@@ -317,116 +313,108 @@ asset sheet = "assets/sprites.png"   -- path relative to the source file
 
 Converted at compile time and embedded in the program:
 
-* `.png` → 8-bit sprite patterns. The image (width and height multiples of
-  16) is cut into 16×16 cells left-to-right, top-to-bottom. Each pixel is
-  mapped to RRRGGGBB (the Next's default sprite palette). Alpha < 128 →
-  transparent index `$E3`; opaque pixels that would map to `$E3` become `$E2`.
-  At most 64 patterns.
-* `.spr` → raw 8-bit patterns (multiple of 256 bytes).
-* anything else → raw bytes (reserved for future loaders).
+* `.png` → sprite patterns. The image (width and height multiples of 16) is
+  cut into 16×16 cells left-to-right, top-to-bottom, converted to RGBA2222
+  (alpha < 128 → transparent). At most 64 patterns.
+* `.spr` → raw 8-bit RRRGGGBB patterns (multiple of 256 bytes, `$E3`
+  transparent), converted the same way.
+* anything else → raw bytes.
+* `image("file.png")` → a picture (see Declarations).
 
-## Hardware sprites (standard module)
+## Sprites (standard module)
 
 The sprite module is written in LZ80N (`compiler/src/prelude.rs`) and is
 compiled in automatically when the program mentions `sprite`.
 
 ```lua
-sprite_load(0, sheet)                 -- upload patterns 0.. (port $303B / $5B, OTIR)
-sprites_visible(true, false)          -- NextReg $15: sprites on, not over border
-sprite[0].position(152, 200)          -- 128 hardware sprites: sprite[0]..sprite[127]
+sprite_load(0, sheet)                 -- patterns 0.. as VDP bitmaps
+sprites_visible(true, false)          -- sprites on
+sprite[0].position(152, 200)          -- 128 sprites: sprite[0]..sprite[127]
 sprite[0].show(0)                     -- pattern 0, visible
-sprite[1].mirror_x = true             -- change shadow fields ...
-sprite[1].update()                    -- ... then upload them
+sprite[1].mirror_x = true             -- change fields ...
+sprite[1].update()                    -- ... then send them
 ```
 
-`Sprite` fields: `x`, `y` (word, hardware coordinates — the 256×192 area
-starts at 32,32), `pattern`, `palette` (offset 0–15), `visible`, `mirror_x`,
-`mirror_y`, `rotate`, `scale` (0–3: ×1, ×2, ×4, ×8), `id` (read-only).
-Methods: `position(x, y)`, `show(pattern)`, `hide()`, `update()`,
-`overlaps(other)` → bool (the 16 << scale squares of two visible sprites
-overlap, from the shadow fields, no wrapping).
-`sprite_collision()` → bool reads port `$303B` bit 0 (pixel-exact hardware
-flag, cleared by the read). The emulator computes it from the attributes
-at the time of the read, clipped to the display (or 320×256 over the
-border).
-Attributes go through NextReg `$34`–`$39` (5-byte form: X8 in attr 2,
-Y8 in attr 4).
+`Sprite` fields: `x`, `y` (word, 9 bits: 448..511 = -64..-1; in `L2_256`
+the 256×192 picture starts at 32,32, in the other modes 0,0 is the top
+left of the screen; in `L2_640` x is doubled), `pattern`, `palette`
+(unused), `visible`, `mirror_x`, `mirror_y`, `rotate`, `scale` (0–3: ×1,
+×2, ×4, ×8), `id` (read-only). Methods: `position(x, y)`, `show(pattern)`,
+`hide()`, `update()`, `overlaps(other)` → bool (the 16 << scale squares of
+two visible sprites overlap, no wrapping). `sprite_collision()` → bool:
+any two visible sprites overlap (as `overlaps`).
 
-## Layer 2 (standard module)
+VDP sprites (`VDU 23,27`): a pattern is a 16×16 RGBA2222 bitmap; mirrored,
+rotated and scaled variants are made on first use into buffer
+`$4000 + variant * 64 + pattern` (variant = scale << 3 | mirror_x << 2 |
+mirror_y << 1 | rotate). Changes are shown at the next `vsync()`
+(`VDU 23,27,15`). `cls()` and mode changes switch the sprites back on.
 
-256×192, one byte per pixel, colours RRRGGGBB (default palette);
-`TRANSPARENT` (`$E3`) lets lower layers show through.
+## Graphics (standard module)
+
+A 64-colour VDP mode with pixel coordinates (`VDU 23,0,&C0,0`) and a
+palette where entry n is the RRGGBB colour n; colours are written as
+RRRGGGBB and shown by dropping the low bit of red and green.
+`TRANSPARENT` (`$E3`) draws black.
 
 | Call | |
 |------|---|
-| `layer2_visible(on)` | port `$123B` bit 1 |
-| `layer2_clear(c)` | fill the screen (6 × 8K pages, zxnDMA) |
-| `layer2_flip()` | double buffering: show the buffer drawn so far, draw into the other (NextReg `$12` / `$13` banks) |
-| `plot(x, y, c)` / `point(x, y)` → byte | write / read one pixel; rows ≥ 192 ignored |
-| `hline(x, y, len, c)` | horizontal line, `LDIR`, clipped at x = 255 |
-| `vline(x, y, len, c)` | vertical line |
-| `line(x0, y0, x1, y1, c)` | Bresenham line |
-| `rect(x, y, w, h, c)` / `fill_rect(x, y, w, h, c)` | outline / filled rectangle |
+| `layer2_mode(m)` | `L2_256` (256×192 at 32,24 of 320×240, mode 8), `L2_320` (320×240, mode 8), `L2_640` (640×240, mode 3); mode + 128 (double buffered) when the program uses `layer2_flip` (not for 640×240) |
+| `layer2_clear(c)` | fill the screen (the picture's area in `L2_256`) |
+| `layer2_flip()` | double buffering: `VDU 23,0,&C3` (the text is redrawn into the new buffer) |
+| `plot(x, y, c)` / `point(x, y)` → byte | `PLOT 69` / `VDU 23,0,&84` (answered through the system variables) |
+| `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle` | PLOT commands, clipped by the VDP |
 | `rgb(r, g, b)` → byte | r, g 0–7, b 0–3 → RRRGGGBB |
+| `layer2_visible(on)` | nothing (the screen is always shown) |
 
 `plot`, `point`, `hline`, `layer2_clear` are assembly built-ins; the rest
 is written in LZ80N (`compiler/src/prelude.rs`) and compiled in when used.
-Pixels are accessed through **MMU slot 0** (`$0000`–`$1FFF`, NextReg `$50`):
-page = Layer 2 base (NextReg `$12` × 2) + y / 32, offset = (y & 31) × 256 + x;
-the current page is cached. Consequently `memory[$0000..$1FFF]` refers to
-the last mapped Layer 2 page, not the ROM, once Layer 2 drawing was used.
-
-Layer order is set to **S-U-L** (NextReg `$15` = `%010`): sprites above
-the text layer above Layer 2.
+The module switches to `L2_256` at startup.
 
 ## Palettes (standard module)
 
 | Call | |
 |------|---|
-| `palette(layer, index, colour)` | 8-bit RRRGGGBB colour (NextReg `$43`, `$40`, `$41`) |
-| `palette9(layer, index, colour)` | 9-bit RRRGGGBBB colour (NextReg `$44`, two writes) |
+| `palette(layer, index, colour)` | 8-bit RRRGGGBB colour (`VDU 19, index, 255, r, g, b`) |
+| `palette9(layer, index, colour)` | 9-bit RRRGGGBBB colour |
 | `rgb9(r, g, b)` → word | r, g, b 0–7 → RRRGGGBBB |
+| `palette_select(layer, second)` | nothing (one palette) |
 
-`layer`: `PAL_ULA`, `PAL_LAYER2`, `PAL_SPRITES`, `PAL_TEXT` (the first
-palette of each layer; the second palettes are not used yet). Text ink `k`
-is entry `2k+1` of `PAL_TEXT`, its paper is entry `2k`.
-Palette cycling: draw once with palette indices, then rewrite the entries
-every frame (`examples/palette.lz80n`).
+`layer` is not used (`PAL_LAYER2`; the other `PAL_` names exist).
 
-## DMA
+## Memory
 
 | Call | |
 |------|---|
-| `dma_copy(src, dst, len)` | memory → memory copy with the zxnDMA (port `$6B`) |
-| `dma_fill(dst, len, value)` | fill memory (port A fixed on a byte holding `value`) |
+| `memory[addr]` | byte read / write at a 16-bit address of the data segment |
+| `dma_copy(src, dst, len)` | memory → memory copy (`LDIR` in the data segment) |
+| `dma_fill(dst, len, value)` | fill memory |
 | `addr(x)` → word | address of a variable, array, element or field |
 
-Transfers run in continuous mode and the CPU waits until they finish.
-Addresses are CPU (logical) addresses, so the current MMU mapping
-applies. `len = 0` does nothing. `layer2_clear` uses `dma_fill` per 8K page.
+`len = 0` does nothing.
 
 ## Target machine
 
-LZ80N targets the **ZX Spectrum Next only**. The startup code sets the
-CPU to 28 MHz (NextReg `$07` = 3). There is no 48K compatibility mode.
-Text output uses the Next **tilemap** (see below), not the ULA screen
-and not the ROM font.
+LZ80N targets the **Agon Light / Console8 with MOS 3**. Code runs in ADL
+mode (24-bit addresses, calls and stack). Variables, strings, the runtime's
+data and the stack are in one 64 KB **data segment** (`MB = $04`):
+the assembler gives every instruction that reads or writes memory with a
+16-bit address the `.SIS` suffix, so data is reached with 16-bit
+addresses; `.LIL` forms reach the rest of the memory. MOS is called with
+`rst.lis $08` (API) and `rst.lis $10` (VDU); API calls with pointers set
+`MB = 0` and pass 24-bit addresses (`rt_mos`, `rt_hl24`).
 
-## Text layer
+## Text
 
-* Tilemap in **text mode**: 40×32 characters of 8×8 pixels covering the
-  whole 320×256 display (the 256×192 "paper" area is columns 4–35,
-  rows 4–27 — the same area as sprite coordinates 32..287 / 32..223).
-* Built-in original 8×8 font (`compiler/src/font.rs`, characters 32–127;
-  127 is a solid block), uploaded at startup to `$6C00`. Tilemap at `$6000`.
-* Each character has its own ink (palette offset); 16 inks set up in
-  tilemap palette 0. Paper is `$E3` (the global transparency colour), so
-  sprites, Layer 2 and the ULA border/paper show through. **To verify on
-  hardware:** text-mode transparency against NextReg `$14`.
-* Default layer order (NextReg `$15` = SLU): sprites above the text.
-* The ULA is switched off at startup (NextReg `$68` bit 7). Where every
-  layer is transparent the Next shows the fallback colour (NextReg `$4A`),
-  which `border(c)` sets — so it colours the border *and* the background.
+* VDU text of the VDP in the current screen mode (MOS's mode for programs
+  without graphics; 30 rows in the graphics modes, where `at` clamps the
+  row to 29). `VDU 23,1,0` switches the cursor off at startup.
+* `ink(c)`: colours 0–15 in the order BLACK BLUE RED MAGENTA GREEN CYAN
+  YELLOW WHITE (and BRIGHT_), mapped to the VDP's palette (`VDU 17`).
+* Characters 32..126 are printed, others as `?`.
+* In double-buffered modes the text is kept in an 80×30 shadow and drawn
+  again into each new buffer (before `layer2_flip`, and in `vsync()` when
+  no flip happened).
 
 ## Functions and ABI
 
@@ -439,110 +427,77 @@ end
 * **Static frames**: every parameter and local has a fixed address.
   The caller stores arguments directly into the callee's parameter slots
   (via the stack when an argument itself contains a call).
-* Return value: `A` (8-bit/bool) or `HL` (16-bit).
+* Return value: `A` (8-bit/bool), `HL` (16-bit) or `DE:HL` (32-bit).
 * Recursion: `call_fn` leaves `;@rec_save caller|callee` /
   `;@rec_restore` markers around every call. After code generation
   (`expand_recursion`), a call where the callee can reach the caller in the
-  call graph becomes: stack check (`SP - frame - 64 < __program_end` ->
-  `rt_stack_overflow`), push the caller's whole frame (params, locals,
-  string temporaries; 1/2-byte slots with push, larger ones copied with
-  `ldir`), the call, then restore with the return value (`A`, `HL`) parked
-  in `af'` / `exx`. Other calls drop the markers. A self-call with more than
-  one argument evaluates its arguments onto the stack first
+  call graph becomes: stack check (`SP - frame - 64 < __stack_bottom` ->
+  `rt_stack_overflow`, which prints a message and returns to MOS), push the
+  caller's whole frame, the call, then restore with the return value
+  parked in `af'` / `exx`. Other calls drop the markers. A self-call with
+  more than one argument evaluates its arguments onto the stack first
   (`gcd(b, a % b)`).
 * Functions are not reentrant from interrupts: a function reachable both
-  from the main program and from an `interrupt` handler is a compile-time
-  error.
-* All registers except `SP` are caller-clobbered.
+  from the main program and from the `interrupt frame` handler is a
+  compile-time error.
+* All registers except `SP` are caller-clobbered. Calls and returns are
+  24-bit (ADL); pushes and pops move 3 bytes.
 
 ## Inline assembly contract
 
-* Lines between `asm` and `end` are copied verbatim into the output.
+* Lines between `asm` and `end` are copied verbatim into the output and
+  assembled by the built-in eZ80 assembler (ADL mode, `.SIS` added to
+  16-bit memory accesses; `.LIL` / `.SIS` / `.LIS` / `.SIL` suffixes as
+  written).
 * The compiler holds no values in registers across statements, so an `asm`
   block may clobber `AF BC DE HL IX IY` and the shadow registers.
-  It must preserve `SP`, must leave the stack balanced, and must not
-  change the interrupt mode or `I`.
-* Labels should be sjasmplus local labels (`.loop`) or unique names.
+  It must preserve `SP` and `MB`, must leave the stack balanced, and must
+  not change the interrupt mode.
+* Labels should be local labels (`.loop`) or unique names.
 
 ## Interrupts
 
 ```lua
-interrupt raster(96)        -- runs when the raster reaches line 96
-    nextreg[0x4A] = 0x1C
-end
-
 interrupt frame             -- runs once per frame
     ticks += 1
 end
 ```
 
-* Lines use the Next raster numbering: 0..191 = display, 192.. bottom
-  border and vertical blank, the top border is roughly 280..311 (50 Hz).
-  The line must be a constant 0..311; each line can have one handler.
-* Without `interrupt raster` the ULA frame interrupt drives the frame
-  counter and `interrupt frame`. With raster handlers the ULA interrupt
-  is switched off and one **line interrupt** is chained through all
-  handler lines plus line 192, where the frame counter is incremented
-  and `interrupt frame` runs (so `vsync()` returns at the bottom of the
-  display, the best moment to update the screen).
-* The ISR saves AF, BC, DE, HL; interrupts stay disabled while a handler
-  runs. Handlers should be short (a raster line is ~1800 T-states at
-  28 MHz). Use `nextreg[...] = ...` with constant registers (the `NEXTREG`
-  instruction does not disturb the main program's `$243B` selection).
-  Do not draw text or Layer 2 from a handler (shared cursor and MMU state).
-* Global variables start as 0 and handlers may run before the main
+* `interrupt frame` is put in front of MOS's VBLANK handler (GPIO vector
+  `$32`, `mos_setintvector`); MOS's handler runs after it. The handler runs
+  with every register saved and `MB = $04`; it is removed when the program
+  ends or starts another one.
+* Do not print, draw or play sound from the handler: the VDP command
+  stream is shared with the main program.
+* Global variables start as 0 and the handler may run before the main
   program's initialisers.
 
-## Copper (standard module)
-
-| Call | |
-|------|---|
-| `copper_begin()` | stop the copper, start writing at instruction 0 |
-| `copper_wait(line)` | WAIT until the raster reaches `line` |
-| `copper_move(reg, value)` | MOVE: write NextReg `reg` (0..127) |
-| `copper_start()` | append HALT and run the list from the top of every frame (NextReg `$62` = `$C0`) |
-| `copper_stop()` | stop the copper |
-
-Rebuilding the list right after `vsync()` (in the bottom border) avoids
-tearing. See `examples/raster.lz80n`.
-
-## Hardware intrinsics
+## Built-in functions
 
 | Construct           | Code |
 |---------------------|------|
-| `nextreg[n] = v`    | `NEXTREG n,v` / `NEXTREG n,A` (constant register), port `$243B/$253B` otherwise |
-| `v = nextreg[n]`    | read via ports `$243B/$253B` |
-| `memory[addr]`      | byte read / write at a 16-bit address |
-| `border(c)`         | background/border colour 0–15 → fallback colour NextReg `$4A` |
-| `port[n]`           | 16-bit I/O port read / write (`IN A,(C)` / `OUT (C),A`) |
-| `vsync()`           | wait until the frame counter changes (raster interrupts in between do not end the wait) |
+| `vsync()`           | wait until MOS's clock (`sysvar_time`, +2 per VBLANK) changes; in graphics modes first a `VDU 23,0,&82` round trip so the VDP has drawn what was sent; then the sprites' changes and the sound driver |
 | `pause(n)`          | wait `n` frames |
-| `ay_write(chip, reg, v)` | AY register write (see Sound) |
-| `cpu_speed(s)`      | NextReg `$07`: `MHZ_3`, `MHZ_7`, `MHZ_14`, `MHZ_28` (startup: 28 MHz) |
 | `random(n)` → word  | pseudo-random 0..n-1 (xorshift16); `random(0)` = full 16-bit value |
 | `seed(w)`           | set the random seed (same seed → same sequence) |
 | `any_key()` → bool  | any key held |
 | `wait_key()`        | wait for all keys released, then a key press |
-| `print(a, b, ...)`  | prints numbers, fixed values, bools and strings on the text layer, space-separated, then newline; scrolls at the bottom |
+| `print(a, b, ...)`  | prints numbers, fixed values, bools and strings, space-separated, then newline |
 | `write(a, b, ...)`  | like `print` but without separators and without newline |
-| `at(row, col)`      | set the print position (row 0–31, col 0–39; clamped) |
-| `ink(c)`            | text colour 0–15 (`BLACK`..`WHITE`, `BRIGHT_BLACK`..`BRIGHT_WHITE`) |
-| `cls()`             | clear the text layer, cursor to 0,0 |
-| `key(KEY_x)` → bool | keyboard matrix read; constant key → inline `IN A,($FE)` |
-| `kempston()` → byte | `IN A,($1F)`; test bits with `JOY_RIGHT/LEFT/DOWN/UP/FIRE` |
-| `frames()` → word   | frame counter incremented by the IM2 handler |
+| `at(row, col)`      | set the print position (`VDU 31`) |
+| `ink(c)`            | text colour 0–15 |
+| `cls()`             | clear the screen (`VDU 12`), cursor to 0,0 |
+| `key(KEY_x)` → bool | a bit of MOS's keyboard map (`mos_getkbmap`) |
+| `kempston()` → byte | joystick port 1 of the Console8 (GPIO ports C and D) or the cursor keys and SPACE; bits `JOY_RIGHT/LEFT/DOWN/UP/FIRE` |
+| `frames()` → word   | `sysvar_time / 2` |
+| `border(c)`, `cpu_speed(s)` | nothing |
 
 Built-in constants: `KEY_A`..`KEY_Z`, `KEY_0`..`KEY_9`, `KEY_SPACE`,
-`KEY_ENTER`, `KEY_CAPS`, `KEY_SYM`, `JOY_*`, and the colours `BLACK BLUE
-RED MAGENTA GREEN CYAN YELLOW WHITE`.
+`KEY_ENTER`, `KEY_CAPS` (Shift), `KEY_SYM` (Ctrl), `JOY_*`, and the colours
+`BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE`, `BRIGHT_…`.
 
 `print` evaluates each argument at its **own** type (no widening context):
 `byte m = 20  print(m * 13)` prints `4`, like assigning to a `byte` would.
-A line longer than 40 characters wraps.
-
-Z80N instructions currently selected by the backend: `MUL D,E` (8×8→16,
-16-bit multiply), `NEXTREG`, `ADD HL,nn`, `BSLA/BSRA/BSRL DE,B`
-(variable shifts).
 
 ## Optimizer
 
@@ -551,54 +506,42 @@ the generated code: redundant reloads after stores, jumps to a label
 that directly follows, dead code after `jp`/`ret`, unused labels, `add a,1` → `inc a`.
 Finally `jp`/`jp z|nz|c|nc` are relaxed to `jr` when the target is
 provably within range (size upper bounds; never across inline `asm`).
-This favours size (a taken `jr` is 2 T-states slower than `jp`); a speed
-mode may keep `jp` in hot loops later. Inline `asm` blocks are never modified.
+Unreferenced functions are dropped. Inline `asm` blocks are never modified.
 
 ## Testing
 
-`cargo test` compiles programs, assembles them with SjASMPlus, loads the
-resulting `.nex` into a small Z80N interpreter (`compiler/src/emu.rs`,
-test-only) and compares the printed output, NextReg/border state, sprite
-attributes/patterns and the tilemap. `EXAMPLE=name FRAMES=n cargo test
-render_example -- --ignored` renders an example's display (background,
-Layer 2, text layer, sprites) to `compiler/target/<name>.png`.
-The interpreter counts T-states (Z80 timings, no memory wait states;
-writes to NextReg `$7F` are recorded as timing marks for benchmarks) and
-derives raster timing from them (224 T-states per line at 3.5 MHz, scaled
-by the CPU speed; 312 lines, frame start at line 248), delivers IM2 interrupts (ULA frame
-and line interrupts), runs the copper per line, and records the display
-state of every line so raster effects show up in the rendered image.
-It is not cycle exact and does not replace testing in CSpect / on hardware.
+`cargo test` compiles programs, assembles them with the built-in
+assembler, runs the MOS executable in a built-in Agon emulator
+(`compiler/src/agon_emu.rs`, test-only: the eZ80 in ADL mode, the MOS API
+calls the programs use, the VDP's VDU stream with text, pixels, sprites,
+bitmaps and audio commands, key events and the frame interrupt) and
+compares the printed output, the screen and the VDP commands. It counts a
+cycle per byte fetched or moved (not cycle exact); `ez80_bench` and
+`ez80_bench_selfhost` (ignored) print cycle counts. It does not replace
+testing on hardware.
 
 ## Runtime / memory layout
 
 ```
-$4000..$5AFF  ULA screen (cleared to black)
-$6000..$69FF  tilemap (text layer)
-$6C00..$6FFF  text font (tile definitions)
-$8000..$FCFF  program code + data       (ASSERT checked)
-$FDFD..$FDFF  JP __isr                  (IM2 jump target)
-$FE00..$FF00  IM2 vector table (257 × $FD)
-$FDFC..       stack (grows down)
+$040000   jp __init; the MOS header at $040040
+          startup code, runtime
+          data: variables, arrays, strings, runtime variables
+          __stack_bottom .. __stack_top (4 KB)      ASSERT __stack_top <= $050000
+          __main: the main program, then the functions (24-bit code)
+          pictures, far arrays with initialisers   (__program_end)
+          far arrays without initialisers           ASSERT end <= $0AF000
+$0AF000   file_run's loader
 ```
 
-* Startup: `DI`, set `SP`, CPU to 28 MHz, ULA off, fallback colour black,
-  layer order S-U-L, Layer 2 256×192, build the IM2 table, `IM 2`, clear the ULA
-  `EI`. The ISR (generated per program) increments the frame counter
-  (`rt_frames`) and dispatches `interrupt` handlers.
-  The program does not depend on the ROM's interrupt handler or system
-  variables.
-* After the main program ends, the CPU idles in an `EI : HALT` loop.
-
-## Not yet implemented (planned order)
-
-1. Benchmarks: measure `benchmarks/benchmark.bas` and `benchmark_int.bas`
-   on the Next and fill in `benchmarks/README.md`; faster call arguments.
-2. `long`, `fixed16` (16.16), Layer 2 320×256 / 640×256 modes, second palettes.
-3. Constructors / struct literals, returning structs, inheritance.
-4. `bank` blocks, far pointers, banked calls, larger programs (MMU).
-5. Sound: 8-bit DAC sample playback, music import (PT3 / Vortex Tracker).
-6. An IR between the AST and the backend, register allocation.
+* Startup: save AF BC DE IX IY and MB on MOS's stack, keep MOS's SP,
+  `MB = $04`, `SP = __stack_top`, find the system variables and the
+  keyboard map, cursor off, ink 15, `cls`; then the main program (module
+  initialisers first).
+* After the main program ends: the frame interrupt and the keyboard
+  callback are removed, the cursor is switched on, and the program returns
+  to MOS (`HL = 0`).
+* `file_run(name)`: copies a loader to `$0AF000`, leaves like the end of
+  the program, then loads the file to `$040000` and jumps to it.
 
 ## 32-bit types
 
@@ -607,40 +550,15 @@ $FDFC..       stack (grows down)
   popped: X = DE:HL, Y = DE':HL' (constant right operands are loaded
   straight into the shadow set). Runtime (`runtime::long()`, emitted when
   used): add/sub/and/or/xor/neg/cpl, `rt_cmp32` (Z equal, C less, signed),
-  `rt_mul32` (low 32 bits from 10 `MUL D,E` partial products, IX frame),
-  `rt_divu32`/`rt_divs32`/`rt_mods32` (restoring division, remainder in the
-  shadow set), `rt_fmul32` (bytes 2..5 of the product), `rt_fdiv32`
-  ((X << 16) / Y with X >> 16 as the initial remainder), shifts, min/max,
-  decimal output. The ISR saves the shadow registers when 32-bit code or
-  recursion is used.
+  `rt_mul32` (four `MLT`s when both operands are below 65536, else the
+  partial products in a stack frame), `rt_divu32`/`rt_divs32`/`rt_mods32`
+  (restoring division, a 16-bit fast path for divisors below 65536, leading
+  zero bytes of the dividend skipped; remainder in the shadow set),
+  `rt_fmul32`, `rt_fdiv32`, shifts, min/max, decimal output. The work areas
+  are on the stack, so the frame interrupt may use 32-bit code.
 * Fixed point literals are lexed as raw 16.16; `fixed` rounds to 8.8.
   `FConst` holds raw 16.16. A literal's natural type is `fixed` if it fits
   8.8, else `fixed16`.
-
-## Samples
-
-* `asset s = "x.wav"`: converted to unsigned 8-bit mono; prescaler =
-  round(875000 / rate) for 4..31.25 kHz, else resampled to 15625 Hz
-  (prescaler 56). Bytes in 8K far pages; descriptor `a_s: db page,
-  prescaler / dw len[15:0] / db len[23:16]`.
-* `runtime::SAMPLES` (when a sample_* call is used): zxnDMA, burst mode,
-  memory $7000 (4K ring, auto-restart) -> port $DF with the prescaler.
-  The frame ISR (`rt_smp_tick`) reads back the port A address (WR6 $BB,
-  mask $18, $A7) and refills the 2K half the DMA has left; after the end,
-  halves are filled with $80 and playback stops once a silent half starts.
-  `rt_smp_on` makes `rt_dma_go` (dma_copy / dma_fill / layer2_clear) use
-  LDIR instead of the DMA. NR $08 bit 3 enables the DACs.
-
-## Music
-
-* `asset m = "x.pt3"`: pt3.rs plays the module through when compiling
-  (Vortex Tracker II rules as in zxtune) into AY registers per frame.
-  Stream: `db mask R0-R7, mask R8-R13` + the values of the set bits; R0-R12
-  only when changed (all at frame 0 and the loop frame), R13 only when the
-  tune writes it; mask byte 2 = $80: end. Bytes in 8K far pages;
-  descriptor `a_m: db first page / dw loop address ($2000-$3FFF) / db loop page`.
-* `runtime::MUSIC`: `rt_mus_tick` in the frame ISR maps the current page in
-  slot 1, selects the chip (port $FFFD = ~chip) and writes one frame.
 
 ## Source files
 
@@ -653,29 +571,29 @@ $FDFC..       stack (grows down)
   all files.
 
 
+
 ## Files (standard module)
 
 The file module (pulled in by a name starting with `file_` or `FILE_`) calls
-the esxDOS API (`RST $08`) of NextZXOS with the ROM in MMU slots 0-1 and
-bank 5 (the system variables) in slot 2, through the resident `rt_esx`
-(banked code has its page in slot 2).
+the MOS API (`rst.lis $08`) through `file_mos` (registers from the module's
+variables, 24-bit pointers into the data segment).
 
 * `file_open(name, mode) -> byte` (`FILE_READ`, `FILE_WRITE`, `FILE_APPEND`;
   `FILE_ERROR`), `file_close(h)`, `file_read(h, address, count) -> word`,
   `file_write(h, address, count) -> word`, `file_getc(h) -> word`
   (`FILE_EOF`), `file_seek(h, pos)`, `file_pos(h) -> long`,
   `file_size(h) -> long`, `file_exists(name) -> bool`,
-  `file_delete(name) -> bool`, `file_status` (the last esxDOS error).
-* `file_opendir(path) -> byte` (F_OPENDIR, long names) and
-  `file_readdir(h, address) -> bool` (F_READDIR into a 280-byte buffer:
+  `file_delete(name) -> bool`, `file_status` (the last MOS error).
+* `file_opendir(path) -> byte` (`ffs_dopen`) and
+  `file_readdir(h, address) -> bool` (`ffs_dread` into a 280-byte buffer:
   attributes, the name and 0, time, date, size; false at the end).
-* `file_exec(command) -> bool`: M_EXECCMD, a dot command (`"nexload x.nex"`);
-  it runs in IM 1 with the ROM's interrupt routine.
+* `file_exec(command) -> bool`: `mos_oscli`, a MOS command.
+* `file_run(name) -> bool`: start another program in place of this one.
 
 ## The self-hosted compiler and the IDE
 
 `selfhost/` holds the compiler written in LZ80N (lexer, assets, codegen,
 assembler stages and the IDE); `lz80nc --export-selfhost DIR` builds them
 with the runtime and module texts, `help.txt` (the English manual, laid out
-in ASCII) and `version.txt`. The stages chain with `file_exec("nexload ...")`;
+in ASCII) and `version.txt`. The stages chain with `file_run`;
 `selfhost/README.md` describes them and the IDE.

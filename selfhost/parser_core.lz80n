@@ -179,10 +179,10 @@ const B_LOR = 18
 
 -- ---------------------------------------------------------------- tokens
 
--- The limits: the Agon has 444K for a stage and its tables, the Next 2M
-const MAX_TOKENS = 8000   -- (Agon: 8000)
-const POOL_MAX = 12000     -- names and texts (Agon: 12000)
-const MAX_IDENTS = 2000     -- different names (Agon: 2000)
+-- The limits: the Agon has 444K for a stage and its tables
+const MAX_TOKENS = 8000
+const POOL_MAX = 12000     -- names and texts
+const MAX_IDENTS = 2000     -- different names
 far noinit byte tk[MAX_TOKENS]          -- kind
 -- (words as two byte arrays: a far array holds at most 64K bytes, so a
 -- word array at most 32767 elements)
@@ -261,7 +261,7 @@ end
 
 -- n bytes of the input into tpool[at..] (the ones below POOL_MAX); their hash
 -- (h = h * 31 + c) in pc_hash. In steps: the bytes of the input block that
--- fall in one 8K page of tpool are copied in assembly.
+-- fall in one 8K block of tpool are copied in assembly.
 word pc_hash = 0
 byte pc_hh = 0              -- 1: hash the bytes (identifiers), 0: only copy them
 

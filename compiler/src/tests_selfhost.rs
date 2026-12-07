@@ -944,7 +944,7 @@ fn selfhost_codegen_strings_long_far_files() {
     let programs: &[&str] = &[
         r#"
 string a = "Hello"
-string b = a .. ", " .. "Next" .. "!"
+string b = a .. ", " .. "Agon" .. "!"
 print(b, len(b), asc(b, 1), asc(b, 99))
 string c = chr(65) .. chr(66) .. 7 .. true .. -3
 print(c, str(1234) .. "x", c == "AB7true-3", c ~= b, "abc" < "abd", "b" > "abc", "ab" <= "ab", "" < "a")
@@ -1041,7 +1041,7 @@ print(got, file_delete("t.txt"), file_open("t.txt", FILE_READ) == FILE_ERROR)
     assert_eq!(run_asm(&asm), want);
 }
 
-/// Run a NEX made from `asm` with SD card `files`; the files afterwards.
+/// Run a MOS executable made from `asm` with SD card `files`; the files afterwards.
 fn run_asm_files(asm: &str, files: std::collections::HashMap<String, Vec<u8>>) -> std::collections::HashMap<String, Vec<u8>> {
     let out = crate::asm::assemble(asm, &sh_support_dir()).unwrap_or_else(|e| panic!("assembler: {}", e[0]));
     run_files(&out.bin.unwrap(), files)
@@ -1141,7 +1141,7 @@ fn selfhost_bootstrap() {
 
 
 
-/// Layer 2 graphics, palettes and hardware registers through the
+/// Graphics and palettes through the
 /// self-hosted compiler: the same pictures as with lz80nc.
 #[test]
 fn selfhost_codegen_layer2() {
@@ -1500,7 +1500,7 @@ fn test_pngs() -> Vec<(String, Vec<u8>)> {
 }
 
 /// The asset stage (selfhost/assets.lz80n) converts PNG and WAV files like
-/// compiler/src/assets.rs: sprite patterns, pictures and samples.
+/// compiler/src/assets.rs: sprite patterns and pictures.
 #[test]
 fn selfhost_assets_match_rust() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -1562,8 +1562,8 @@ fn selfhost_assets_match_rust() {
 }
 
 /// Assets compiled by the self-hosted compiler (PNG patterns, .spr files,
-/// pictures, samples): the same output, patterns, sprites and Layer 2
-/// pages as with lz80nc.
+/// pictures): the same output, patterns, sprites and
+/// pictures as with lz80nc.
 #[test]
 fn selfhost_codegen_assets() {
     let sh = SelfHost::new();
@@ -1604,7 +1604,7 @@ print(big[19999] + 1)
 "#,
     ];
     let mut sd: Vec<(String, Vec<u8>)> = vec![];
-    for f in ["sprites.png", "ships.png", "test_tmp.spr", "landscape.png", "badge.png", "boom.wav", "hum.wav"] {
+    for f in ["sprites.png", "ships.png", "test_tmp.spr", "landscape.png", "badge.png"] {
         sd.push((format!("assets/{f}"), std::fs::read(ex.join("assets").join(f)).unwrap()));
     }
     let dir = std::env::temp_dir().join("lz80n_sh_assets");
@@ -1825,7 +1825,7 @@ fn selfhost_codegen_large_main() {
 
 /// The assembler's one pass: lines with forward references are assembled
 /// again at the end; a forward reference that may change a size (or an
-/// error) runs the classic passes. Same NEX as the Rust assembler.
+/// error) runs the classic passes. Same .bin as the Rust assembler.
 #[test]
 fn selfhost_asm_forward_refs() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");

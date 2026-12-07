@@ -1,14 +1,13 @@
 ===============================================================================
-  LZ80N @VERSION@  --  The simplicity of Lua. The power of Z80N.
+  LZ80N for the Agon @VERSION@  --  The simplicity of Lua. The power of the eZ80.
   Package: @PLATFORM@
 ===============================================================================
 
 LZ80N is a statically typed, Lua-inspired programming language for the
-ZX Spectrum Next. The compiler, lz80nc, turns LZ80N source code into native
-Z80N machine code and packs it into a .nex file that runs on the Next or in
-an emulator. No interpreter, no virtual machine, no garbage collector.
-
-Home page and source code:  https://github.com/zstarczali/LZ80N
+Agon Light and the Agon Console8. The compiler, lz80nc, turns LZ80N source
+code into native eZ80 machine code and writes a MOS executable (.bin) that
+runs on the Agon or in an emulator. No interpreter, no virtual machine, no
+garbage collector.
 
 
 CONTENTS
@@ -16,35 +15,32 @@ CONTENTS
   1. What is in this package
   2. Installation (Windows, macOS, Linux; x64 and ARM64)
   3. Your first program
-  4. Running a program (real Next, CSpect, ZEsarUX)
+  4. Running a program (Agon, emulator)
   5. Compiler command line
   6. The language in one page
   7. Examples
   8. Troubleshooting
-  9. Licences
+  9. Licence
 
 
 1. WHAT IS IN THIS PACKAGE
 --------------------------
 
-  lz80nc / lz80nc.exe        the LZ80N compiler (with a built-in Z80N assembler)
-  sjasmplus / sjasmplus.exe  SjASMPlus @SJASM@, an optional external assembler
-                             (lz80nc --sjasmplus auto finds it in this folder)
+  lz80nc / lz80nc.exe        the LZ80N compiler (with a built-in eZ80 assembler)
   docs/manual-en.pdf         Programmer's manual (English)
   docs/manual-hu.pdf         Programozói kézikönyv (magyar)
   docs/*.md                  the same manuals and the technical specification
                              as Markdown text
-  examples/                  24 example programs, their pictures and
+  examples/                  22 example programs, their pictures and
                              the include files of modules.lz80n (lib/)
-  next/lz80n/                the compiler and the LZ80N IDE that run on the
-                             Next itself: copy the folder to the SD card,
-                             then .cd /lz80n and .nexload ide.nex (2 MB Next);
+  agon/lz80n/                the compiler and the LZ80N IDE that run on the
+                             Agon itself: copy the folder to the SD card,
+                             then cd lz80n, load ide.bin, run;
                              the example programs are in it too;
-                             see next/lz80n/README.txt
+                             see agon/lz80n/README.txt
   README.txt                 this file
   CHANGELOG.md               what is new in each version
   LICENSE                    LZ80N licence (MIT)
-  licenses/                  SjASMPlus licence
 
 The packages:
 
@@ -55,16 +51,16 @@ The packages:
   lz80n-@VERSION@-linux-x64.tar.gz     Linux, Intel/AMD 64-bit (glibc 2.35+)
   lz80n-@VERSION@-linux-arm64.tar.gz   Linux on ARM64 (Raspberry Pi 4/5 with a
                                        64-bit OS, ARM servers; glibc 2.35+)
-  lz80n-@VERSION@-zxnext-sdcard.zip    only the Next's own compiler and
-                                       the LZ80N IDE (next/ above)
+  lz80n-@VERSION@-agon-sdcard.zip      only the Agon's own compiler and
+                                       the LZ80N IDE (agon/ above)
 
 
 2. INSTALLATION
 ---------------
 
-Unpack the archive anywhere. Nothing else is needed: the compiler and the
-assembler are in the same folder. To call lz80nc from any folder, add the
-folder to your PATH (optional).
+Unpack the archive anywhere. Nothing else is needed: the compiler has its
+own assembler. To call lz80nc from any folder, add the folder to your PATH
+(optional).
 
 Windows (x64 and ARM64)
   1. Right-click the .zip -> Extract All..., e.g. to C:\LZ80N
@@ -75,9 +71,7 @@ Windows (x64 and ARM64)
      -> Path -> New -> C:\LZ80N
   * If SmartScreen warns about an unknown publisher: "More info" ->
     "Run anyway" (the programs are not code-signed).
-  * Windows on ARM: lz80nc is a native ARM64 program; sjasmplus.exe is the
-    official x64 build, which Windows 11 runs through its built-in x64
-    emulation.
+  * Windows on ARM: lz80nc is a native ARM64 program.
 
 macOS (Intel and Apple Silicon)
   1. Unpack:
@@ -102,9 +96,7 @@ Linux (x64 and ARM64)
          echo 'export PATH="$PATH:'"$PWD"'"' >> ~/.bashrc
   * `uname -m` tells your platform: x86_64 = x64, aarch64 = arm64.
   * The programs need glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
-    Fedora 36 and later). lz80nc needs no assembler of its own; for
-    --sjasmplus, if the bundled sjasmplus does not start, build it from
-    source (https://github.com/z00m128/sjasmplus).
+    Fedora 36 and later).
 
 
 3. YOUR FIRST PROGRAM
@@ -114,7 +106,7 @@ Save this as hello.lz80n:
 
     -- my first LZ80N program
     ink(BRIGHT_YELLOW)
-    print("Hello, Next!")
+    print("Hello, Agon!")
 
     for i = 1, 10 do
         ink(i)
@@ -125,7 +117,7 @@ Compile it:
 
     lz80nc hello.lz80n          (Windows: lz80nc.exe hello.lz80n)
 
-This writes hello.asm (the generated assembly) and hello.nex (the program).
+This writes hello.asm (the generated assembly) and hello.bin (the program).
 Or try an example from the package:
 
     lz80nc examples/shooter.lz80n
@@ -134,20 +126,17 @@ Or try an example from the package:
 4. RUNNING A PROGRAM
 --------------------
 
-ZX Spectrum Next (real hardware or a clone)
-  Copy the .nex file to the SD card, start the Next, and choose the file in
-  the Browser (or type .nexload hello.nex in NextBASIC).
+Agon Light, Agon Light 2, Agon Console8 (MOS 3)
+  Copy the .bin file to the SD card, then at the MOS prompt:
+      load hello.bin
+      run
+  (or copy it into the bin folder of the SD card and type its name).
 
-CSpect emulator (Windows; macOS/Linux with Mono)  -- https://mdf200.itch.io/cspect
-  Run the .nex directly:
-      CSpect.exe -w3 -zxnext -mmc=./ hello.nex
-  With NextZXOS installed on an SD image you can also start it from the
-  Browser like on the real machine (see CSpect's readme).
+Fab Agon Emulator  -- https://github.com/tomm/fab-agon-emulator
+  Use the folder of the .bin as the emulator's SD card (--sdcard FOLDER),
+  then the same commands.
 
-ZEsarUX  -- https://github.com/chernandezba/zesarux
-  Machine: ZX Spectrum Next, then Smartload the .nex file.
-
-The program takes over the machine: it runs until you reset.
+When the program ends it returns to MOS.
 
 
 5. COMPILER COMMAND LINE
@@ -155,24 +144,18 @@ The program takes over the machine: it runs until you reset.
 
     lz80nc <input.lz80n> [options]
 
-    -o FILE          output .nex file (default: next to the source)
+    -o FILE          output .bin file (default: next to the source)
     -S               stop after writing the assembly (.asm)
     -O0              no peephole optimisation
-    --bank-all       put every function into its own code page (to try
-                     code banking; normally automatic)
-    --sjasmplus PATH assemble with this SjASMPlus instead of the built-in
-                     assembler (auto: the one next to lz80nc)
+    --sym            also write a symbol file (.sym)
     --export-selfhost DIR
-                     the compiler and the LZ80N IDE for the Next (see next/)
+                     the compiler and the LZ80N IDE for the Agon (see agon/)
     -V, --version    print the version
     -h, --help       short help
 
 Errors look like  file.lz80n:12:5: error: message  and the compiler reports
 as many as it can find in one run. Relative asset paths (PNG files) are
-relative to the source file.
-
-With --sjasmplus auto the SjASMPlus used is the first of: the SJASMPLUS
-environment variable, sjasmplus next to lz80nc, sjasmplus on the PATH.
+relative to the source file. An input ending in .asm is assembled as it is.
 
 
 6. THE LANGUAGE IN ONE PAGE
@@ -194,7 +177,7 @@ environment variable, sjasmplus next to lz80nc, sjasmplus on the PATH.
 
     byte map[24][32]               -- arrays, up to 4 dimensions
     byte table[] = {1, 2, 4, 8}    -- with an initialiser list
-    far byte level[40000]          -- big data in the Next's memory banks
+    far byte level[40000]          -- big data outside the 64 KB data segment
     include "lib/enemies.lz80n"    -- another source file (top level, once)
 
     if score > 100 and alive then ... elseif ... else ... end
@@ -221,33 +204,30 @@ environment variable, sjasmplus next to lz80nc, sjasmplus on the PATH.
     Enemy enemies[8]
     enemies[0].move()
 
-    interrupt frame                -- runs 50 times a second
+    interrupt frame                -- runs 60 times a second
         ...
     end
 
 Built-in and library functions (selection):
-    text      print write at ink cls border
+    text      print write at ink cls
     input     key(KEY_SPACE) kempston() any_key() wait_key()
-    time      vsync() pause(n) frames() random(n) seed(n) cpu_speed(MHZ_28)
+    time      vsync() pause(n) frames() random(n) seed(n)
     math      abs min max clamp sqrt sin cos atan2 round
     strings   len sub find val str asc chr upper lower  ..  (concatenation)
-    Layer 2   layer2_visible layer2_clear layer2_flip plot point hline vline
+    graphics  layer2_clear layer2_flip plot point hline vline
               line rect fill_rect circle fill_circle ellipse fill_ellipse
-              triangle fill_triangle rgb draw_image
-              layer2_mode(L2_320 / L2_640) layer2_width layer2_height
+              triangle fill_triangle rgb draw_image draw_image_part
+              layer2_mode(L2_256 / L2_320 / L2_640) layer2_width layer2_height
     sprites   asset sheet = "ships.png"   sprite_load(0, sheet)
               sprite[n].position(x, y)  sprite[n].show(pattern)
     pictures  asset pic = image("title.png")   draw_image(pic, x, y)
-    palette   palette palette9 palette_select rgb9 (PAL_..._2: second palettes)
+    palette   palette palette9 rgb9
     sound     beep tone noise volume sound_off play play_loop playing
-    samples   asset s = "boom.wav"  sample_play(s) sample_loop sample_stop
-              sample_playing
-    music     asset m = "song.pt3"  music_play(m [, chip]) music_once music_stop
-              music_playing
-    hardware  memory[a] port[p] nextreg[r] dma_copy dma_fill addr  asm ... end
+    files     file_open file_read file_write file_close file_exists ...
+    memory    memory[a] dma_copy dma_fill addr  asm ... end
 
-Programs larger than the 31 KB program area are fine: functions move into
-8 KB code pages automatically, and far arrays hold big data.
+The code may be larger than 64 KB (ADL mode); variables, strings and the
+stack share one 64 KB data segment, and far arrays hold big data.
 
 
 7. EXAMPLES
@@ -259,22 +239,20 @@ In examples/ (compile any of them with lz80nc examples/NAME.lz80n):
     move       keyboard and joystick
     classes    structs, classes, methods, arrays of objects
     inherit    constructors, inheritance, functions returning structs
-    text       the text layer and its 16 colours
+    text       text output and its 16 colours
     strings    string functions, a scrolling ticker
     math       fixed point, sin/cos/atan2/sqrt, double buffering
-    layer2     Layer 2 drawing, layers
+    layer2     drawing, text and sprites over the graphics
     shapes     circles and ellipses, clipping
-    palette    colour cycling, DMA
-    hires      Layer 2 in 320x256 and 640x256, second palettes
-    raster     copper, raster interrupts
+    palette    colour cycling
+    hires      the 320x240 and 640x240 screens
     sound      background music, sound effects
-    samples    .wav samples on the DAC
-    music      ProTracker 3 music
-    sprites    hardware sprites from a PNG
-    images     PNG pictures on Layer 2 with transparency
+    sprites    sprites from a PNG
+    images     PNG pictures with transparency
+    tiles      a map drawn from the tiles of one picture
     tables     array initialisers
     life       Game of Life on a 2-D array
-    banks      far arrays: a 16 KB cave map in memory banks
+    banks      far arrays: a 16 KB cave map outside the data segment
     modules    a program in several files (include)
     bignum     long and fixed16: big numbers, a cannonball's path
     recursion  a fractal tree, the Towers of Hanoi
@@ -284,23 +262,19 @@ In examples/ (compile any of them with lz80nc examples/NAME.lz80n):
 8. TROUBLESHOOTING
 ------------------
 
-  "sjasmplus failed" / "cannot run sjasmplus" (only with --sjasmplus)
-      Keep sjasmplus next to lz80nc, or give its path: --sjasmplus PATH.
   macOS: "cannot be opened because the developer cannot be verified"
       Run  xattr -dr com.apple.quarantine .  in the package folder.
   Linux: "Permission denied"
-      chmod +x lz80nc sjasmplus
-  "main program and data too large"
-      The top-level code and the global data must fit in about 31 KB. Move
-      top-level code into functions (they are banked automatically) and
-      big tables into far arrays.
-  The program shows nothing in the emulator
-      Make sure the emulator runs as a ZX Spectrum Next (CSpect: -zxnext).
+      chmod +x lz80nc
+  "the data (variables, arrays, strings) and the stack do not fit in the
+  64K data segment"
+      Move big tables into far arrays.
+  The program does not start on the Agon
+      LZ80N is built and tested for MOS 3; the MOS command `version`
+      shows which MOS the machine has.
 
 
-9. LICENCES
------------
+9. LICENCE
+----------
 
 LZ80N is free software under the MIT licence (see LICENSE).
-SjASMPlus is (c) its authors, BSD licence (see licenses/).
-https://github.com/z00m128/sjasmplus

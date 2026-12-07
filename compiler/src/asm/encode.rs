@@ -337,7 +337,7 @@ pub fn encode(mn: &str, raw: &[String], pc: i64, c: &Ctx) -> Result<Vec<u8>, Str
             if ops.is_empty() {
                 return Err(err());
             }
-            // sjasmplus: `push bc,de` pushes both
+            // (as in common Z80 assemblers) `push bc,de` pushes both
             for o in &ops {
                 match o {
                     Op::R16("af") => out.push(base + 0x30),

@@ -1,14 +1,11 @@
--- banks.lz80n -- far arrays: big data in its own memory banks
+-- banks.lz80n -- far arrays: big data outside the 64K data segment
 --
---  * far byte cave[22][720]: a 16 KB map that does not use the 31 KB
---    program area (it lives in 8K pages above the Layer 2 buffers)
+--  * far byte cave[22][720]: a 16 KB map that does not use the data
+--    segment of the variables (it lives in the Agon's memory after the
+--    program, reached with 24-bit addresses)
 --  * far byte roof[720], floor[720]: the cave's outline per column
 --  * the map is generated once, then a 32-column window is shown as 8x8 tiles
 --  * O / P scroll the window (hold SPACE for fast scrolling)
---  * code banking: `lz80nc --bank-all banks.lz80n` puts the functions and
---    the big statements of the main program into 8K code pages; the
---    program runs the same (a program larger than 31 KB gets this
---    automatically)
 
 const W = 720
 const H = 22

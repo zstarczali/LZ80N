@@ -1,4 +1,4 @@
-# LZ80N
+# LZ80N for the Agon
 
 ## Version bump checklist
 
@@ -22,17 +22,6 @@ On every new version update all of these, in one go:
    `syntaxes/lz80n.tmLanguage.json`, `SPRITE_MEMBERS` etc. in `extension.js`.
    Check with `node --check builtins.js extension.js`, then build the package with
    `npx @vscode/vsce package` (the `.vsix` is gitignored)
-8. **The product site, `F:\Development\product-site`** (a separate git repository):
-   - `lz80n.html`: `"softwareVersion"` in the JSON-LD, the `Download LZ80N x.y.z` hero button,
-     and the feature cards / example count if they changed
-   - `lz80n.html`: a new `news-item` article (dated, with the main changes) at the top of the
-     `#news` section, which keeps the news of every version
-   - `index.html`: only the latest LZ80N news stays there: replace the previous version's
-     `STUDIO NEWS` section with the new one (its title has the class `lz80n-news-t`, which gives
-     the ZX Spectrum font) and keep its `ALL LZ80N NEWS` button
-   - the download archives need no change: `download.php` and `downloads/LZ80N/index.php`
-     serve whatever the `publish` workflow uploaded
 
-Releasing: the `v*` tag must match `Cargo.toml`; it starts `release.yml`. `publish.yml`
-(workflow_dispatch) uploads the archives to the site by FTP. Push, merge to `main` and tagging only
-when asked.
+Releasing: the `v*` tag must match `Cargo.toml`; it starts `release.yml`. Push, merge and tagging
+only when asked.

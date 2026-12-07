@@ -1,16 +1,15 @@
--- images.lz80n -- pictures from PNG files on Layer 2
+-- images.lz80n -- pictures from PNG files on the graphics screen
 --
 --  * asset name = image("file.png") converts a PNG at compile time; the
---    pixels live in their own memory pages, so a full 256x192 picture
---    costs no program space
---  * draw_image(img, x, y) copies it to Layer 2, clipped at the edges;
---    transparent PNG pixels become TRANSPARENT
+--    pixels are stored after the program code, so a full 256x192 picture
+--    costs no room in the data segment
+--  * draw_image(img, x, y) draws it (a VDP bitmap), clipped at the edges;
+--    transparent PNG pixels are not drawn
 --  * a small badge bounces over the landscape, double buffered
 
 asset landscape = image("assets/landscape.png")
 asset badge = image("assets/badge.png")
 
-cpu_speed(MHZ_28)
 layer2_visible(true)
 
 sword x = 10

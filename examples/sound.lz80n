@@ -1,4 +1,4 @@
--- sound.lz80n -- the Next's three AY chips (9 channels)
+-- sound.lz80n -- 9 sound channels of the VDP
 --
 --  * background music: melody on channel 0, bass on channel 1 (play_loop)
 --  * keys 1-8 play a scale with beep() on channel 3
@@ -10,7 +10,7 @@
 
 ink(BRIGHT_WHITE)
 at(1, 2)
-write("LZ80N sound - 3 x AY, 9 channels")
+write("LZ80N sound - 9 channels")
 ink(WHITE)
 at(3, 2)
 write("1-8: notes  SPACE: laser  N: noise")

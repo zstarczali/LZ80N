@@ -1,10 +1,10 @@
--- text.lz80n -- the Next tilemap text layer
--- 40x32 characters, built-in font, 16 ink colours, transparent paper.
+-- text.lz80n -- text on the Agon's screen
+-- print, write, at and 16 ink colours, in the screen mode MOS is in.
 
 ink(BRIGHT_WHITE)
-print("LZ80N text layer - 40 x 32 characters")
+print("LZ80N text output")
 ink(WHITE)
-print("Next tilemap in text mode, 1-bit font")
+print("print, write, at, ink: VDU text of the VDP")
 print("")
 
 -- the full character set
@@ -13,7 +13,7 @@ print("Character set:")
 ink(WHITE)
 for c = 32, 127 do
     at(4 + (c - 32) / 32, 4 + (c - 32) % 32)
-    memory[0x6000 + ((4 + (c - 32) / 32) * 40 + 4 + (c - 32) % 32) * 2] = c
+    write(chr(c))
 end
 at(8, 0)
 

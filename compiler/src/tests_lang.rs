@@ -708,7 +708,7 @@ fn run_strings_basic() {
     expect(
         "r_str_basic",
         r#"
-string name = "Next"
+string name = "Agon"
 string s
 print(len(s), len(name), name)
 s = "Hello, " .. name .. "!"
@@ -725,7 +725,7 @@ print(val("123"), val("-45"), val("7up"), val(""), val(str(m)))
 print(asc("ABC", 0), asc("ABC", 2), asc("ABC", 3))
 print(upper("Hello, World 1"), lower("MiXeD"))
 "#,
-        "0 4 Next\nHello, Next! 12\nHello, Next! 42 -7 1.5 true\nn=200 m=-1234\n400 -1234 Next AB\nbcd ef true 0\n6 255 0 255\n123 -45 7 0 -1234\n65 67 0\nHELLO, WORLD 1 mixed\n",
+        "0 4 Agon\nHello, Agon! 12\nHello, Agon! 42 -7 1.5 true\nn=200 m=-1234\n400 -1234 Agon AB\nbcd ef true 0\n6 255 0 255\n123 -45 7 0 -1234\n65 67 0\nHELLO, WORLD 1 mixed\n",
     );
 }
 
@@ -977,9 +977,9 @@ fn array_initializer_errors() {
 fn library_names_are_reserved() {
     // reserved even when the module is not used by the program
     assert!(err("byte tone = 3").contains("standard library: sound"));
-    assert!(err("function line(byte a)\nend").contains("standard library: Layer 2"));
+    assert!(err("function line(byte a)\nend").contains("standard library: graphics"));
     assert!(err("byte snd_x = 1").contains("sound"));
-    assert!(err("for rgb = 1, 2 do end").contains("Layer 2"));
+    assert!(err("for rgb = 1, 2 do end").contains("graphics"));
     assert!(err("function f(byte volume)\nend").contains("sound"));
     assert!(err("struct Sprite\n byte x\nend").contains("sprite"));
     // field and method names are scoped to their class

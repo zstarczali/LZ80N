@@ -1,7 +1,7 @@
 compiler/target/
 *.asm
 *.lst
-*.nex
-tools/sjasmplus/
+*.bin
+*.sym
 *.vsix
 *.pyc

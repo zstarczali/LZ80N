@@ -1,8 +1,8 @@
 {
   "name": "lz80n",
   "displayName": "LZ80N",
-  "description": "LZ80N language support for the ZX Spectrum Next: syntax highlighting, diagnostics, build and run in CSpect.",
-  "version": "1.6.0",
+  "description": "LZ80N language support for the Agon Light and Console8: syntax highlighting, diagnostics, build and run in an Agon emulator.",
+  "version": "1.0.0",
   "publisher": "zsolt-tarczali",
   "author": {
     "name": "Zsolt Tarczali"
@@ -21,8 +21,9 @@
     "Snippets"
   ],
   "keywords": [
-    "zx spectrum next",
-    "z80n",
+    "ez80",
+    "agon light",
+    "agon",
     "lz80n",
     "retro",
     "8-bit"
@@ -65,7 +66,7 @@
     "commands": [
       {
         "command": "lz80n.build",
-        "title": "Build (.nex)",
+        "title": "Build (.bin)",
         "category": "LZ80N",
         "icon": "$(tools)"
       },
@@ -82,12 +83,6 @@
         "icon": "$(tools)"
       },
       {
-        "command": "lz80n.buildBankAll",
-        "title": "Build with Code Banking (--bank-all)",
-        "category": "LZ80N",
-        "icon": "$(tools)"
-      },
-      {
         "command": "lz80n.showAsm",
         "title": "Show Generated Assembly",
         "category": "LZ80N",
@@ -100,8 +95,8 @@
         "icon": "$(check)"
       },
       {
-        "command": "lz80n.revealNex",
-        "title": "Reveal .nex in File Explorer",
+        "command": "lz80n.revealBin",
+        "title": "Reveal .bin in File Explorer",
         "category": "LZ80N",
         "icon": "$(folder-opened)"
       }
@@ -136,24 +131,19 @@
           "group": "lz80n@3"
         },
         {
-          "command": "lz80n.buildBankAll",
+          "command": "lz80n.showAsm",
           "when": "editorLangId == lz80n",
           "group": "lz80n@4"
         },
         {
-          "command": "lz80n.showAsm",
+          "command": "lz80n.check",
           "when": "editorLangId == lz80n",
           "group": "lz80n@5"
         },
         {
-          "command": "lz80n.check",
+          "command": "lz80n.revealBin",
           "when": "editorLangId == lz80n",
           "group": "lz80n@6"
-        },
-        {
-          "command": "lz80n.revealNex",
-          "when": "editorLangId == lz80n",
-          "group": "lz80n@7"
         }
       ],
       "explorer/context": [
@@ -173,7 +163,7 @@
           "group": "lz80n@3"
         },
         {
-          "command": "lz80n.revealNex",
+          "command": "lz80n.revealBin",
           "when": "resourceExtname == .lz80n",
           "group": "lz80n@4"
         }
@@ -192,10 +182,6 @@
           "when": "editorLangId == lz80n"
         },
         {
-          "command": "lz80n.buildBankAll",
-          "when": "editorLangId == lz80n"
-        },
-        {
           "command": "lz80n.showAsm",
           "when": "editorLangId == lz80n"
         },
@@ -204,7 +190,7 @@
           "when": "editorLangId == lz80n"
         },
         {
-          "command": "lz80n.revealNex",
+          "command": "lz80n.revealBin",
           "when": "editorLangId == lz80n"
         }
       ]
@@ -224,23 +210,18 @@
           "default": "",
           "markdownDescription": "Path of `lz80nc`. Empty: look for `compiler/target/release/lz80nc(.exe)` (then `debug`) in the workspace folders, then use `lz80nc` from `PATH`."
         },
-        "lz80n.sjasmplusPath": {
-          "type": "string",
-          "default": "",
-          "markdownDescription": "Path of `sjasmplus`, passed as `--sjasmplus`. Empty: the built-in assembler is used. `auto`: the compiler finds `sjasmplus` itself (`SJASMPLUS` variable, next to `lz80nc`, `tools/sjasmplus` or `PATH`)."
-        },
         "lz80n.compilerArgs": {
           "type": "array",
           "items": {
             "type": "string"
           },
           "default": [],
-          "markdownDescription": "Extra compiler arguments for builds, e.g. `-O0` or `--bank-all`."
+          "markdownDescription": "Extra compiler arguments for builds, e.g. `-O0` or `--sym`."
         },
         "lz80n.emulatorPath": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path of the emulator used by **Build and Run**, e.g. `C:\\\\CSpect\\\\CSpect.exe`."
+          "markdownDescription": "Path of the Agon emulator used by **Build and Run**, e.g. `fab-agon-emulator`."
         },
         "lz80n.emulatorArgs": {
           "type": "array",
@@ -248,11 +229,10 @@
             "type": "string"
           },
           "default": [
-            "-zxnext",
-            "-w3",
-            "${file}"
+            "--sdcard",
+            "${dir}"
           ],
-          "markdownDescription": "Emulator arguments. `${file}` is replaced by the full path of the `.nex` file (it is appended when missing). The emulator runs in its own folder."
+          "markdownDescription": "Emulator arguments. `${file}` is replaced by the full path of the `.bin` file, `${dir}` by its folder, `${name}` by its file name. The emulator runs in the folder of the `.bin` (then `load NAME.bin` and `run` at the MOS prompt)."
         },
         "lz80n.checkOnSave": {
           "type": "boolean",

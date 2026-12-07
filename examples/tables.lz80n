@@ -1,7 +1,7 @@
 -- tables.lz80n -- array initializers: data tables built into the program
 --
 --  * a menu from a string array, moved with O / P, SPACE to "start"
---  * a bar chart from a byte table on Layer 2, coloured from a colour table
+--  * a bar chart from a byte table on the screen, coloured from a colour table
 --  * a 16-step sine-like wobble from a sbyte table
 --  * compound assignment: /=  %=  <<=  >>=
 

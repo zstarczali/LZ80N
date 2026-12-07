@@ -144,8 +144,8 @@ function px332(byte r, byte g, byte b, byte a) -> byte
     return v
 end
 
--- a pixel out: RRRGGGBB on the Next, the VDP's RGBA2222 (AABBGGRR) on
--- the Agon (the transparent index: alpha 0)
+-- a pixel out: the VDP's RGBA2222 (AABBGGRR; the transparent index:
+-- alpha 0)
 function opx(byte p)
     if p == CLEAR_IX then
         ob(0)
