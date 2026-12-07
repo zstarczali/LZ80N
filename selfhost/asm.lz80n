@@ -1,15 +1,15 @@
 -- selfhost/asm.lz80n - the LZ80N assembler, written in LZ80N
 --
--- Assembles in.asm (or out.asm from codegen.lz80n; Z80N, the sjasmplus
--- subset lz80nc generates) into the
--- NEX file named by its `SAVENEX OPEN`. It follows compiler/src/asm/
--- (expressions, encoder, pseudo-ops, NEX writer); the test
--- `selfhost_asm_matches_rust` compares the NEX byte for byte with the one
+-- Assembles in.asm (or out.asm from codegen.lz80n: eZ80 ADL, the subset
+-- lz80nc generates) into the MOS executable out.bin. It follows
+-- compiler/src/asm/ (expressions, encoder, pseudo-ops); the test
+-- `selfhost_asm_matches_rust` compares out.bin byte for byte with the one
 -- the Rust assembler makes. On an error asm.err holds `LINE: message`.
 --
--- Passes: a layout pass, then final passes until no symbol changes value
--- (instruction sizes never depend on operand values: usually 2 passes).
--- The output image is kept in 8K pages in far arrays (35 pages).
+-- One pass that keeps the lines with forward references and assembles
+-- them again at the end; when that is not enough, a layout pass, then
+-- final passes until no symbol changes value. The output image is kept in
+-- far arrays (aimg0..2).
 
 -- ---------------------------------------------------------------- line
 
@@ -76,28 +76,12 @@ function cc_init()
     end
 end
 
-function lc(byte c) -> byte
-    return lcase[c]
-end
-
 function is_digit(byte c) -> bool
     return c >= '0' and c <= '9'
 end
 
 function is_hexd(byte c) -> bool
     return is_digit(c) or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F')
-end
-
-function is_ident_start(byte c) -> bool
-    return (cc[c] & CC_START) ~= 0
-end
-
-function is_ident_char(byte c) -> bool
-    return (cc[c] & CC_IDENT) ~= 0
-end
-
-function is_blank(byte c) -> bool
-    return (cc[c] & CC_BLANK) ~= 0
 end
 
 -- is lbuf[s..e) the lower-case word w (case-insensitive)? (in assembly:
@@ -177,15 +161,14 @@ byte emsg[200]
 word elen = 0
 bool strict = false
 
--- One pass: a line that uses a symbol defined further on (and every SAVENEX
--- line) is kept in rp with the state before it and assembled again when the
--- pass is over (replay_all). When a forward reference could change a size
--- (EQU, ORG, DS, MMU, ...), or a line fails, the classic passes run instead.
+-- One pass: a line that uses a symbol defined further on is kept in rp with
+-- the state before it and assembled again when the pass is over
+-- (replay_all). When a forward reference could change a size (EQU, ORG, DS,
+-- ...), or a line fails, the classic passes run instead.
 bool deferring = false      -- the one pass: keep lines with forward references
 bool replaying = false      -- assembling the kept lines again
 bool line_undef = false     -- the line uses an undefined symbol
 bool need_full = false      -- the one pass is not enough
-bool sn_defer = false       -- (the one pass) the line is a SAVENEX line
 word gsym = 0               -- the symbol of the last global label
 
 function msg(string s)
@@ -779,15 +762,8 @@ end
 
 -- ---------------------------------------------------------------- output image
 
-const SLOT_PAGES = 35
-const IMG_N = 1    -- (the Agon: aimg below)
-far noinit byte img0[IMG_N]        -- 7 pages each
-far noinit byte img1[IMG_N]
-far noinit byte img2[IMG_N]
-far noinit byte img3[IMG_N]
-far noinit byte img4[IMG_N]
--- The Agon: the program from $040000 (code and data; far arrays without
--- values are not stored), up to 3 x 60000 bytes
+-- The program from $040000 (code and data; far arrays without values are
+-- not stored), up to 3 x 60000 bytes
 const AIMG = 60000
 far noinit byte aimg0[AIMG]
 far noinit byte aimg1[AIMG]
@@ -795,6 +771,8 @@ far noinit byte aimg2[AIMG]
 long a_top = 0              -- the end of what was written (from $040000)
 
 byte awbuf[256]
+long aw_o = 0
+word aw_n = 0
 -- write the program (out.bin)
 function agon_write(string name)
     byte h = file_open(name, FILE_WRITE)
@@ -802,89 +780,30 @@ function agon_write(string name)
         if fail() then msg("cannot write the output file") end
         return
     end
-    long o = 0
-    while o < a_top do
-        long n = a_top - o
+    aw_o = 0
+    while aw_o < a_top do
+        long n = a_top - aw_o
         if n > 256 then n = 256 end
-        word i = 0
-        while i < word(n) do
-            long q = o + i
-            if q < 60000 then
-                awbuf[i] = aimg0[word(q)]
-            elseif q < 120000 then
-                awbuf[i] = aimg1[word(q - 60000)]
-            else
-                awbuf[i] = aimg2[word(q - 120000)]
-            end
-            i += 1
+        aw_n = word(n)
+        -- awbuf = aimg0..2 from aw_o (one block of memory)
+        asm
+            ld.lil hl,(g_aw_o)
+            ld.lil de,far_aimg0
+            add.lil hl,de
+            ld.lil de,g_awbuf
+            ld.lil bc,0
+            ld a,(g_aw_n)
+            ld c,a
+            ld a,(g_aw_n+1)
+            ld b,a
+            ldir.lil
         end
-        file_write(h, addr(awbuf), word(n))
-        o += n
+        file_write(h, addr(awbuf), aw_n)
+        aw_o += n
     end
     file_close(h)
 end
-byte pdir[224]              -- 8K page -> image slot (1..35), 0 = not written
-byte pkeep[224]             -- pages written by INCBIN
-byte nslots = 0
-byte slots[8] = {14, 15, 10, 11, 4, 5, 0, 1}
-byte guard[8]               -- MMU option per slot: 'e', 'n', 'w' or 0
-byte sv = 0                 -- changes when slots or guard change
 long pc = 0
-long last_write = -1
-
--- image slot s (1..35): far array (s - 1) / 7, from ((s - 1) % 7) * 8192
--- (tables: no division for every byte)
-byte slot_arr[36]
-word slot_base[36]
-function slot_tables()
-    byte k = 1
-    while k <= SLOT_PAGES do
-        slot_arr[k] = (k - 1) / 7
-        slot_base[k] = word((k - 1) % 7) * 8192
-        k += 1
-    end
-end
-
-function img_put(byte s, word off, byte b)
-    byte a = slot_arr[s]
-    word o = slot_base[s] + off
-    if a == 0 then
-        img0[o] = b
-    elseif a == 1 then
-        img1[o] = b
-    elseif a == 2 then
-        img2[o] = b
-    elseif a == 3 then
-        img3[o] = b
-    else
-        img4[o] = b
-    end
-end
-
-function img_get(byte s, word off) -> byte
-    byte a = slot_arr[s]
-    word o = slot_base[s] + off
-    if a == 0 then return img0[o] end
-    if a == 1 then return img1[o] end
-    if a == 2 then return img2[o] end
-    if a == 3 then return img3[o] end
-    return img4[o]
-end
-
--- the image slot of 8K page p (allocated and cleared on first use)
-function page_slot(byte p) -> byte
-    if pdir[p] ~= 0 then return pdir[p] end
-    if nslots >= SLOT_PAGES then
-        if fail() then msg("program too large for the assembler: more than 35 8K pages") end
-        return 0
-    end
-    nslots += 1
-    pdir[p] = nslots
-    -- (the arrays are `noinit`; the write maps the page at $2000)
-    img_put(nslots, 0, 0)
-    dma_fill(0x2000, 8192, 0)
-    return nslots
-end
 
 byte e_hi = 0                -- emit: the high 16 bits of pc, or-ed
 
@@ -2209,111 +2128,9 @@ function adl_insn(byte id, word as_, word ae)
     end
 end
 
--- ---------------------------------------------------------------- NEX
-
-bool nex_open = false
-byte nex_name[64]
-byte nex_nlen = 0
-word nex_pc = 0
-word nex_sp = 0xFFFE
-byte nex_entry = 0
-byte nex_core[3]
-byte nex_border = 0
-word nex_fh = 0
-byte nex_preserve = 0
-bool nex_ram2 = false
-byte nex_banks[112]         -- banks to store, in NEX order
-byte nex_nbanks = 0
-byte nex_order[112]
-
-function nex_init_order()
-    nex_order[0] = 5
-    nex_order[1] = 2
-    nex_order[2] = 0
-    nex_order[3] = 1
-    nex_order[4] = 3
-    nex_order[5] = 4
-    for i = 6, 111 do nex_order[i] = i end
-end
-
--- has 8K page p a non-zero byte?
-function page_used(byte p) -> bool
-    byte s = pdir[p]
-    if s == 0 then return false end
-    if pkeep[p] ~= 0 then return true end
-    byte a = slot_arr[s]
-    word o = slot_base[s]
-    word e = o + 8192
-    -- (one loop per array: the slot's place is worked out once)
-    if a == 0 then
-        while o < e do
-            if img0[o] ~= 0 then return true end
-            o += 1
-        end
-    elseif a == 1 then
-        while o < e do
-            if img1[o] ~= 0 then return true end
-            o += 1
-        end
-    elseif a == 2 then
-        while o < e do
-            if img2[o] ~= 0 then return true end
-            o += 1
-        end
-    elseif a == 3 then
-        while o < e do
-            if img3[o] ~= 0 then return true end
-            o += 1
-        end
-    else
-        while o < e do
-            if img4[o] ~= 0 then return true end
-            o += 1
-        end
-    end
-    return false
-end
-
 -- the 8K of image slot s (0: zeros) into the output, 256 bytes at a time
 -- (copied from the page at $2000: esxDOS does not see that slot)
-word po_src = 0
-function page_out(byte s)
-    flush()
-    if s == 0 then
-        for k = 0, 255 do obuf[k] = 0 end
-    end
-    word j = 0
-    while j < 8192 do
-        if s ~= 0 then
-            byte d = img_get(s, j)      -- (maps the page at $2000)
-            po_src = 0x2000 + j
-            asm
-                ld hl,(g_po_src)
-                ld de,g_obuf
-                ld bc,256
-                ldir
-            end
-        end
-        file_write(outh, addr(obuf), 256)
-        j += 256
-    end
-end
-
 -- ibuf[from..from+n) into image slot s from offset off (inside its 8K)
-word ic_from = 0
-function img_copy(byte s, word off, word from, word n)
-    img_put(s, off, ibuf[from])         -- (maps the page at $2000)
-    po_src = 0x2000 + off
-    ic_from = addr(ibuf) + from
-    rx_n = n
-    asm
-        ld hl,(g_ic_from)
-        ld de,(g_po_src)
-        ld bc,(g_rx_n)
-        ldir
-    end
-end
-
 -- ibuf[0..n) emitted: the bytes up to the end of an 8K slot in one go, the
 -- first byte of a slot through emit (the MMU guards)
 function emit_block(word n)
@@ -2447,15 +2264,6 @@ function db_fast(word s, word e) -> bool
     return true
 end
 
-function has_bank(byte b) -> bool
-    byte i = 0
-    while i < nex_nbanks do
-        if nex_banks[i] == b then return true end
-        i += 1
-    end
-    return false
-end
-
 byte outh
 byte obuf[256]
 word olen = 0
@@ -2473,188 +2281,7 @@ function out_byte(byte b)
     if olen == 256 then flush() end
 end
 
--- write the NEX file (SAVENEX CLOSE)
-function nex_write()
-    string name = ""
-    byte i = 0
-    while i < nex_nlen do
-        name = name .. chr(nex_name[i])
-        i += 1
-    end
-    outh = file_open(name, FILE_WRITE)
-    if outh == FILE_ERROR then
-        if fail() then msg("cannot write the NEX file") end
-        return
-    end
-    byte hdr[512]
-    for k = 0, 511 do hdr[k] = 0 end
-    hdr[0] = 'N'
-    hdr[1] = 'e'
-    hdr[2] = 'x'
-    hdr[3] = 't'
-    hdr[4] = 'V'
-    hdr[5] = '1'
-    hdr[6] = '.'
-    hdr[7] = '2'
-    bool ram2 = nex_ram2
-    if nex_nbanks > 0 then
-    for k = 0, nex_nbanks - 1 do
-        if nex_banks[k] >= 48 then ram2 = true end
-        hdr[18 + nex_banks[k]] = 1
-    end
-    end
-    if nex_nbanks == 0 then ram2 = nex_ram2 end
-    if ram2 then hdr[8] = 1 end
-    hdr[9] = nex_nbanks
-    hdr[11] = nex_border & 7
-    hdr[12] = byte(nex_sp)
-    hdr[13] = byte(nex_sp >> 8)
-    hdr[14] = byte(nex_pc)
-    hdr[15] = byte(nex_pc >> 8)
-    hdr[134] = nex_preserve
-    hdr[135] = nex_core[0]
-    hdr[136] = nex_core[1]
-    hdr[137] = nex_core[2]
-    hdr[139] = nex_entry
-    hdr[140] = byte(nex_fh)
-    hdr[141] = byte(nex_fh >> 8)
-    -- 142..: the V1.3 fields stay 0 in a V1.2 header (as SjASMPlus)
-    for k = 0, 511 do out_byte(hdr[k]) end
-    -- banks in NEX order
-    for k = 0, 111 do
-        byte b = nex_order[k]
-        if has_bank(b) then
-            for half = 0, 1 do
-                page_out(pdir[b * 2 + half])
-            end
-        end
-    end
-    flush()
-    file_close(outh)
-end
-
-function savenex(word s, word e)
-    if not strict then return end
-    trim(s, e)
-    s = ts
-    word w = s
-    while w < te and not ((cc[lbuf[w]] & CC_BLANK) ~= 0) do w += 1 end
-    word cs = s
-    word ce = w
-    split_ops(w, te)
-    if not rng_is(cs, ce, "open") and not nex_open then
-        if fail() then msg("SAVENEX OPEN missing") end
-        return
-    end
-    if rng_is(cs, ce, "open") then
-        -- the quoted file name
-        word a = ors[0]
-        word b = ore[0]
-        if b - a < 2 or lbuf[a] ~= '"' then
-            if fail() then msg("SAVENEX OPEN needs a quoted file name") end
-            return
-        end
-        nex_nlen = 0
-        word i = a + 1
-        while i < b - 1 and nex_nlen < 63 do
-            nex_name[nex_nlen] = lbuf[i]
-            nex_nlen += 1
-            i += 1
-        end
-        nex_open = true
-        nex_pc = 0
-        nex_sp = 0xFFFE
-        nex_entry = 0
-        if nops > 1 then nex_pc = word(ev(ors[1], ore[1])) end
-        if nops > 2 then nex_sp = word(ev(ors[2], ore[2])) end
-        if nops > 3 then nex_entry = byte(ev(ors[3], ore[3])) end
-    elseif rng_is(cs, ce, "core") then
-        if nops ~= 3 then
-            if fail() then msg("SAVENEX CORE needs major,minor,subminor") end
-            return
-        end
-        for i = 0, 2 do nex_core[i] = byte(ev(ors[i], ore[i])) end
-    elseif rng_is(cs, ce, "cfg") then
-        if nops > 0 then nex_border = byte(ev(ors[0], ore[0])) end
-        if nops > 1 then nex_fh = word(ev(ors[1], ore[1])) end
-        if nops > 2 then nex_preserve = byte(b2l(ev(ors[2], ore[2]) ~= 0)) end
-        if nops > 3 then nex_ram2 = ev(ors[3], ore[3]) ~= 0 end
-    elseif rng_is(cs, ce, "auto") then
-        if nops > 0 then
-            if fail() then msg("SAVENEX AUTO with a bank range is not supported") end
-            return
-        end
-        for k = 0, 111 do
-            byte b = nex_order[k]
-            if not has_bank(b) and (page_used(b * 2) or page_used(b * 2 + 1)) then
-                nex_banks[nex_nbanks] = b
-                nex_nbanks += 1
-            end
-        end
-    elseif rng_is(cs, ce, "close") then
-        nex_write()
-        nex_open = false
-    else
-        if fail() then
-            msg("unsupported SAVENEX command `")
-            msg_rng(cs, ce)
-            msg("`")
-        end
-    end
-end
-
 -- ---------------------------------------------------------------- pseudo-ops
-
--- MMU <slot>[ <slot2>] [e|n|w], <page>[, <address>]
-function mmu(word s, word e)
-    word comma = s
-    while comma < e and lbuf[comma] ~= ',' do comma += 1 end
-    if comma >= e then
-        if fail() then msg("MMU needs `slot, page`") end
-        return
-    end
-    trim(s, comma)
-    word a = ts
-    word b = te
-    byte opt = 0
-    if b - a >= 2 and ((cc[lbuf[b - 2]] & CC_BLANK) ~= 0) then
-        byte c = lcase[lbuf[b - 1]]
-        if c == 'e' or c == 'n' or c == 'w' then
-            opt = c
-            b -= 1
-            trim(a, b)
-            b = te
-        end
-    end
-    -- one or two slot numbers
-    word m = a
-    while m < b and not ((cc[lbuf[m]] & CC_BLANK) ~= 0) do m += 1 end
-    long lo = ev(a, m)
-    long hi = lo
-    trim(m, b)
-    if te > ts then hi = ev(ts, te) end
-    split_ops(comma + 1, e)
-    long page = ev(ors[0], ore[0])
-    if lo < 0 or lo > 7 or hi < lo or hi > 7 then
-        if fail() then msg("bad MMU slot") end
-        return
-    end
-    if page < 0 or page + (hi - lo) >= 224 then
-        if fail() then msg("8K page does not exist") end
-        return
-    end
-    long k = lo
-    while k <= hi do
-        slots[byte(k)] = byte(page + k - lo)
-        guard[byte(k)] = opt
-        k += 1
-    end
-    sv += 1
-    if nops > 1 then
-        pc = ev(ors[1], ore[1])
-        last_write = -1
-    end
-end
 
 -- a whole db item that is a string literal: emit its bytes, true
 function db_string(word a, word b) -> bool
@@ -2725,7 +2352,6 @@ function incbin(word s, word e)
     if not strict then
         file_close(h)
         pc += n
-        last_write = pc - 1
         return
     end
     file_seek(h, off)
@@ -2762,18 +2388,17 @@ function pseudo_or_insn(byte id, word as_, word ae)
         end
         return
     end
-    if (id == M_MMU or id == M_SAVENEX) then
-        if fail() then msg("MMU and SAVENEX are for the ZX Spectrum Next") end
+    if id == M_MMU then
+        if fail() then msg("MMU: the Agon has no memory paging") end
+        return
+    end
+    if id == M_SAVENEX then
+        if fail() then msg("SAVENEX: an Agon program is written as a MOS executable") end
         return
     end
     if id == M_ORG then
         split_ops(as_, ae)
         pc = ev(ors[0], ore[0])
-        last_write = -1
-        return
-    end
-    if id == M_MMU then
-        mmu(as_, ae)
         return
     end
     if id >= M_DB and id <= M_DZ then
@@ -2871,15 +2496,6 @@ function pseudo_or_insn(byte id, word as_, word ae)
         incbin(as_, ae)
         return
     end
-    if id == M_SAVENEX then
-        -- (the one pass: at the end, after the kept lines)
-        if deferring then
-            sn_defer = true
-        else
-            savenex(as_, ae)
-        end
-        return
-    end
     -- an instruction
     split_ops(as_, ae)
     adl_insn(id, as_, ae)
@@ -2945,24 +2561,14 @@ end
 -- ---------------------------------------------------------------- one pass
 
 const RP_MAX = 24000
-far noinit byte rp[RP_MAX]          -- the kept lines: 21 bytes each (rh)
+far noinit byte rp[RP_MAX]          -- the kept lines: 16 bytes each (rh)
 word rp_len = 0
 word nrp = 0
-byte rh[21]                 -- lno, pc, last_write, pc after, gsym, snapshot, file offset
+byte rh[16]                 -- lno, pc, pc after, gsym, file offset
 long rec_before = 0
-long rec_lw = 0
 long rec_after = 0
--- slots and guard before the line: snapshots (a new one when they change)
-const MAXSNAP = 128
-byte snap_slots[1024]
-byte snap_guard[1024]
-byte nsnap = 0
-byte snap_cur = 0
-byte rs_v = 255             -- sv of the last snapshot
 byte cur_id = 0             -- the mnemonic / pseudo-op of the line
 
--- n bytes of memory at src (not $2000..$3FFF) to the end of rp
-word rx_n = 0
 
 -- keep the line (its number and the state before it; the text is read
 -- again from the file)
@@ -2975,23 +2581,17 @@ function rp_save()
         ld hl,g_rec_before
         ld bc,4
         ldir
-        ld hl,g_rec_lw
-        ld bc,4
-        ldir
         ld hl,g_pc
         ld bc,4
         ldir
         ld hl,g_gsym
         ld bc,2
         ldir
-        ld a,(g_snap_cur)
-        ld (de),a
-        inc de
         ld hl,g_ln_off
         ld bc,4
         ldir
     end
-    rp_put(addr(rh), 21)
+    rp_put(addr(rh), 16)
     nrp += 1
 end
 
@@ -3014,8 +2614,8 @@ function replay_all()
     word k = 0
     replaying = true
     while k < nrp and not failed and not need_full do
-        rp_get(pos, addr(rh), 21)
-        pos += 21
+        rp_get(pos, addr(rh), 16)
+        pos += 16
         asm
             ld hl,g_rh
             ld de,g_rl_no
@@ -3024,18 +2624,12 @@ function replay_all()
             ld de,g_pc
             ld bc,4
             ldir
-            ld de,g_last_write
-            ld bc,4
-            ldir
             ld de,g_rec_after
             ld bc,4
             ldir
             ld de,g_gsym
             ld bc,2
             ldir
-            ld a,(hl)
-            ld (g_snap_cur),a
-            inc hl
             ld de,g_rl_off
             ld bc,4
             ldir
@@ -3055,11 +2649,6 @@ function replay_all()
             break
         end
         lno = rl_no
-        word sb = word(snap_cur) * 8
-        for i = 0, 7 do
-            slots[i] = snap_slots[sb + i]
-            guard[i] = snap_guard[sb + i]
-        end
         -- the last global label (for `.local` names)
         glen = 0
         if gsym ~= 0 then
@@ -3073,7 +2662,6 @@ function replay_all()
             end
             glen = n
         end
-        sv += 1
         source_ln_body()
         if not failed and pc ~= rec_after then need_full = true end
         k += 1
@@ -3088,27 +2676,9 @@ function do_source_ln()
         return
     end
     line_undef = false
-    sn_defer = false
-    if rs_v ~= sv then
-        if nsnap >= MAXSNAP then
-            need_full = true
-        else
-            word sb = word(nsnap) * 8
-            for i = 0, 7 do
-                snap_slots[sb + i] = slots[i]
-                snap_guard[sb + i] = guard[i]
-            end
-            snap_cur = nsnap
-            nsnap += 1
-        end
-        rs_v = sv
-    end
     rec_before = pc
-    rec_lw = last_write
     source_ln_body()
-    if sn_defer then
-        rp_save()
-    elseif line_undef then
+    if line_undef then
         byte id = cur_id
         if id < M_OPT or (id >= M_DB and id < M_DS) or id == M_ASSERT or id == M_DL then
             rp_save()
@@ -3194,23 +2764,8 @@ function run_pass()
     changed = false
     failed = false
     pc = 0
-    last_write = -1
     glen = 0
     lno = 0
-    nex_open = false
-    nex_nbanks = 0
-    slots[0] = 14
-    slots[1] = 15
-    slots[2] = 10
-    slots[3] = 11
-    slots[4] = 4
-    slots[5] = 5
-    slots[6] = 0
-    slots[7] = 1
-    for i = 0, 7 do guard[i] = 0 end
-    sv += 1
-    for i = 0, 223 do pdir[i] = 0 end
-    nslots = 0
     in_eof = false
     if strict then a_top = 0 end
     rb_pos = 0
@@ -3333,25 +2888,54 @@ end
 
 const AIMG_MAX = 180000
 
+-- (aimg0..2 are one block of memory: 24-bit addressing, in assembly)
+byte ap_bad = 0
 function agon_put(long a, byte b)
-    long o = a - 0x40000
-    if o < 0 or o >= AIMG_MAX then
+    asm
+        ASSERT far_aimg1 == far_aimg0 + 60000, "aimg0..2 must follow each other"
+        ASSERT far_aimg2 == far_aimg1 + 60000, "aimg0..2 must follow each other"
+        ld a,(p_agon_put_a+3)
+        or a
+        jr nz,.bad
+        ld.lil hl,(p_agon_put_a)
+        ld.lil de,-$040000
+        add.lil hl,de           ; the offset from $040000 (no carry: below)
+        jr nc,.bad
+        push hl
+        ld.lil de,180000        ; AIMG_MAX
+        or a
+        sbc.lil hl,de
+        pop hl
+        jr nc,.bad
+        inc.lil hl              ; the end of what was written: offset + 1
+        ld.lil de,(g_a_top)
+        push hl
+        or a
+        sbc.lil hl,de
+        pop hl
+        jr c,.old
+        jr z,.old
+        ld.lil (g_a_top),hl
+.old:
+        dec.lil hl
+        ld.lil de,far_aimg0
+        add.lil hl,de
+        ld a,(p_agon_put_b)
+        ld.lil (hl),a
+        jr .end
+.bad:
+        ld a,1
+        ld (g_ap_bad),a
+.end:
+    end
+    if ap_bad ~= 0 then
+        ap_bad = 0
         if fail() then msg("address outside the program's memory ($040000-$06BF1F)") end
-        return
     end
-    if o < 60000 then
-        aimg0[word(o)] = b
-    elseif o < 120000 then
-        aimg1[word(o - 60000)] = b
-    else
-        aimg2[word(o - 120000)] = b
-    end
-    if o >= a_top then a_top = o + 1 end
 end
 
 function emit(byte b)
     if strict then agon_put(pc, b) end
-    last_write = pc
     pc += 1
 end
 
@@ -3427,8 +3011,6 @@ string in_name = "in.asm"
 if not file_exists(in_name) then in_name = "out.asm" end
 cc_init()
 mn_init()
-slot_tables()
-nex_init_order()
 -- one pass and the kept lines
 strict = true
 deferring = true
@@ -3478,15 +3060,8 @@ if failed then
         log_exec(stage("ide"))
     end
 else
-    string name = ""
-    byte i = 0
-    while i < nex_nlen do
-        name = name .. chr(nex_name[i])
-        i += 1
-    end
     -- the MOS executable
-    name = "out.bin"
-    nex_nlen = 7
+    string name = "out.bin"
     agon_write(name)
     log_s("asm: ")
     log_n(pass)
@@ -3497,7 +3072,7 @@ else
     log_time()
     log_end()
     -- run the result when run.on exists
-    if nex_nlen > 0 and file_exists("run.on") then
+    if file_exists("run.on") then
         if file_exists("ide.on") then file_delete("ide.on") end
         log_exec(name)
     elseif file_exists("ide.on") then

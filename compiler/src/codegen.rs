@@ -1,4 +1,5 @@
-//! Type checking + Z80N code generation (sjasmplus syntax).
+//! Type checking + eZ80 ADL code generation for the Agon (the assembly of
+//! the built-in assembler, `asm`).
 //!
 //! Code model (see docs/spec.md):
 //! * 8-bit values are computed in `A`, 16-bit values in `HL`.
@@ -70,9 +71,7 @@ enum Sym {
     /// string constant
     SConst(String),
     /// Embedded data; `patterns` is set for sprite pattern assets.
-    /// `sample`: a .wav sound (descriptor at `label`)
-    /// `music`: a .pt3 module (descriptor at `label`)
-    Asset { label: String, patterns: Option<u32>, image: Option<(u32, u32)>, sample: bool, music: bool },
+    Asset { label: String, patterns: Option<u32>, image: Option<(u32, u32)> },
     /// `far` array: elements of `ty` from 8K page `page` on.
     Far { ty: Ty, len: u32, sub: [u32; 3], page: u32 },
 }
@@ -127,7 +126,6 @@ enum Rhs {
 
 #[derive(Default)]
 pub struct Options {
-    pub nex_name: String,
     pub optimize: bool,
     /// Directory that relative asset paths are resolved against.
     pub base_dir: std::path::PathBuf,
@@ -211,12 +209,6 @@ struct Gen {
     uses_recursion: bool,
     /// `long` / `fixed16` arithmetic: the 32-bit runtime is needed.
     uses_long: bool,
-    /// first 8K page above the Layer 2 buffers (28, or 36 for 320/640 modes)
-    first_page: u32,
-    /// sample playback (DAC) is used
-    uses_samples: bool,
-    /// .pt3 music is used
-    uses_music: bool,
 }
 
 /// Built-in functions of the Next hardware that the Agon target lacks (so far).
@@ -258,8 +250,9 @@ pub(crate) fn trig_asm() -> String {
     out
 }
 
-/// SjASMPlus takes at most 128 bytes in one `db` / `dw` / `dd`: break longer
-/// lines of plain values (strings, array initialisers) into several.
+/// Break long `db` / `dw` / `dd` lines of plain values (strings, array
+/// initialisers) into several: the self-hosted assembler reads lines of at
+/// most 512 characters.
 fn split_data_lines(asm: &str) -> String {
     const VALUES: usize = 32;
     let mut out = String::with_capacity(asm.len() + 256);
@@ -845,7 +838,7 @@ impl Gen {
             // descriptor in it (loaded flag, buffer id, width, height,
             // 24-bit address, length)
             let img = crate::assets::load_image(&full).map_err(|e| Diag::new(pos, e))?;
-            let px: Vec<u8> = img.pages.concat().iter().map(|&b| crate::runtime_agon::rgba2222(b)).collect();
+            let px: Vec<u8> = img.pixels.iter().map(|&b| crate::runtime_agon::rgba2222(b)).collect();
             let buf = 0x5000 + self.agon_far.len();
             let _ = writeln!(
                 self.data,
@@ -856,7 +849,7 @@ impl Gen {
             );
             self.agon_far.push((format!("{label}_px"), px));
             let size = Some((img.width, img.height));
-            self.globals.insert(name.to_string(), Sym::Asset { label, patterns: None, image: size, sample: false, music: false });
+            self.globals.insert(name.to_string(), Sym::Asset { label, patterns: None, image: size });
             return Ok(());
         }
         if ext("pt3") || ext("wav") {
@@ -870,7 +863,7 @@ impl Gen {
             }
         }
         self.assets.push((label.clone(), a.bytes));
-        self.globals.insert(name.to_string(), Sym::Asset { label, patterns: a.patterns, image: None, sample: false, music: false });
+        self.globals.insert(name.to_string(), Sym::Asset { label, patterns: a.patterns, image: None });
         Ok(())
     }
 
@@ -951,6 +944,18 @@ impl Gen {
         if idx.len() != dims.len() {
             return Err(Diag::new(e.pos, "use every index of a `far` array: one element at a time"));
         }
+        let base = self.agon_far_arrays[page as usize].clone();
+        // constant indexes: the address itself
+        if idx.iter().all(|i| self.const_eval(i).is_some()) {
+            let mut off = 0i64;
+            for (k, i) in idx.iter().enumerate() {
+                let c = self.const_eval(i).unwrap();
+                Self::check_index(Some(dims[k]), c, i.pos)?;
+                off += c * (dims[k + 1..].iter().product::<u32>() * ty.size() as u32) as i64;
+            }
+            self.e(&format!("ld.lil hl,{base}+{off}"));
+            return Ok(ty);
+        }
         let mut first = true;
         for (k, i) in idx.iter().enumerate() {
             let stride: u32 = dims[k + 1..].iter().product::<u32>() * ty.size() as u32;
@@ -973,9 +978,12 @@ impl Gen {
             }
             first = false;
         }
-        // HL = the 24-bit address (base + offset)
-        self.e(&format!("ld.lil de,{}", self.agon_far_arrays[page as usize]));
-        self.e("call rt_far_addr");
+        // HL = the 24-bit address: base + the offset (zero-extended in DE)
+        self.e("ld.lil de,0");
+        self.e("ld e,l");
+        self.e("ld d,h");
+        self.e(&format!("ld.lil hl,{base}"));
+        self.e("add.lil hl,de");
         Ok(ty)
     }
 
@@ -2106,7 +2114,8 @@ impl Gen {
                 self.e(&format!("jp c,{exit}"));
             }
             self.e(&format!("ld hl,({ivar})"));
-            self.e(&format!("add hl,{}", mask(step_v, ty)));
+            self.e(&format!("ld de,{}", mask(step_v, ty)));
+            self.e("add hl,de");
             self.e(&format!("ld ({ivar}),hl"));
         }
         self.e(&format!("jp {top}"));
@@ -2141,7 +2150,7 @@ impl Gen {
                 if Self::is_hw(e, "nextreg") || Self::is_hw(e, "port") {
                     return Err(Diag::new(e.pos, "`nextreg[...]` and `port[...]` are ZX Spectrum Next hardware: not available on the Agon"));
                 }
-                if Self::is_hw(e, "memory") || Self::is_hw(e, "nextreg") || Self::is_hw(e, "port") {
+                if Self::is_hw(e, "memory") {
                     return Ok(Obj::new(Lay::Prim(Ty::Byte), None));
                 }
                 let o = self.obj_of(b)?;
@@ -2231,7 +2240,11 @@ impl Gen {
                     self.e("inc hl");
                 }
             }
-            _ => self.e(&format!("add hl,{n}")),
+            _ => {
+                // (DE is free: every caller has its values on the stack)
+                self.e(&format!("ld de,{n}"));
+                self.e("add hl,de");
+            }
         }
     }
 
@@ -2330,20 +2343,24 @@ impl Gen {
                     self.add_hl_const(k * esz as i64);
                 } else if let Some(bs) = self.static_addr(b)? {
                     if esz == 1 && self.natural(i)? == Some(Ty::Byte) {
-                        // Z80N ADD HL,A
                         self.gen_expr(i, Ty::Byte)?;
+                        self.e("ld e,a");
+                        self.e("ld d,0");
                         self.e(&format!("ld hl,{bs}"));
-                        self.e("add hl,a");
+                        self.e("add hl,de");
                     } else {
                         self.scaled_index(i, esz)?;
-                        self.e(&format!("add hl,{bs}"));
+                        self.e(&format!("ld de,{bs}"));
+                        self.e("add hl,de");
                     }
                 } else if let Some(iv) = self.simple_byte(i)? {
                     // a byte variable or constant as the index: base first
                     self.place_hl(b)?;
                     self.e(&format!("ld a,{iv}"));
                     if esz == 1 {
-                        self.e("add hl,a");
+                        self.e("ld e,a");
+                        self.e("ld d,0");
+                        self.e("add hl,de");
                     } else if esz < 256 {
                         self.e("ld d,a");
                         self.e(&format!("ld e,{esz}"));
@@ -2381,41 +2398,8 @@ impl Gen {
         Ok(())
     }
 
-    /// BC = 16-bit port number (clobbers A, HL).
-    fn port_addr(&mut self, idx: &Expr) -> R<()> {
-        match self.const_eval(idx) {
-            Some(p) if (0..=0xFFFF).contains(&p) => self.e(&format!("ld bc,{p}")),
-            Some(_) => return Err(Diag::new(idx.pos, "port number must be 0..65535")),
-            None => {
-                self.gen_expr(idx, Ty::Word)?;
-                self.e("ld b,h");
-                self.e("ld c,l");
-            }
-        }
-        Ok(())
-    }
-
     /// Load a primitive storage expression into A/HL; returns its type.
     fn load_obj(&mut self, e: &Expr) -> R<Ty> {
-        if let ExprKind::Index(_, idx) = &e.kind {
-            if Self::is_hw(e, "nextreg") {
-                match self.const_eval(idx) {
-                    Some(r) if (0..=255).contains(&r) => self.e(&format!("ld a,{r}")),
-                    Some(_) => return Err(Diag::new(idx.pos, "NextReg number must be 0..255")),
-                    None => self.gen_expr(idx, Ty::Byte)?,
-                }
-                self.e("ld bc,$243B");
-                self.e("out (c),a");
-                self.e("inc b");
-                self.e("in a,(c)");
-                return Ok(Ty::Byte);
-            }
-            if Self::is_hw(e, "port") {
-                self.port_addr(idx)?;
-                self.e("in a,(c)");
-                return Ok(Ty::Byte);
-            }
-        }
         let Obj { lay: Lay::Prim(ty), len: None, .. } = self.obj_of(e)? else {
             return Err(Diag::new(e.pos, "not a simple value"));
         };
@@ -2455,25 +2439,6 @@ impl Gen {
     }
 
     fn assign(&mut self, target: &Expr, value: &Expr) -> R<()> {
-        if Self::is_hw(target, "nextreg") {
-            let ExprKind::Index(_, idx) = &target.kind else { unreachable!() };
-            return self.nextreg_write(idx, value);
-        }
-        if Self::is_hw(target, "port") {
-            let ExprKind::Index(_, idx) = &target.kind else { unreachable!() };
-            self.gen_expr(value, Ty::Byte)?;
-            if self.const_eval(idx).is_some() {
-                self.e("ld e,a");
-                self.port_addr(idx)?;
-                self.e("out (c),e");
-            } else {
-                self.e("push af");
-                self.port_addr(idx)?;
-                self.e("pop af");
-                self.e("out (c),a");
-            }
-            return Ok(());
-        }
         let obj = self.obj_of(target)?;
         if obj.len.is_some() {
             return Err(Diag::new(target.pos, "cannot assign to a whole array"));
@@ -2787,10 +2752,15 @@ impl Gen {
         let (_, rfd) = self.field(rb, rf, r.pos)?;
         self.place_hl(tb)?;
         // the other field into C (B: high byte, sign-extended for sbyte)
-        self.e("ld d,h");
-        self.e("ld e,l");
         if rfd.offset > 0 {
-            self.e(&format!("add de,{}", rfd.offset));
+            // DE = HL + offset
+            self.e(&format!("ld de,{}", rfd.offset));
+            self.e("ex de,hl");
+            self.e("add hl,de");
+            self.e("ex de,hl");
+        } else {
+            self.e("ld d,h");
+            self.e("ld e,l");
         }
         self.e("ld a,(de)");
         self.e("ld c,a");
@@ -2825,33 +2795,6 @@ impl Gen {
             self.e("ld (hl),a");
         }
         Ok(true)
-    }
-
-    fn nextreg_write(&mut self, reg: &Expr, value: &Expr) -> R<()> {
-        if let Some(r) = self.const_eval(reg) {
-            if !(0..=255).contains(&r) {
-                return Err(Diag::new(reg.pos, "NextReg number must be 0..255"));
-            }
-            if let Some(v) = self.const_eval(value) {
-                if !Ty::Byte.literal_fits(v) {
-                    return Err(Diag::new(value.pos, "NextReg value must fit in a byte"));
-                }
-                self.e(&format!("nextreg {r},{}", v & 0xFF));
-            } else {
-                self.gen_expr(value, Ty::Byte)?;
-                self.e(&format!("nextreg {r},a"));
-            }
-            return Ok(());
-        }
-        self.gen_expr(value, Ty::Byte)?;
-        self.e("push af");
-        self.gen_expr(reg, Ty::Byte)?;
-        self.e("ld bc,$243B");
-        self.e("out (c),a");
-        self.e("inc b");
-        self.e("pop af");
-        self.e("out (c),a");
-        Ok(())
     }
 
     // ------------------------------------------------------- loads/stores
@@ -4063,12 +4006,15 @@ impl Gen {
                         }
                         return Ok(());
                     }
+                    // (DE: the right operand's register, free here)
                     BinOp::Add => {
-                        self.e(&format!("add hl,{v}"));
+                        self.e(&format!("ld de,{v}"));
+                        self.e("add hl,de");
                         return Ok(());
                     }
                     BinOp::Sub => {
-                        self.e(&format!("add hl,{}", (-v) & 0xFFFF));
+                        self.e(&format!("ld de,{}", (-v) & 0xFFFF));
+                        self.e("add hl,de");
                         return Ok(());
                     }
                     BinOp::And | BinOp::Or | BinOp::Xor => {
@@ -4077,12 +4023,20 @@ impl Gen {
                             BinOp::Or => "or",
                             _ => "xor",
                         };
-                        self.e("ld a,h");
-                        self.e(&format!("{m} {}", v >> 8));
-                        self.e("ld h,a");
-                        self.e("ld a,l");
-                        self.e(&format!("{m} {}", v & 0xFF));
-                        self.e("ld l,a");
+                        // per byte: and 0 / or 255 set it, and 255 / or 0 /
+                        // xor 0 keep it
+                        for (r, b) in [("h", (v >> 8) & 0xFF), ("l", v & 0xFF)] {
+                            match (op, b) {
+                                (BinOp::And, 0) => self.e(&format!("ld {r},0")),
+                                (BinOp::Or, 255) => self.e(&format!("ld {r},255")),
+                                (BinOp::And, 255) | (BinOp::Or, 0) | (BinOp::Xor, 0) => {}
+                                _ => {
+                                    self.e(&format!("ld a,{r}"));
+                                    self.e(&format!("{m} {b}"));
+                                    self.e(&format!("ld {r},a"));
+                                }
+                            }
+                        }
                         return Ok(());
                     }
                     BinOp::Mul if v != 0 => {
@@ -4214,25 +4168,69 @@ impl Gen {
         }
     }
 
-    /// HL >>= n (logical), Z80N barrel shifter
+    /// HL >>= n (logical)
     fn shr_hl(&mut self, n: u32) {
-        match n {
-            0 => {}
-            1 => {
-                self.e("srl h");
-                self.e("rr l");
-            }
-            8 => {
+        self.shift_hl_const(BinOp::Shr, false, n);
+    }
+
+    /// HL shifted by a constant n (unrolled; `signed`: arithmetic right shift)
+    fn shift_hl_const(&mut self, op: BinOp, signed: bool, n: u32) {
+        let left = op == BinOp::Shl;
+        let mut n = n.min(16);
+        if n >= 8 {
+            if left {
+                self.e("ld h,l");
+                self.e("ld l,0");
+            } else {
                 self.e("ld l,h");
-                self.e("ld h,0");
+                if signed {
+                    self.e("ld a,h");
+                    self.e("rla");
+                    self.e("sbc a,a");
+                    self.e("ld h,a");
+                } else {
+                    self.e("ld h,0");
+                }
             }
-            _ => {
-                self.e("ex de,hl");
-                self.e(&format!("ld b,{n}"));
-                self.e("bsrl de,b");
-                self.e("ex de,hl");
+            n -= 8;
+            if n == 8 {
+                // (16: all of it)
+                if left {
+                    self.e("ld h,0");
+                } else {
+                    self.e("ld l,h");
+                }
+                return;
             }
         }
+        for _ in 0..n {
+            if left {
+                self.e("add hl,hl");
+            } else {
+                self.e(if signed { "sra h" } else { "srl h" });
+                self.e("rr l");
+            }
+        }
+    }
+
+    /// DE shifted by B & 31 (A, B change): a loop
+    fn shift_de_by_b(&mut self, op: BinOp, signed: bool) {
+        let done = self.new_label();
+        let top = self.new_label();
+        self.e("ld a,b");
+        self.e("and 31");
+        self.e(&format!("jr z,{done}"));
+        self.e("ld b,a");
+        self.label(&top);
+        if op == BinOp::Shl {
+            self.e("sla e");
+            self.e("rl d");
+        } else {
+            self.e(if signed { "sra d" } else { "srl d" });
+            self.e("rr e");
+        }
+        self.e(&format!("djnz {top}"));
+        self.label(&done);
     }
 
     /// `ld a,<operand>` source for a byte constant or a plain byte variable
@@ -4260,7 +4258,6 @@ impl Gen {
 
     fn gen_shift(&mut self, op: BinOp, ty: Ty, rhs: Rhs) -> R<()> {
         let left = op == BinOp::Shl;
-        let barrel = if left { "bsla" } else if ty.signed() { "bsra" } else { "bsrl" };
         match (ty.size(), rhs) {
             (1, Rhs::Imm(n)) => {
                 if n >= 8 && (left || !ty.signed()) {
@@ -4273,7 +4270,7 @@ impl Gen {
                 }
             }
             (1, Rhs::Reg) => {
-                // Z80N barrel shifter on DE, count in B
+                // on DE, count in B
                 self.e("ld e,a");
                 if ty.signed() {
                     self.e("rla");
@@ -4282,7 +4279,7 @@ impl Gen {
                 } else {
                     self.e("ld d,0");
                 }
-                self.e(&format!("{barrel} de,b"));
+                self.shift_de_by_b(op, ty.signed());
                 self.e("ld a,e");
             }
             (_, Rhs::Imm(n)) if n <= 2 => {
@@ -4296,12 +4293,10 @@ impl Gen {
                 }
             }
             (_, Rhs::Imm(n)) if n >= 16 && (left || !ty.signed()) => self.e("ld hl,0"),
-            (_, rhs) => {
-                if let Rhs::Imm(n) = rhs {
-                    self.e(&format!("ld b,{}", n.min(15)));
-                }
+            (_, Rhs::Imm(n)) => self.shift_hl_const(op, ty.signed(), n as u32),
+            (_, Rhs::Reg) => {
                 self.e("ex de,hl");
-                self.e(&format!("{barrel} de,b"));
+                self.shift_de_by_b(op, ty.signed());
                 self.e("ex de,hl");
             }
         }
@@ -4904,13 +4899,6 @@ impl Gen {
                 self.e("ld h,a");
                 return Ok(Some(Ty::SWord));
             }
-            "cpu_speed" => {
-                argc(1)?;
-                self.gen_expr(&args[0], Ty::Byte)?;
-                self.e("and 3");
-                self.e("nextreg $07,a");
-                return Ok(None);
-            }
             "random" => {
                 // random(n): 0..n-1 (n = 0: full 16-bit value)
                 argc(1)?;
@@ -4938,13 +4926,6 @@ impl Gen {
             "wait_key" => {
                 argc(0)?;
                 self.e("call rt_wait_key");
-                return Ok(None);
-            }
-            "border" => {
-                // Next: the ULA is off; the "border" is the fallback colour
-                argc(1)?;
-                self.gen_expr(&args[0], Ty::Byte)?;
-                self.e("call rt_border");
                 return Ok(None);
             }
             "plot" | "point" | "hline" => {
@@ -5105,68 +5086,6 @@ impl Gen {
                 self.e(&format!("ld d,{count}"));
                 self.e("call rt_sprite_upload");
                 return Ok(None);
-            }
-            "sample_play" | "sample_loop" => {
-                argc(1)?;
-                let label = match &args[0].kind {
-                    ExprKind::Name(n) => match self.lookup(n) {
-                        Some(Sym::Asset { label, sample: true, .. }) => label,
-                        _ => return Err(Diag::new(args[0].pos, format!("`{n}` is not a sample (`asset name = \"file.wav\"`)"))),
-                    },
-                    _ => return Err(Diag::new(args[0].pos, "expected the name of a sample asset")),
-                };
-                self.uses_samples = true;
-                self.e(&format!("ld hl,{label}"));
-                self.e(if name == "sample_loop" { "ld a,1" } else { "xor a" });
-                self.e("call rt_smp_play");
-                return Ok(None);
-            }
-            "music_play" | "music_once" => {
-                if args.is_empty() || args.len() > 2 {
-                    return Err(Diag::new(pos, format!("`{name}` takes a music asset and an optional AY chip (0-2)")));
-                }
-                let label = match &args[0].kind {
-                    ExprKind::Name(n) => match self.lookup(n) {
-                        Some(Sym::Asset { label, music: true, .. }) => label,
-                        _ => return Err(Diag::new(args[0].pos, format!("`{n}` is not music (`asset name = \"file.pt3\"`)"))),
-                    },
-                    _ => return Err(Diag::new(args[0].pos, "expected the name of a music asset")),
-                };
-                self.uses_music = true;
-                if let Some(chip) = args.get(1) {
-                    self.gen_expr(chip, Ty::Byte)?;
-                    self.e("ld d,a");
-                } else {
-                    self.e("ld d,0");
-                }
-                self.e(&format!("ld hl,{label}"));
-                self.e(if name == "music_play" { "ld a,1" } else { "xor a" });
-                self.e("call rt_mus_play");
-                return Ok(None);
-            }
-            "music_stop" => {
-                argc(0)?;
-                self.uses_music = true;
-                self.e("call rt_mus_stop");
-                return Ok(None);
-            }
-            "music_playing" => {
-                argc(0)?;
-                self.uses_music = true;
-                self.e("ld a,(rt_mus_on)");
-                return Ok(Some(Ty::Bool));
-            }
-            "sample_stop" => {
-                argc(0)?;
-                self.uses_samples = true;
-                self.e("call rt_smp_stop");
-                return Ok(None);
-            }
-            "sample_playing" => {
-                argc(0)?;
-                self.uses_samples = true;
-                self.e("ld a,(rt_smp_on)");
-                return Ok(Some(Ty::Bool));
             }
             "draw_image" => {
                 argc(3)?;
@@ -5384,7 +5303,7 @@ impl Gen {
         let by_label: HashMap<&str, usize> = self.fn_chunks.iter().enumerate().map(|(i, c)| (c.1.as_str(), i)).collect();
         let mut live = vec![false; self.fn_chunks.len()];
         let mut work: Vec<usize> = Vec::new();
-        let mut visit = |text: &str, live: &mut Vec<bool>, work: &mut Vec<usize>| {
+        let visit = |text: &str, live: &mut Vec<bool>, work: &mut Vec<usize>| {
             let b = text.as_bytes();
             let mut i = 0;
             while i < b.len() {
@@ -5541,7 +5460,7 @@ impl Gen {
             out.push_str(rt::RECURSION);
         }
         if self.uses_long {
-            out.push_str(&runtime::long_for(true));
+            out.push_str(&runtime::long());
         }
         if self.uses_notes {
             out.push_str(&notes_asm());

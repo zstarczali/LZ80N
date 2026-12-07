@@ -1,7 +1,6 @@
 -- selfhost/asset_info.lz80n - what an asset file holds, from its header
--- (included by codegen.lz80n and assets.lz80n): the size of a PNG, the
--- format of a WAV and the length of the sample made from it. The rules are
--- those of compiler/src/assets.rs.
+-- (included by codegen.lz80n and assets.lz80n): the size of a PNG. The
+-- rules are those of compiler/src/assets.rs.
 
 byte ai_fh = 255            -- the open file
 bool ai_bad = false
@@ -21,16 +20,6 @@ function ai_rd() -> byte
         return 0
     end
     return byte(c)
-end
-
-function ai_rd16() -> word
-    word lo = ai_rd()
-    return lo | word(ai_rd()) << 8
-end
-
-function ai_rd32() -> long
-    long lo = ai_rd16()
-    return lo | long(ai_rd16()) << 16
 end
 
 function ai_rd16be() -> word
@@ -95,94 +84,5 @@ function png_header() -> bool
     end
     ai_wid = word(w)
     ai_hgt = word(h)
-    return true
-end
-
--- ---- WAV: the fmt and data chunks; the sample made from them
-
-word ai_fmt = 0
-word ai_chans = 0
-word ai_bits = 0
-long ai_rate = 0
-long ai_doff = 0            -- the PCM data in the file
-long ai_dlen = 0
-long ai_mono = 0            -- mono frames
-byte ai_presc = 0           -- DMA prescaler (875 kHz / rate)
-long ai_len = 0             -- bytes of the sample
-bool ai_resample = false    -- to 15.6 kHz
-
-function wav_header() -> bool
-    byte id[4]
-    for i = 0, 3 do id[i] = ai_rd() end
-    ai_rd32()
-    byte w0 = ai_rd()
-    byte w1 = ai_rd()
-    byte w2 = ai_rd()
-    byte w3 = ai_rd()
-    if id[0] ~= 'R' or id[1] ~= 'I' or id[2] ~= 'F' or id[3] ~= 'F' or w0 ~= 'W' or w1 ~= 'A' or w2 ~= 'V' or w3 ~= 'E' then
-        ai_fail("not a .wav file")
-        return false
-    end
-    long size = file_size(ai_fh)
-    long o = 12
-    bool got_fmt = false
-    bool got_data = false
-    while o + 8 <= size and not ai_bad do
-        file_seek(ai_fh, o)
-        for i = 0, 3 do id[i] = ai_rd() end
-        long csz = ai_rd32()
-        long body = csz
-        if o + 8 + body > size then body = size - o - 8 end
-        if id[0] == 'f' and id[1] == 'm' and id[2] == 't' and id[3] == ' ' and body >= 16 then
-            ai_fmt = ai_rd16()
-            ai_chans = ai_rd16()
-            ai_rate = ai_rd32()
-            ai_rd32()
-            ai_rd16()
-            ai_bits = ai_rd16()
-            got_fmt = true
-        elseif id[0] == 'd' and id[1] == 'a' and id[2] == 't' and id[3] == 'a' then
-            ai_doff = o + 8
-            ai_dlen = body
-            got_data = true
-        end
-        o += 8 + csz + (csz & 1)
-    end
-    if ai_bad then return false end
-    if not got_fmt then
-        ai_fail("no `fmt ` chunk")
-        return false
-    end
-    if not got_data then
-        ai_fail("no `data` chunk")
-        return false
-    end
-    if ai_fmt ~= 1 or (ai_bits ~= 8 and ai_bits ~= 16) or ai_chans == 0 then
-        ai_fail("only uncompressed 8 or 16 bit PCM is supported")
-        return false
-    end
-    ai_mono = ai_dlen / long(ai_chans * (ai_bits / 8))
-    if ai_mono == 0 then
-        ai_fail("the sample is empty")
-        return false
-    end
-    if ai_rate >= 4000 and ai_rate <= 31250 then
-        ai_presc = byte((875000 + ai_rate / 2) / ai_rate)
-        ai_len = ai_mono
-        ai_resample = false
-    else
-        if ai_rate == 0 then
-            ai_fail("the sample rate is 0")
-            return false
-        end
-        ai_presc = 56
-        ai_len = ai_mono / ai_rate * 15625 + ai_mono % ai_rate * 15625 / ai_rate
-        if ai_len < 1 then ai_len = 1 end
-        ai_resample = true
-    end
-    if ai_len >= 16777216 then
-        ai_fail("the sample is longer than 16 MB")
-        return false
-    end
     return true
 end

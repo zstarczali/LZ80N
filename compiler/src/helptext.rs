@@ -383,7 +383,7 @@ pub fn for_the_next(md: &str) -> String {
     let mut out: Vec<String> = vec![];
     let mut block: Vec<&str> = vec![];
     let mut intro_done = false;
-    let mut flush = |block: &mut Vec<&str>, out: &mut Vec<String>, intro_done: &mut bool| {
+    let flush = |block: &mut Vec<&str>, out: &mut Vec<String>, intro_done: &mut bool| {
         if block.is_empty() {
             return;
         }

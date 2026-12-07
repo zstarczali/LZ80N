@@ -2,7 +2,6 @@
 //! built-in Agon (agon_emu) and print what they should.
 
 use crate::agon_emu::{Agon, Mos};
-use crate::codegen::Target;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -11,7 +10,7 @@ fn examples() -> PathBuf {
 }
 
 fn compile(src: &str) -> Result<String, Vec<crate::diag::Diag>> {
-    crate::compile_for(src, None, "t.bin", true, &examples())
+    crate::compile_for(src, None, true, &examples())
 }
 
 fn ok(src: &str) -> String {
@@ -113,7 +112,7 @@ fn include_compile(name: &str, files: &[(&str, &str)]) -> (PathBuf, Result<Strin
     }
     let main = dir.join("main.lz80n");
     let src = std::fs::read_to_string(&main).unwrap();
-    let r = crate::compile_for(&src, Some(&main), "t.bin", true, &dir);
+    let r = crate::compile_for(&src, Some(&main), true, &dir);
     (dir, r)
 }
 
@@ -1127,6 +1126,115 @@ print(s, seen)
     expect("r_far_irq", src, "20000 9\n");
 }
 
+/// 32-bit multiplication and division in the frame handler while the main
+/// program multiplies and divides: their work areas are on the stack.
+#[test]
+fn long_math_survives_interrupts() {
+    let src = r#"
+long q = 0
+interrupt frame
+    long t = 123457
+    q = t * 77 / 3
+end
+long bad = 0
+long i = 1
+while i < 6000 do
+    long x = i * 65599
+    if x / 65599 ~= i or x % 7 ~= (i * 65599) % 7 then bad += 1 end
+    i += 1
+end
+print(bad, q, frames() > 0)
+"#;
+    expect("r_long_irq", src, "0 3168729 true\n");
+}
+
+/// 32-bit division and remainder against Rust (truncated division, the
+/// remainder takes the dividend's sign), across the 16-bit divisor fast path
+/// and the general one.
+#[test]
+fn long_division_matches_rust() {
+    let mut pairs: Vec<(i32, i32)> = vec![
+        (7, 3), (-7, 3), (7, -3), (-7, -3), (0, 5), (65535, 65535), (65536, 65535), (65535, 65536),
+        (2147483647, 1), (2147483647, 65535), (2147483647, 65536), (-2147483647, 7), (123456789, 10),
+        (-123456789, 100), (99999, 99999), (1, 65535), (1000000, 3), (65534, 65535), (16777215, 255),
+        (16777216, 256), (1 << 30, 1 << 15), (1 << 30, (1 << 16) + 1), (-(1 << 30), 12345), (1234567, 2147483647),
+    ];
+    let mut x: u32 = 12345;
+    for _ in 0..40 {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        let a = (x as i32) >> (x % 9);
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        let b = ((x as i32) >> (x % 31)).max(1) * if x & 1 == 0 { 1 } else { -1 };
+        pairs.push((a, b));
+    }
+    let mut src = String::new();
+    let mut want = String::new();
+    for (a, b) in &pairs {
+        src.push_str(&format!("a = {a}\nb = {b}\nprint(a / b, a % b)\n"));
+        want.push_str(&format!("{} {}\n", a.wrapping_div(*b), a.wrapping_rem(*b)));
+    }
+    expect("r_ldiv", &format!("long a = 0\nlong b = 0\n{src}"), &want);
+}
+
+/// Shifts of every width and signedness, by constants and by variables,
+/// against Rust.
+#[test]
+fn shifts_match_rust() {
+    let mut src = String::from("byte n = 0\nword w = 0\nsword sw = 0\nbyte b = 0\nsbyte sb = 0\n");
+    let mut want = String::new();
+    for &(wv, swv, bv, sbv) in &[(0xB5A3u16, -12345i16, 0xC9u8, -77i8), (1, 1, 1, 1), (0xFFFF, -1, 0xFF, -1), (0x8000, 32767, 0x80, 127)] {
+        src.push_str(&format!("w = {wv}\nsw = {swv}\nb = {bv}\nsb = {sbv}\n"));
+        for n in [0u32, 1, 2, 3, 5, 7, 8, 9, 12, 15, 16, 20] {
+            src.push_str(&format!(
+                "n = {n}\nprint(w << {n}, w >> {n}, sw >> {n}, w << n, w >> n, sw >> n, b >> {n}, sb >> {n}, b << n, b >> n, sb >> n)\n"
+            ));
+            let sh = |v: u16, l: bool| if n >= 16 { 0 } else if l { v << n } else { v >> n };
+            let ssh = |v: i16| v >> n.min(15);
+            let bsh = |v: u8, l: bool| if n >= 8 { 0 } else if l { v << n } else { v >> n };
+            let sbsh = |v: i8| v >> n.min(7);
+            want.push_str(&format!(
+                "{} {} {} {} {} {} {} {} {} {} {}\n",
+                sh(wv, true), sh(wv, false), ssh(swv), sh(wv, true), sh(wv, false), ssh(swv),
+                bsh(bv, false), sbsh(sbv), bsh(bv, true), bsh(bv, false), sbsh(sbv)
+            ));
+        }
+    }
+    expect("r_shifts", &src, &want);
+}
+
+/// 32-bit multiplication against Rust (the low 32 bits), across the fast
+/// path for factors below 65536 and the general one.
+#[test]
+fn long_multiplication_matches_rust() {
+    let mut pairs: Vec<(i32, i32)> = vec![
+        (0, 0), (1, 65535), (65535, 65535), (65535, 65536), (65536, 65535), (255, 257), (256, 256), (-1, 65535),
+        (12345, 54321), (40000, 50000), (-40000, 50000), (65535, -1), (2147483647, 2), (-2147483647, -3), (100000, 100000),
+    ];
+    let mut x: u32 = 99991;
+    for _ in 0..40 {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        let a = (x as i32) >> (x % 24);
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        let b = if x & 1 == 0 { (x & 0xFFFF) as i32 } else { (x as i32) >> (x % 20) };
+        pairs.push((a, b));
+    }
+    let mut src = String::from("long a = 0\nlong b = 0\n");
+    let mut want = String::new();
+    for (a, b) in &pairs {
+        src.push_str(&format!("a = {a}\nb = {b}\nprint(a * b)\n"));
+        want.push_str(&format!("{}\n", a.wrapping_mul(*b)));
+    }
+    expect("r_lmul", &src, &want);
+}
+
 #[test]
 fn far_array_errors() {
     assert!(err("far byte a[10]\nprint(addr(a[1]))").contains("only be read or assigned"));
@@ -2050,7 +2158,7 @@ fn include_assets_relative_to_their_file() {
     std::fs::write(dir.join("main.lz80n"), "include \"gfx/pictures.lz80n\"\nlayer2_visible(true)\ndraw_image(badge, 10, 10)\n").unwrap();
     let main = dir.join("main.lz80n");
     let src = std::fs::read_to_string(&main).unwrap();
-    let r = crate::compile_for(&src, Some(&main), "t.bin", true, &dir);
+    let r = crate::compile_for(&src, Some(&main), true, &dir);
     assert!(r.is_ok(), "{:?}", r.err().map(|e| e.iter().map(|d| d.to_string()).collect::<Vec<_>>()));
 }
 

@@ -70,7 +70,6 @@ const LB_ROWS = 14          -- log rows 9..22
 const LS_ROW = 59   -- the status line
 const LB_TEXT = 64          -- characters of a log row
 -- colour pairs (attribute = pair * 2)
-const LA_GUT = 98
 const LA_MENU = 100
 const LA_TITLE = 102
 const LA_STATUS = 104
@@ -245,23 +244,6 @@ function ltext(byte r, byte c, string t, byte a)
         lvdu(asc(t, j))
         j += 1
     end
-end
-
--- (the IDE's screen is not kept on the Agon)
-function log_ide_screen() -> bool
-    return false
-end
-
-function log_mouse()
-    if not file_exists("ide.ptr") then return end
-    byte h = file_open("ide.ptr", FILE_READ)
-    if h == FILE_ERROR then return end
-    word n = file_read(h, addr(ms_buf), 5)
-    file_close(h)
-    if n < 5 or ms_buf[0] == 0 then return end
-    ms_x = word(ms_buf[1]) | word(ms_buf[2]) << 8
-    ms_y = word(ms_buf[3]) | word(ms_buf[4]) << 8
-    -- (the Agon's VDP draws the mouse pointer itself)
 end
 
 -- the program's name behind the window (no IDE screen)

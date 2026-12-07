@@ -13,7 +13,6 @@ mod lexer;
 mod parser;
 mod peephole;
 mod prelude;
-mod pt3;
 mod runtime;
 mod runtime_agon;
 
@@ -22,12 +21,12 @@ use std::process::ExitCode;
 
 pub use helptext::help_text;
 
-/// Compile a program for the Agon: its assembly (a MOS executable named
-/// `bin_name` when assembled). `main`: the path of the main source file (so
+/// Compile a program for the Agon: its assembly (a MOS executable when
+/// assembled). `main`: the path of the main source file (so
 /// including it again is recognised); errors in included files carry their
 /// file name.
-pub fn compile_for(src: &str, main: Option<&Path>, bin_name: &str, optimize: bool, base_dir: &Path) -> Result<String, Vec<diag::Diag>> {
-    let sources = include::expand(src, main, base_dir, "agon").map_err(|d| vec![d])?;
+pub fn compile_for(src: &str, main: Option<&Path>, optimize: bool, base_dir: &Path) -> Result<String, Vec<diag::Diag>> {
+    let sources = include::expand(src, main, base_dir).map_err(|d| vec![d])?;
     let files = sources.files.clone();
     let name_files = |errs: Vec<diag::Diag>| -> Vec<diag::Diag> {
         errs.into_iter()
@@ -67,7 +66,6 @@ pub fn compile_for(src: &str, main: Option<&Path>, bin_name: &str, optimize: boo
         }
     }
     let opts = codegen::Options {
-        nex_name: bin_name.to_string(),
         optimize,
         base_dir: base_dir.to_path_buf(),
         file_dirs: sources.dirs,
@@ -182,7 +180,7 @@ pub fn selfhost_support_files_agon() -> Vec<(String, Vec<u8>)> {
         ("lib/rt_snd.asm".into(), text(rt::SND)),
         ("lib/rt_irq.asm".into(), text(rt::IRQ)),
         ("lib/rt_rec.asm".into(), text(rt::RECURSION)),
-        ("lib/rt_long.asm".into(), runtime::long_for(true).into_bytes()),
+        ("lib/rt_long.asm".into(), runtime::long().into_bytes()),
         ("lib/rt_notes.asm".into(), codegen::notes_asm().into_bytes()),
         ("lib/rt_trig.asm".into(), codegen::trig_asm().into_bytes()),
         ("lib/rt_data.asm".into(), text(rt::DATA)),
@@ -291,7 +289,7 @@ pub fn export_selfhost_agon(dir: &Path) -> Result<Vec<Built>, String> {
         let src = SELFHOST_SOURCES.iter().find(|(n, _)| *n == file).unwrap().1;
         let bin_name = format!("{stage}.bin");
         let src_dir = dir.join("src");
-        let asm = compile_for(src, Some(&src_dir.join(&file)), &bin_name, true, &src_dir)
+        let asm = compile_for(src, Some(&src_dir.join(&file)), true, &src_dir)
             .map_err(|errs| errs.iter().map(|d| format!("{file}:{d}")).collect::<Vec<_>>().join("\n"))?;
         let out = asm::assemble(&asm, dir).map_err(|e| format!("{file}: {}", e[0]))?;
         let bin = out.bin.ok_or("no DEVICE AGON image")?;
@@ -464,8 +462,7 @@ fn main() -> ExitCode {
         return assemble_builtin(&src, &input, &bin, &base_dir, sym);
     }
     let asm_path = bin.with_extension("asm");
-    let bin_file = bin.file_name().unwrap().to_string_lossy().to_string();
-    let asm = match compile_for(&src, Some(&input), &bin_file, optimize, &base_dir) {
+    let asm = match compile_for(&src, Some(&input), optimize, &base_dir) {
         Ok(a) => a,
         Err(errs) => {
             for d in &errs {
@@ -490,7 +487,7 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests_agon;
+mod tests_build;
 
 #[cfg(test)]
 mod agon_emu;

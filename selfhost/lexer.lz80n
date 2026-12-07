@@ -731,20 +731,7 @@ function lex_module(string name) -> bool
     return lex_file(name)
 end
 
--- `{target}` at text[i]?
-function is_target_at(word i) -> bool
-    if i + 8 > tlen then return false end
-    string w = "{target}"
-    byte k = 0
-    while k < 8 do
-        if text[i + k] ~= asc(w, k) then return false end
-        k += 1
-    end
-    return true
-end
-
--- `include "path"` (the keyword is read): lex that file here, once;
--- `{target}` in the path is the target's name (next / agon)
+-- `include "path"` (the keyword is read): lex that file here, once
 function include_file(word l, word c)
     skip_ws_and_comments()
     if c0 ~= '"' then
@@ -760,14 +747,8 @@ function include_file(word l, word c)
     word i = 0
     if tlen > 0 and text[0] == '/' then path = "" end
     while i < tlen and len(path) < 64 do
-        -- `{target}`: the target's name
-        if is_target_at(i) then
-            path = path .. "agon"
-            i += 8
-        else
-            path = path .. chr(text[i])
-            i += 1
-        end
+        path = path .. chr(text[i])
+        i += 1
     end
     byte k = 0
     while k < nincluded do

@@ -1,12 +1,11 @@
 -- selfhost/codegen.lz80n - the LZ80N code generator, written in LZ80N
 --
 -- Reads tokens.bin (lexer.lz80n), parses it (parser_core.lz80n) and writes
--- the Z80N assembly of the program to out.asm, ready for asm.lz80n. The
--- runtime library comes from files on the SD card - the texts of
--- compiler/src/runtime.rs and font.rs: rt_start.asm (startup code),
--- rt_lib.asm (runtime routines), rt_long.asm (32-bit routines),
--- rt_banked.asm (banked calls), rt_font.asm (text font). On an error
--- codegen.err holds `error LINE:COL message`.
+-- the eZ80 ADL assembly of the program to out.asm, ready for asm.lz80n.
+-- The runtime library comes from files on the SD card (lib/, written by
+-- `lz80nc --export-selfhost`): rt_start.asm (startup code), rt_lib.asm
+-- (runtime routines), rt_long.asm (32-bit routines) and the optional
+-- parts. On an error codegen.err holds `error LINE:COL message`.
 --
 -- It is not a copy of compiler/src/codegen.rs: it makes simpler code (no
 -- optimisation), but the same labels (g_ p_ l_ f_ s_), the same calling
@@ -20,18 +19,9 @@
 -- the destination's. A 1-byte result is kept extended in HL (H = 0, or the
 -- sign of L).
 --
--- Supported: bool, byte, sbyte, word, sword, long, string; constants;
--- globals, locals, parameters; one-dimensional arrays, far arrays; all
--- integer operators, `..`, string comparisons; casts; if, while, for,
--- break, return; functions and recursion; print, write, len, asc, chr, str,
--- addr, memory[], port[], nextreg[], asm, the built-ins of the second
--- graphics layer (pixels, horizontal lines, clear, flip, mode, size), abs min
--- max, vsync pause cls at ink border key kempston any_key wait_key frames
--- random seed; code banking (functions move into 8K pages when the
--- resident area would overflow). Not yet: fixed, fixed16, structs, classes,
--- multi-dimensional arrays, assets, interrupts, functions returning
--- strings, the other built-in functions; the standard modules that need
--- classes (the hardware-object module) or other missing parts.
+-- Supported: the whole language of codegen.rs (types, arrays, far arrays,
+-- structs and classes, fixed point, strings, assets, interrupts, the
+-- built-in functions and the standard modules).
 --
 -- Recursion: parameters and locals have fixed addresses (static frames, as
 -- in codegen.rs). A call that can lead back to the calling function (found
@@ -45,14 +35,9 @@ include "buildlog.lz80n"
 -- ---------------------------------------------------------------- output
 
 byte outh                   -- out.asm
-byte bankh                  -- bank.asm (banked functions)
 byte cur_h                  -- where ob() writes
 byte obuf[256]
 word olen = 0
-word lines_out = 0          -- newlines written
-long cost_out = 0           -- estimated bytes of the instructions written
-byte lcur[40]               -- the start of the line being written
-byte lcn = 0
 
 function flush()
     if olen > 0 then
@@ -69,160 +54,13 @@ end
 function ob(byte b)
     obuf[olen] = b
     olen += 1
-    if b == 10 then
-        lines_out += 1
-        cost_out += line_cost()
-        lcn = 0
-    elseif lcn < 40 then
-        lcur[lcn] = b
-        lcn += 1
-    end
     if olen == 256 then flush() end
 end
 
 -- does the line start (after its 4 spaces) with s?
-byte lis_r = 0
-function lis(string s) -> bool
-    -- (in assembly: it runs for every line of the output)
-    asm
-        ld hl,(p_lis_s)
-        ld b,(hl)
-        inc hl
-        ld a,(g_lcn)
-        sub 4
-        jr c,.no
-        cp b
-        jr c,.no
-        ld de,g_lcur+4
-        ld a,b
-        or a
-        jr z,.yes
-.l:
-        ld a,(de)
-        cp (hl)
-        jr nz,.no
-        inc hl
-        inc de
-        djnz .l
-.yes:
-        ld a,1
-        jr .end
-.no:
-        xor a
-.end:
-        ld (g_lis_r),a
-    end
-    return lis_r ~= 0
-end
-
--- is character i of the line one of a b c d e h l (a register)?
-function lreg(byte i) -> bool
-    if i >= lcn then return false end
-    byte c = lcur[i]
-    return c == 'a' or c == 'b' or c == 'c' or c == 'd' or c == 'e' or c == 'h' or c == 'l'
-end
-
--- does the line contain c?
-function lhas(byte c) -> bool
-    asm
-        ld a,(g_lcn)
-        or a
-        jr z,.no
-        ld b,a
-        ld hl,g_lcur
-        ld a,(p_lhas_c)
-.l:
-        cp (hl)
-        jr z,.yes
-        inc hl
-        djnz .l
-.no:
-        xor a
-        jr .end
-.yes:
-        ld a,1
-.end:
-        ld (g_lis_r),a
-    end
-    return lis_r ~= 0
-end
-
--- estimated bytes of the instruction in lcur (0 for labels and comments)
-function line_cost() -> byte
-    if lcn < 5 or lcur[0] ~= ' ' then return 0 end
-    byte i = 0
-    while i < lcn and (lcur[i] == ' ' or lcur[i] == 9) do i += 1 end
-    if i >= lcn or lcur[i] == ';' then return 0 end
-    -- (the first letter first: lis copies its string)
-    byte c0 = lcur[4]
-    if (c0 == 'l' and lis("ld ")) then
-        if lhas('x') or lhas('y') then return 4 end         -- ix / iy
-        if (c0 == 'l' and lis("ld (hl)")) or (c0 == 'l' and lis("ld a,(hl)")) or (c0 == 'l' and lis("ld a,(de)")) or (c0 == 'l' and lis("ld a,(bc)")) or (c0 == 'l' and lis("ld (de)")) or (c0 == 'l' and lis("ld (bc)")) then return 1 end
-        if (c0 == 'l' and lis("ld e,(hl)")) or (c0 == 'l' and lis("ld d,(hl)")) or (c0 == 'l' and lis("ld h,(hl)")) or (c0 == 'l' and lis("ld l,(hl)")) then return 1 end
-        if (c0 == 'l' and lis("ld de,(")) or (c0 == 'l' and lis("ld bc,(")) or (c0 == 'l' and lis("ld sp,(")) then return 4 end
-        if lhas('(') then
-            if (c0 == 'l' and lis("ld (")) and (lcur[lcn - 2] == 'd' or lcur[lcn - 2] == 'b' or lcur[lcn - 2] == 's') then return 4 end
-            return 3
-        end
-        if (c0 == 'l' and lis("ld hl,")) or (c0 == 'l' and lis("ld de,")) or (c0 == 'l' and lis("ld bc,")) or (c0 == 'l' and lis("ld sp,")) then
-            if (c0 == 'l' and lis("ld sp,hl")) then return 1 end
-            return 3
-        end
-        -- ld r,r' or ld r,n
-        if lcn == 10 and lreg(7) and lreg(9) then return 1 end
-        if (c0 == 'l' and lis("ld a,i")) or (c0 == 'l' and lis("ld i,a")) then return 2 end
-        return 2
-    end
-    if (c0 == 'c' and lis("call ")) or (c0 == 'j' and lis("jp ")) then
-        if (c0 == 'j' and lis("jp (")) then return 1 end
-        return 3
-    end
-    if (c0 == 'j' and lis("jr ")) or (c0 == 'd' and lis("djnz ")) then return 2 end
-    if (c0 == 'a' and lis("add hl,")) or (c0 == 'a' and lis("add a,")) then
-        if (c0 == 'a' and lis("add a,")) and not lreg(10) then return 2 end
-        return 1
-    end
-    if (c0 == 's' and lis("sbc hl")) or (c0 == 'a' and lis("adc hl")) or (c0 == 'l' and lis("ldir")) or (c0 == 'l' and lis("lddr")) or (c0 == 'l' and lis("ldi")) or (c0 == 'n' and lis("neg")) or (c0 == 'r' and lis("reti")) or (c0 == 'i' and lis("im ")) or (c0 == 'm' and lis("mul")) then return 2 end
-    if (c0 == 's' and lis("sra")) or (c0 == 's' and lis("srl")) or (c0 == 's' and lis("sla")) or (c0 == 'r' and lis("rr ")) or (c0 == 'r' and lis("rl ")) or (c0 == 'r' and lis("rlc ")) or (c0 == 'r' and lis("rrc ")) or (c0 == 'b' and lis("bit ")) or (c0 == 's' and lis("set ")) or (c0 == 'r' and lis("res ")) then return 2 end
-    if (c0 == 'n' and lis("nextreg")) then return 4 end
-    if (c0 == 'a' and lis("and ")) or (c0 == 'o' and lis("or ")) or (c0 == 'x' and lis("xor ")) or (c0 == 'c' and lis("cp ")) or (c0 == 's' and lis("sub ")) or (c0 == 's' and lis("sbc a,")) then
-        -- a register (or (hl)) operand is one byte
-        byte j = lcn - 1
-        if lreg(j) and (lcur[j - 1] == ' ' or lcur[j - 1] == ',') then return 1 end
-        if lcur[j] == ')' then return 1 end
-        return 2
-    end
-    if (c0 == 'o' and lis("out (")) or (c0 == 'i' and lis("in a,(")) then
-        if lhas('c') and (c0 == 'o' and lis("out (c)")) then return 2 end
-        if (c0 == 'i' and lis("in a,(c)")) then return 2 end
-        return 2
-    end
-    if (c0 == 'd' and lis("db ")) or (c0 == 'd' and lis("dw ")) or (c0 == 'd' and lis("dd ")) then
-        -- the line may be longer than lcur: a rough count
-        byte n = 1
-        byte k = 0
-        while k < lcn do
-            if lcur[k] == ',' then n += 1 end
-            k += 1
-        end
-        if lcn == 40 then n = n * 2 + 8 end
-        if (c0 == 'd' and lis("dw ")) then return n * 2 end
-        if (c0 == 'd' and lis("dd ")) then return n * 4 end
-        return n
-    end
-    if (c0 == 'd' and lis("ds ")) then return 64 end
-    if (c0 == 'r' and lis("rst")) or (c0 == 'p' and lis("push")) or (c0 == 'p' and lis("pop")) or (c0 == 'e' and lis("ex ")) or (c0 == 'e' and lis("exx")) or (c0 == 'i' and lis("inc")) or
-            (c0 == 'd' and lis("dec")) or (c0 == 'r' and lis("ret")) or (c0 == 'r' and lis("rla")) or (c0 == 'r' and lis("rra")) or (c0 == 'r' and lis("rlca")) or (c0 == 'r' and lis("rrca")) or
-            (c0 == 'c' and lis("cpl")) or (c0 == 's' and lis("scf")) or (c0 == 'c' and lis("ccf")) or (c0 == 'd' and lis("di")) or (c0 == 'e' and lis("ei")) or (c0 == 'h' and lis("halt")) or
-            (c0 == 'n' and lis("nop")) then return 1 end
-    return 4
-end
-
--- ob for each character of s: the characters up to a newline (or a full
--- obuf) are copied into obuf and lcur in assembly
+-- ob for each character of s: copied into obuf in assembly
 word os_src = 0
 byte os_n = 0
-byte os_stop = 0            -- 1: a newline was copied, 2: obuf is full
 function os(string s)
     asm
         ld hl,(p_os_s)
@@ -234,15 +72,12 @@ function os(string s)
     os_run()
 end
 
--- the os_n characters at os_src into the output (they may be in a far
--- page at $2000: nothing here maps another page there)
+-- the os_n characters at os_src into the output
 function os_run()
     while os_n > 0 do
         asm
             ld a,(g_os_n)
             ld b,a
-            ld a,(g_lcn)
-            ld c,a
             ld hl,(g_olen)
             ld de,g_obuf
             add hl,de
@@ -257,52 +92,21 @@ function os_run()
             dec b
             ld (de),a
             inc de
-            cp 10
-            jr z,.nl
             push hl
-            ld l,a
-            ld a,c
-            cp 40
-            jr nc,.nolc
-            push de
-            ld e,c
-            ld d,0
-            ld a,l
-            ld hl,g_lcur
-            add hl,de
-            ld (hl),a
-            pop de
-            inc c
-.nolc:
             ld hl,g_obuf+256
             or a
             sbc hl,de
             pop hl
             jr nz,.l
-            ld a,2
-            jr .stop
-.nl:
-            ld a,1
-            jr .stop
 .done:
-            xor a
-.stop:
-            ld (g_os_stop),a
             ld (g_os_src),hl
             ld a,b
             ld (g_os_n),a
-            ld a,c
-            ld (g_lcn),a
             ex de,hl
             ld de,g_obuf
             or a
             sbc hl,de
             ld (g_olen),hl
-        end
-        if os_stop == 1 then
-            lines_out += 1
-            cost_out += line_cost()
-            lcn = 0
         end
         if olen == 256 then flush() end
     end
@@ -344,7 +148,7 @@ function ocopy(string name)
         end
         return
     end
-    -- in blocks, past ob (the sizes were counted when it was written)
+    -- in blocks, past ob
     flush()
     while true do
         word got = file_read(h, addr(obuf), 256)
@@ -352,7 +156,6 @@ function ocopy(string name)
         file_write(cur_h, addr(obuf), got)
     end
     file_close(h)
-    lcn = 0
 end
 
 -- ---------------------------------------------------------------- errors
@@ -469,10 +272,8 @@ const B_ST_PARENT = 0
 const B_FD_TY = 200
 const B_FD_HASDEF = 2200
 const B_AS_KIND = 4200
-const B_AS_PAGE = 4264
 const B_AS_NP = 4328
 const B_AS_RPP = 4392
-const B_AS_PRESC = 4456
 const B_PASSET = 4520
 const W_DIMS = 11448        -- dimension records: 3 inner sizes each (record 1 ..)
 const B_FD_DIM = 4776       -- fields: dimension record
@@ -572,12 +373,10 @@ far noinit byte sdim[MAXSY]         -- arrays of more dimensions: the record of 
 far noinit byte sdead[MAXSY]        -- out of scope
 far noinit byte snp[MAXSY]          -- functions: number of parameters
 far noinit byte spage[MAXSY]        -- far arrays: first 8K page (0 = not far)
-far noinit byte sbank[MAXSY]        -- functions: code page (0 = resident)
 far noinit byte sstruct[MAXSY]      -- methods: struct number + 1 (0 = a plain function)
 far noinit word snext[MAXSY]        -- the previous symbol with the same name hash
 far word shead[1024]        -- name hash -> the newest symbol
 word nsy = 0
-long resident_used = 0      -- estimated bytes of code and data so far (resident)
 word nlocal = 0             -- numbers for local labels
 word cur_fn = 0             -- function being compiled (0 = main program)
 
@@ -638,7 +437,6 @@ function sym_clear(word s)
     sv2[s] = 0
     snp[s] = 0
     spage[s] = 0
-    sbank[s] = 0
     sstruct[s] = 0
     snext[s] = 0
 end
@@ -1558,56 +1356,6 @@ function is_hw(word e) -> byte
     return 0
 end
 
-function gen_hw_read(word e, byte hw)
-    if agon_hw(e) then return end
-    gen(n2[e], 2, false)
-    if hw == 2 then
-        oi("ld b,h")
-        oi("ld c,l")
-        oi("in a,(c)")
-    else
-        oi("ld a,l")
-        oi("ld bc,$243B")
-        oi("out (c),a")
-        oi("inc b")
-        oi("in a,(c)")
-    end
-    extend_a(TY_BYTE)
-end
-
--- port[n] = value / nextreg[n] = value (op: compound assignment - 1, or 255)
-function gen_hw_write(word target, word value, byte hw, byte op)
-    if hw >= 2 and agon_hw(target) then return end
-    if op ~= 255 then
-        gen_op_assign(op, target, value, TY_BYTE)
-    else
-        gen_for(value, TY_BYTE)
-    end
-    word idx = n2[target]
-    if hw == 3 and const_eval(idx) then
-        oi("ld a,l")
-        os("    nextreg ")
-        odec(word(cv) & 255)
-        os(",a")
-        onl()
-        return
-    end
-    oi("push hl")
-    gen(idx, 2, false)
-    if hw == 2 then
-        oi("ld b,h")
-        oi("ld c,l")
-    else
-        oi("ld a,l")
-        oi("ld bc,$243B")
-        oi("out (c),a")
-        oi("inc b")
-    end
-    oi("pop hl")
-    oi("ld a,l")
-    oi("out (c),a")
-end
-
 -- A far element is mapped into MMU slot 1 last (after the index).
 -- ---- arrays of more dimensions
 -- `m[4][8]`: slen = 4 and a record of the inner sizes {8, 0, 0}. A part of
@@ -1889,12 +1637,6 @@ function place_type(word e) -> bool
         end
     end
     return false
-end
-
--- HL = element index * size of t
--- HL = element index * size of t
-function scale(byte t)
-    scale_n(tstore(t))
 end
 
 -- HL = HL * sz
@@ -2230,9 +1972,8 @@ function gen(word e, byte w, bool sg)
             load_sym(s)
         end
     elseif k == E_INDEX then
-        byte hw = is_hw(e)
-        if hw >= 2 then
-            gen_hw_read(e, hw)
+        if is_hw(e) >= 2 then
+            hw_error(e)
             return
         end
         gen_place(e)
@@ -2816,22 +2557,6 @@ function builtin_expr(word e, byte w) -> bool
         if w == 4 then extend32(false) end
         return true
     end
-    if text_is(name, "music_playing") then
-        if not want_args(e, 0) then return true end
-        uses_music = true
-        oi("ld a,(rt_mus_on)")
-        extend_a(TY_BYTE)
-        if w == 4 then extend32(false) end
-        return true
-    end
-    if text_is(name, "sample_playing") then
-        if not want_args(e, 0) then return true end
-        uses_samples = true
-        oi("ld a,(rt_smp_on)")
-        extend_a(TY_BYTE)
-        if w == 4 then extend32(false) end
-        return true
-    end
     if text_isx(name, "p|oint") then
         if not want_args(e, 2) then return true end
         gen(nx[a], 1, false)
@@ -3008,21 +2733,6 @@ function builtin_stmt(word e) -> bool
         os("\n    call rt_draw_part\n")
         return true
     end
-    if text_is(name, "sample_play") or text_is(name, "sample_loop") then
-        if not want_args(e, 1) then return true end
-        byte wa = asset_arg(a, AK_WAV)
-        if wa == 255 then
-            if fail_node(a) then msg("expected the name of a sample asset (`asset name = \"file.wav\"`)") end
-            return true
-        end
-        uses_samples = true
-        os("    ld hl,")
-        o_asset(wa)
-        onl()
-        if text_is(name, "sample_loop") then oi("ld a,1") else oi("xor a") end
-        oi("call rt_smp_play")
-        return true
-    end
     if text_is(name, "dma_copy") or text_is(name, "dma_fill") then
         -- copy: HL = source, DE = destination, BC = length;
         -- fill: DE = destination, BC = length, A = value
@@ -3046,14 +2756,6 @@ function builtin_stmt(word e) -> bool
         end
         return true
     end
-    if text_is(name, "cpu_speed") then
-        if not want_args(e, 1) then return true end
-        gen(a, 1, false)
-        oi("ld a,l")
-        oi("and 3")
-        oi("nextreg $07,a")
-        return true
-    end
     if text_is(name, "ay_write") then
         if not want_args(e, 3) then return true end
         gen(nx[nx[a]], 1, false)
@@ -3067,44 +2769,6 @@ function builtin_stmt(word e) -> bool
         oi("pop hl")
         oi("ld e,l")
         oi("call rt_ay_write")
-        return true
-    end
-    if text_is(name, "music_play") or text_is(name, "music_once") then
-        -- a music asset and an optional AY chip (0-2)
-        byte na = count(a)
-        if na < 1 or na > 2 then
-            if fail_node(e) then msg("expects a music asset and an optional AY chip (0-2)") end
-            return true
-        end
-        byte ma = asset_arg(a, AK_MUS)
-        if ma == 255 then
-            if fail_node(a) then msg("expected the name of a music asset (`asset name = \"file.pt3\"`)") end
-            return true
-        end
-        uses_music = true
-        if nx[a] ~= 0 then
-            gen(nx[a], 1, false)
-            oi("ld d,l")
-        else
-            oi("ld d,0")
-        end
-        os("    ld hl,")
-        o_asset(ma)
-        onl()
-        if text_is(name, "music_play") then oi("ld a,1") else oi("xor a") end
-        oi("call rt_mus_play")
-        return true
-    end
-    if text_is(name, "music_stop") then
-        if not want_args(e, 0) then return true end
-        uses_music = true
-        oi("call rt_mus_stop")
-        return true
-    end
-    if text_is(name, "sample_stop") then
-        if not want_args(e, 0) then return true end
-        uses_samples = true
-        oi("call rt_smp_stop")
         return true
     end
     if text_isx(name, "p|lot") or text_isx(name, "h|line") then
@@ -3163,7 +2827,6 @@ function builtin_stmt(word e) -> bool
     end
     -- one byte argument in A
     string rb = ""
-    if text_is(name, "border") then rb = "rt_border" end
     if text_is(name, "ink") then rb = "rt_set_ink" end
     if text_isx(name, "l|ayer2_clear") then rb = "rt_l2_clear" end
     if text_isx(name, "l|ayer2_mode") then rb = "rt_l2_setmode" end
@@ -3783,16 +3446,11 @@ end
 const AK_PAT = 1            -- a PNG sheet of 16x16 patterns (converted: a_NAME.bin)
 const AK_RAW = 2            -- the file as it is (.spr: patterns)
 const AK_IMG = 3            -- a picture for Layer 2, in 8K pages
-const AK_WAV = 4            -- a sample, in 8K pages
-const AK_MUS = 5            -- a .pt3 module rendered to AY registers, in 8K pages
-                            -- (as_w / as_h: the loop offset, low / high word)
 const MAXASSET = 64
 byte nassets = 0
 word far_arr_pages = 0      -- pages of far arrays (cleared at startup)
-bool uses_samples = false
 bool uses_notes = false
 bool uses_trig = false
-bool uses_music = false
 string apath = ""
 
 function asset_err(word it, string m)
@@ -3820,22 +3478,6 @@ function ext_is(string e) -> bool
         if lc(asc(apath, n - k + i)) ~= asc(e, i) then return false end
         i += 1
     end
-    return true
-end
-
-function asset_pages(word it, byte a, word n) -> bool
-    if word(next_page) + n > 224 then
-        if fail_node(it) then msg("pictures and `far` arrays need more than the Next's 1 MB of memory") end
-        return false
-    end
-    tabb[B_AS_PAGE + a] = next_page
-    tabb[B_AS_NP + a] = byte(n)
-    word i = 0
-    while i < n do
-        tabb[B_PASSET + (next_page + i)] = 1
-        i += 1
-    end
-    next_page += byte(n)
     return true
 end
 
@@ -3877,38 +3519,6 @@ function declare_asset(word it)
         asset_err(it, ".pt3 music and .wav samples are not available on the Agon yet")
         return
     end
-    if nf[it] == 0 and ext_is("pt3") then
-        -- rendered by assets.nex: its length and loop offset in a_NAME.inf
-        tabb[B_AS_KIND + a] = AK_MUS
-        if not ai_open(apath) then
-            asset_err(it, ai_err)
-            return
-        end
-        ai_close()
-        apath = "a_"
-        word ni = 0
-        while ni < tlen_(name) do
-            apath = apath .. chr(tpool[toff_(name) + ni])
-            ni += 1
-        end
-        apath = apath .. ".inf"
-        if not ai_open(apath) then
-            asset_err(it, "not converted (assets.nex did not run?)")
-            return
-        end
-        long mlen_ = ai_rd32()
-        long mloop = ai_rd32()
-        ai_close()
-        tabw[W_AS_LENL + a] = word(mlen_)
-        tabw[W_AS_LENH + a] = word(mlen_ >> 16)
-        tabw[W_AS_W + a] = word(mloop)
-        tabw[W_AS_H + a] = word(mloop >> 16)
-        if not asset_pages(it, a, word((mlen_ + 8191) / 8192)) then return end
-        word ms = new_sym(SK_ASSET, name, TY_NONE)
-        sid[ms] = a
-        nassets += 1
-        return
-    end
     if not ai_open(apath) then
         asset_err(it, ai_err)
         return
@@ -3929,15 +3539,6 @@ function declare_asset(word it)
             ai_close()
             -- (the Agon: the pixels after the program, in a VDP bitmap on
             -- first use)
-        end
-    elseif ext_is("wav") then
-        tabb[B_AS_KIND + a] = AK_WAV
-        if wav_header() then
-            tabb[B_AS_PRESC + a] = ai_presc
-            tabw[W_AS_LENL + a] = word(ai_len)
-            tabw[W_AS_LENH + a] = word(ai_len >> 16)
-            ai_close()
-            if not asset_pages(it, a, word((ai_len + 8191) / 8192)) then return end
         end
     elseif ext_is("png") then
         tabb[B_AS_KIND + a] = AK_PAT
@@ -4543,7 +4144,6 @@ end
 
 -- ---------------------------------------------------------------- code: statements
 
-const MAXLOOP = 32
 word loop_end[32]
 byte nloop = 0
 
@@ -4731,11 +4331,8 @@ function assign(word s)
     byte op = nf[s]
     byte k = nk[target]
     if k == E_INDEX then
-        byte hw = is_hw(target)
-        if hw >= 2 then
-            byte o = 255
-            if op ~= 0 then o = op - 1 end
-            gen_hw_write(target, value, hw, o)
+        if is_hw(target) >= 2 then
+            hw_error(target)
             return
         end
     end
@@ -5239,87 +4836,20 @@ function declare_all()
     pass_declare = false
 end
 
--- ---- code banking
-
-const RESIDENT_LIMIT = 30500
-const PAGE_CAP = 7600
-byte cur_page = 0           -- code page being filled (0 = none)
-long page_used = 0
-
--- ---- a main program too large to be resident: its statements in chunks
--- of code pages, called in order from a resident list of calls
-
-const MAXMST = 1000
-
--- room for est bytes in a code page: cur_page (a new one when needed)
-function code_page_for(long est)
-    if cur_page == 0 or page_used + est > PAGE_CAP then
-        cur_page = next_page
-        next_page += 1
-        page_used = 0
-        to_file(bankh)
-        os("; code page ")
-        odec(cur_page)
-        os("\n    MMU 2 e, ")
-        odec(cur_page)
-        os("\n    ORG $4000\n")
-        to_file(outh)
-    end
-    page_used += est
-end
-
--- the code of one function: into fn.tmp, then resident or into a code page
+-- the code of one function
 function gen_function(word f)
-    word node_ = sv2[f]
-    to_file(0)
-    byte tmp = file_open("fn.tmp", FILE_WRITE)
-    to_file(tmp)
+    os("; function ")
+    o_fnname(f)
+    onl()
+    olab(f)
+    os(":\n")
     cur_fn = f
     set_params(f, 0)
-    long cost0 = cost_out
     cg_block(fn_body(f))
     oi("ret")
     set_params(f, 1)
     cur_fn = 0
-    long est = cost_out - cost0 + 16
-    to_file(outh)
-    file_close(tmp)
-    if failed then return end
-    -- interrupt handlers stay resident
-    bool bank = resident_used + est > RESIDENT_LIMIT and sdim[f] == 0
-    bank = false     -- (24-bit code: no pages)
-    os("; function ")
-    o_fnname(f)
     onl()
-    if not bank then
-        resident_used += est
-        olab(f)
-        os(":\n")
-        ocopy("fn.tmp")
-        onl()
-        return
-    end
-    -- a stub here, the code in a page
-    if est > PAGE_CAP then
-        if fail_node(node_) then msg("function too large for one 8K code page") end
-        return
-    end
-    code_page_for(est)
-    sbank[f] = cur_page
-    resident_used += 8
-    olab(f)
-    os(":\n")
-    o_ins_lab("ld hl,", f, "_bank")
-    os("    ld a,")
-    odec(cur_page)
-    onl()
-    oi("jp rt_bcall")
-    to_file(bankh)
-    olab(f)
-    os("_bank:\n")
-    ocopy("fn.tmp")
-    onl()
-    to_file(outh)
 end
 
 -- the data of one symbol
@@ -5522,9 +5052,8 @@ end
 
 -- port[n] / nextreg[n] -> HL (a byte)
 -- the Agon has none of the Next's registers and ports
-function agon_hw(word e) -> bool
+function hw_error(word e)
     if fail_node(e) then msg("`nextreg[...]` and `port[...]` are ZX Spectrum Next hardware: not available on the Agon") end
-    return true
 end
 
 -- load the value at HL (element type t) into HL / DE:HL
@@ -5842,14 +5371,11 @@ if load_tokens() then
     end
     if not failed then
         outh = file_open("out.asm", FILE_WRITE)
-        bankh = file_open("bank.asm", FILE_WRITE)
         cur_h = outh
         generate()
         flush()
         file_close(outh)
-        file_delete("bank.asm")
         file_delete("code.tmp")
-        file_delete("fn.tmp")
         file_delete("main.tmp")
     end
     if failed then

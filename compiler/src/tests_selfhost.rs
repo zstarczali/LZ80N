@@ -4,7 +4,6 @@
 #![allow(dead_code)]
 
 use crate::agon_emu::{Agon, Mos};
-use crate::codegen::Target;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -16,7 +15,7 @@ fn root() -> PathBuf {
 
 /// A program for the Agon, its includes looked up in `dir`.
 fn build_in(dir: &std::path::Path, src: &str) -> Built {
-    let asm = crate::compile_for(src, Some(&dir.join("main.lz80n")), "t.bin", true, dir)
+    let asm = crate::compile_for(src, Some(&dir.join("main.lz80n")), true, dir)
         .unwrap_or_else(|e| panic!("{}", e.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("\n")));
     let out = crate::asm::assemble(&asm, dir).unwrap_or_else(|e| panic!("assembler: {}", e[0]));
     let syms = out.symbols.iter().map(|(k, v)| (k.clone(), *v as u32)).collect();
@@ -215,12 +214,10 @@ fn selfhost_lexer_matches_rust() {
     }
     inputs.push(("selfhost/lexer.lz80n".into(), lexer_src.clone()));
     for (name, m) in [
-        ("FILE", crate::prelude::FILE),
-        ("SOUND", crate::prelude::SOUND),
-        ("LAYER2", crate::prelude::LAYER2),
-        ("SPRITES", crate::prelude::SPRITES),
-        ("PALETTE", crate::prelude::PALETTE),
-        ("COPPER", crate::prelude::COPPER),
+        ("FILE", crate::prelude::FILE_AGON),
+        ("LAYER2", crate::prelude::LAYER2_AGON),
+        ("SPRITES", crate::prelude::SPRITES_AGON),
+        ("PALETTE", crate::prelude::PALETTE_AGON),
     ] {
         inputs.push((format!("prelude {name}"), m.to_string()));
     }
@@ -577,12 +574,10 @@ fn selfhost_parser_matches_rust() {
     inputs.push(("selfhost/parser.lz80n".into(), parser_src.clone()));
     inputs.push(("selfhost/parser_core.lz80n".into(), std::fs::read_to_string(root.join("selfhost/parser_core.lz80n")).unwrap()));
     for (name, m) in [
-        ("FILE", crate::prelude::FILE),
-        ("SOUND", crate::prelude::SOUND),
-        ("LAYER2", crate::prelude::LAYER2),
-        ("SPRITES", crate::prelude::SPRITES),
-        ("PALETTE", crate::prelude::PALETTE),
-        ("COPPER", crate::prelude::COPPER),
+        ("FILE", crate::prelude::FILE_AGON),
+        ("LAYER2", crate::prelude::LAYER2_AGON),
+        ("SPRITES", crate::prelude::SPRITES_AGON),
+        ("PALETTE", crate::prelude::PALETTE_AGON),
     ] {
         inputs.push((format!("prelude {name}"), m.to_string()));
     }
@@ -671,7 +666,7 @@ fn selfhost_asm_check(names: &[&str]) {
     for name in names {
         let path = dir.join(format!("{name}.lz80n"));
         let src = std::fs::read_to_string(&path).unwrap();
-        let asm = crate::compile_for(&src, Some(&path), "t.bin", true, &dir).unwrap();
+        let asm = crate::compile_for(&src, Some(&path), true, &dir).unwrap();
         let want = crate::asm::assemble(&asm, &dir).unwrap().bin.unwrap();
         let (got, t) = selfhost_assemble(&nex, &syms, &asm);
         let got = got.unwrap_or_else(|e| panic!("{name}: self-hosted assembler: {e}"));
@@ -724,7 +719,7 @@ fn selfhost_asm_all_instruction_forms() {
             }
         }
     }
-    assert!(n >= 85, "only {n} instruction forms");
+    assert!(n >= 75, "only {n} instruction forms");
     body.push_str(
         r#"    db "text",0,'a','bc',"q\"\n"
     db -1, 255, %1010, 0b11, 0x1F, 1Fh, 101b, 99d, 'A'+1, high $1234, low($1234), (lab >> 8) & $FF
@@ -1097,14 +1092,14 @@ fn selfhost_compiles_parser_and_assembler() {
     let asm_src = String::from_utf8(rd("selfhost/asm.lz80n")).unwrap();
     let asm = sh.compile(&asm_src).unwrap_or_else(|e| panic!("self-hosted compiler (asm): {e}"));
     let dir = root.join("examples");
-    let path = dir.join("hello.lz80n");
-    let prog = crate::compile_main(&std::fs::read_to_string(&path).unwrap(), Some(&path), "t.nex", true, &dir, false).unwrap();
-    let want = crate::asm::assemble(&prog, &dir).unwrap().nex.unwrap().1;
+    let path = dir.join("strings.lz80n");
+    let prog = crate::compile_for(&std::fs::read_to_string(&path).unwrap(), Some(&path), true, &dir).unwrap();
+    let want = crate::asm::assemble(&prog, &dir).unwrap().bin.unwrap();
     let mut files = std::collections::HashMap::new();
     files.insert("in.asm".to_string(), prog.into_bytes());
     let got = run_asm_files(&asm, files);
     assert!(got.get("asm.err").is_none(), "{}", String::from_utf8_lossy(&got["asm.err"]));
-    assert!(got["t.nex"] == want, "hello: NEX differs");
+    assert!(got["out.bin"] == want, "strings: out.bin differs");
 }
 
 /// Bootstrap: the code generator compiled by lz80nc (stage 1) compiles its
@@ -1534,7 +1529,7 @@ fn selfhost_assets_match_rust() {
         let img = crate::assets::load_image(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
         n += 1;
         list.push_str(&format!("i t{n} {name}\n"));
-        want.push((format!("a_t{n}.bin"), img.pages.concat().iter().map(|&b| crate::runtime_agon::rgba2222(b)).collect()));
+        want.push((format!("a_t{n}.bin"), img.pixels.iter().map(|&b| crate::runtime_agon::rgba2222(b)).collect()));
         files.insert(name.clone(), data.clone());
     }
     // (.wav sounds: not on the Agon yet)
@@ -1874,4 +1869,51 @@ fn selfhost_asm_forward_refs() {
     assert_eq!(r.err().as_deref().map(str::trim_end), Some("4: value does not fit in a byte: `300`"));
     let (r, _) = selfhost_assemble(&nex, &syms, &format!("{dev}    call later\n    jp nosuch\nlater: ret\n"));
     assert_eq!(r.err().as_deref().map(str::trim_end), Some("4: undefined symbol `nosuch`"));
+}
+
+/// Where a stage of the self-hosted compiler spends its time: cycles per
+/// function (flat), the stage given by LZ80N_PROFILE (lexer, codegen, asm;
+/// default asm) on examples/strings.lz80n. Run with `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn selfhost_profile() {
+    let stage = std::env::var("LZ80N_PROFILE").unwrap_or_else(|_| "asm".into());
+    let src = std::fs::read_to_string(root().join(format!("selfhost/{stage}.lz80n"))).unwrap();
+    let (bin, syms) = build_sh(&src);
+    // the input: the files the stage before leaves
+    let mut files: HashMap<String, Vec<u8>> = crate::tests_ez80::selfhost_sd().into_iter().collect();
+    files.remove("chain.on");
+    files.insert("in.lz80n".into(), std::fs::read(root().join("examples/strings.lz80n")).unwrap());
+    for st in ["lexer", "codegen", "asm"] {
+        if st == stage {
+            break;
+        }
+        let b = files[&format!("{st}.bin")].clone();
+        files = run_files(&b, files);
+    }
+    let mut labels: Vec<(u32, String)> = syms
+        .iter()
+        .filter(|(k, _)| !k.contains('.') && (k.starts_with("f_") || k.starts_with("rt_") || k.starts_with("__main")))
+        .map(|(k, v)| (*v, k.clone()))
+        .collect();
+    labels.sort();
+    let mut mos = Mos::default();
+    mos.files = files;
+    let mut m = Agon::new(&bin, mos);
+    let mut prof: HashMap<String, u64> = HashMap::new();
+    while !m.exited {
+        let pc = m.pc;
+        let c0 = m.cycles;
+        m.step().unwrap();
+        let i = labels.partition_point(|(a, _)| *a <= pc);
+        let name = if i == 0 { "?".to_string() } else { labels[i - 1].1.clone() };
+        *prof.entry(name).or_default() += m.cycles - c0;
+    }
+    let total: u64 = prof.values().sum();
+    let mut v: Vec<_> = prof.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    eprintln!("{stage}: {total} cycles");
+    for (n, c) in v.iter().take(40) {
+        eprintln!("{:>6.2}% {c:>11} {n}", *c as f64 * 100.0 / total as f64);
+    }
 }

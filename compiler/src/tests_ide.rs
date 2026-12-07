@@ -5,7 +5,6 @@
 #![allow(dead_code)]
 
 use crate::agon_emu::{Agon, Mos};
-use crate::codegen::Target;
 use std::path::PathBuf;
 
 /// The IDE's screen: 80 x 60, the status line at the bottom.
@@ -18,7 +17,7 @@ fn ide_bin() -> &'static [u8] {
     BIN.get_or_init(|| {
         let src = include_str!("../../selfhost/ide.lz80n");
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../selfhost");
-        let asm = crate::compile_for(src, Some(&dir.join("ide.lz80n")), "ide.bin", true, &dir).unwrap();
+        let asm = crate::compile_for(src, Some(&dir.join("ide.lz80n")), true, &dir).unwrap();
         crate::asm::assemble(&asm, &dir).unwrap().bin.unwrap()
     })
 }

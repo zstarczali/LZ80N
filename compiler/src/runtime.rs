@@ -1,11 +1,7 @@
-//! Startup code and runtime library (Z80N assembly, sjasmplus syntax).
-//!
-//! Memory layout:
-//!   $8000..$FCFF  code + data (banks 2/0 as mapped by the NEX loader)
-//!   $FDFD..$FDFF  `jp __isr` (IM2 target)
-//!   $FE00..$FF00  IM2 vector table (257 x $FD)
-//!   stack grows down from $FDFD
-//!   bank 5: $6000 tilemap (text), $6C00 font
+//! The generic runtime routines (Z80 code, run in the Agon's data segment
+//! with `.SIS` memory accesses: see `runtime_agon`): random numbers,
+//! multiplication and division, strings, number formatting, fixed point
+//! math, the trigonometry and note tables, and the 32-bit routines.
 
 pub const RUNTIME: &str = r#"
 ; xorshift16 (7, 9, 8). HL = n -> HL = 0..n-1 (n = 0: 0..65535)
@@ -45,7 +41,7 @@ rt_seed:
     ld (rt_rnd),hl
     ret
 
-; HL = HL * DE (low 16 bits), uses Z80N MUL D,E
+; HL = HL * DE (low 16 bits), with 8x8 multiplications (mul d,e = eZ80 mlt de)
 rt_mul16:
     ld b,d
     ld c,e
@@ -661,8 +657,8 @@ rt_isqrt24:
     or l
     jr z,.rest
     dec hl                  ; remainder -= 2*root + 1
-    pop af                  ; (drops the saved remainder: 2 bytes on the
-                            ; Next, 3 on the Agon; A is not needed)
+    pop af                  ; (drops the saved remainder: an ADL stack
+                            ; entry is 3 bytes; A is not needed)
     inc e                   ; root |= 1
     jr .next
 .rest:
@@ -886,47 +882,81 @@ rt_note_period:
 
 "#;
 
-/// The 32-bit runtime; `agon`: the multiplications keep their operands in
-/// a static work area (`rt_m32`) instead of a stack frame, whose entries
-/// are 3 bytes on the eZ80.
-pub fn long_for(agon: bool) -> String {
+/// The 32-bit runtime. The multiplications and the division keep their
+/// work area in a stack frame (`ix`), so an interrupt handler may use them
+/// too.
+pub fn long() -> String {
     let mut s = String::from(LONG_BASE);
-    if agon {
-        // rt_div_core: the divisor in rt_m32 instead of a stack frame
-        for (from, to) in [
-            ("    exx\n    push de\n    push hl                 ; divisor at ix+0..3\n    exx\n", "    exx\n    ld (rt_m32),hl          ; divisor at ix+0..3\n    ld (rt_m32+2),de\n    exx\n"),
-            ("    ld ix,0\n    add ix,sp\n    ld b,32\n", "    ld ix,rt_m32\n    ld b,32\n"),
-            (".done:\n    pop bc\n    pop bc\n    pop ix\n", ".done:\n    pop ix\n"),
-        ] {
-            assert_eq!(s.matches(from).count(), 1, "{from}");
-            s = s.replace(from, to);
-        }
-    }
     for (name, op) in [("and", "and"), ("or", "or"), ("xor", "xor")] {
         s.push_str(&format!(
             "rt_{name}32:\n    exx\n    push de\n    push hl\n    exx\n    pop bc\n    ld a,l\n    {op} c\n    ld l,a\n    ld a,h\n    {op} b\n    ld h,a\n    pop bc\n    ld a,e\n    {op} c\n    ld e,a\n    ld a,d\n    {op} b\n    ld d,a\n    ret\n"
         ));
     }
-    s.push_str(&mul_routine("rt_mul32", 0, 3, agon));
-    s.push_str(&mul_routine("rt_umulhi32", 2, 5, agon));
-    if agon {
-        s.push_str("rt_m32: ds 12\n");
-    }
+    s.push_str(MUL32_FAST);
+    s.push_str(&mul_routine("rt_mul32_slow", 0, 3));
+    s.push_str(&mul_routine("rt_umulhi32", 2, 5));
     s
 }
 
-/// Unsigned X * Y with the Z80N MUL D,E: product bytes `first..=last`
+/// Unsigned X * Y with 8x8 multiplications (`mul d,e`, the assembler's
+/// eZ80 `mlt de`): product bytes `first..=last`
 /// (0..3 = low 32 bits, 2..5 = bits 16..47) into DE:HL.
-fn mul_routine(name: &str, first: usize, last: usize, agon: bool) -> String {
-    let mut s = if agon {
-        format!(
-            "; X = bytes {first}..{last} of the unsigned product X * Y\n{name}:\n    push ix\n    ld ix,rt_m32            ; x at ix+0..3, y at ix+4..7, result at ix+8..11\n    ld (ix+0),l\n    ld (ix+1),h\n    ld (ix+2),e\n    ld (ix+3),d\n    exx\n    ld (ix+4),l\n    ld (ix+5),h\n    ld (ix+6),e\n    ld (ix+7),d\n    exx\n    xor a\n    ld (ix+8),a\n    ld (ix+9),a\n    ld (ix+10),a\n    ld (ix+11),a\n    ld hl,0\n    ld c,0\n"
-        )
-    } else {
-        format!(
-            "; X = bytes {first}..{last} of the unsigned product X * Y\n{name}:\n    push ix\n    ld bc,0\n    push bc\n    push bc\n    exx\n    push de\n    push hl\n    exx\n    push de\n    push hl\n    ld ix,0\n    add ix,sp               ; x at ix+0..3, y at ix+4..7, result at ix+8..11\n    ld hl,0\n    ld c,0\n"
-        )
-    };
+/// X * Y (low 32 bits); both below 65536: four 8x8 multiplications in
+/// registers, else the general routine.
+const MUL32_FAST: &str = r#"
+rt_mul32:
+    ld a,d
+    or e
+    jp nz,rt_mul32_slow
+    exx
+    ld a,d
+    or e
+    exx
+    jp nz,rt_mul32_slow
+    exx
+    push hl
+    exx
+    pop bc                  ; BC = Y, HL = X
+    ld d,l
+    ld e,c
+    mlt de                  ; x0 * y0
+    push de
+    ld d,h
+    ld e,b
+    mlt de                  ; x1 * y1
+    push de
+    ld d,h
+    ld e,c
+    mlt de                  ; x1 * y0
+    ld h,b
+    mlt hl                  ; x0 * y1
+    add hl,de               ; the cross sum (carry: its bit 16)
+    pop de                  ; x1 * y1: the high word
+    jr nc,.nc
+    inc d
+.nc:
+    ld a,h
+    add a,e
+    ld e,a
+    jr nc,.nc2
+    inc d
+.nc2:
+    ld b,l
+    pop hl                  ; x0 * y0: the low word
+    ld a,h
+    add a,b
+    ld h,a
+    ret nc
+    inc e
+    ret nz
+    inc d
+    ret
+"#;
+
+fn mul_routine(name: &str, first: usize, last: usize) -> String {
+    let mut s = format!(
+        "; X = bytes {first}..{last} of the unsigned product X * Y\n{name}:\n    push ix\n    ld.lil ix,-12\n    add.lil ix,sp\n    ld sp,ix                ; x at ix+0..3, y at ix+4..7, result at ix+8..11\n    ld (ix+0),l\n    ld (ix+1),h\n    ld (ix+2),e\n    ld (ix+3),d\n    exx\n    ld (ix+4),l\n    ld (ix+5),h\n    ld (ix+6),e\n    ld (ix+7),d\n    exx\n    xor a\n    ld (ix+8),a\n    ld (ix+9),a\n    ld (ix+10),a\n    ld (ix+11),a\n    ld hl,0\n    ld c,0\n"
+    );
     for k in 0..=last {
         let pairs: Vec<(usize, usize)> = (0..4).filter(|i| k >= *i && k - i < 4).map(|i| (i, k - i)).collect();
         if k == last {
@@ -949,7 +979,7 @@ fn mul_routine(name: &str, first: usize, last: usize, agon: bool) -> String {
         }
     }
     s.push_str("    ld l,(ix+8)\n    ld h,(ix+9)\n    ld e,(ix+10)\n    ld d,(ix+11)\n");
-    s.push_str(if agon { "    pop ix\n    ret\n" } else { "    ld ix,12\n    add ix,sp\n    ld sp,ix\n    pop ix\n    ret\n" });
+    s.push_str("    pop bc\n    pop bc\n    pop bc\n    pop bc\n    pop ix\n    ret\n");
     s
 }
 
@@ -1116,18 +1146,96 @@ rt_divu32:
     ld bc,0
 ; the same with BC = the high part of the dividend (initial remainder)
 rt_div_core:
-    push ix
+    ; a divisor below 65536 (and a smaller initial remainder): the
+    ; remainder stays below it, so it fits in HL' (bit 16 in the carry)
     exx
-    push de
-    push hl                 ; divisor at ix+0..3
+    ld a,d
+    or e
+    jr nz,.slow_alt         ; divisor >= 65536
+    ld a,h
+    or l
+    jr z,.slow_alt          ; divisor 0
+    ex de,hl                ; DE' = divisor, HL' = 0
+    exx
+    push bc
+    exx
+    pop hl                  ; HL' = initial remainder
+    push hl
+    or a
+    sbc hl,de
+    pop hl
+    jr nc,.restore          ; remainder >= divisor: the general way
+    ld a,h
+    or l                    ; remainder 0: the dividend's leading zero
+    exx                     ; bytes give quotient bits 0, skipped
+    ld b,32
+    jr nz,.fl
+    ld a,d
+    or a
+    jr nz,.fl
+    ld d,e
+    ld e,h
+    ld h,l
+    ld l,0
+    ld b,24
+    ld a,d
+    or a
+    jr nz,.fl
+    ld d,e
+    ld e,h
+    ld h,0
+    ld b,16
+    ld a,d
+    or a
+    jr nz,.fl
+    ld d,e
+    ld e,0
+    ld b,8
+.fl:
+    add hl,hl
+    rl e
+    rl d                    ; next dividend bit
+    exx
+    adc hl,hl               ; remainder * 2 + bit (carry: bit 16)
+    jr c,.fsub
+    sbc hl,de               ; (carry clear)
+    jr nc,.ffit
+    add hl,de
+    exx
+    djnz .fl
+    jr .fdone
+.fsub:
+    or a
+    sbc hl,de
+.ffit:
+    exx
+    inc l                   ; quotient bit
+    djnz .fl
+.fdone:
+    exx
+    ld de,0                 ; remainder high
+    exx
+    ret
+.restore:
+    ex de,hl
+    ld de,0                 ; DE':HL' = the divisor again
+.slow_alt:
+    exx
+    push ix
+    ld.lil ix,-6
+    add.lil ix,sp
+    ld sp,ix                ; 6 bytes on the stack (two entries)
+    exx
+    ld (ix+0),l             ; divisor at ix+0..3
+    ld (ix+1),h
+    ld (ix+2),e
+    ld (ix+3),d
     exx
     push bc
     exx
     pop hl
     ld de,0                 ; remainder
     exx
-    ld ix,0
-    add ix,sp
     ld b,32
 .loop:
     add hl,hl

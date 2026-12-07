@@ -1,4 +1,5 @@
-//! Z80 + Z80N instruction encoder.
+//! Z80 instruction encoder (the eZ80 encoder in `ez80` adds the prefixes
+//! and the 24-bit forms).
 //!
 //! `encode` is called in every pass. Instruction sizes never depend on the
 //! values of the operands, so the early passes (where forward labels are
@@ -45,7 +46,8 @@ pub struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    /// A Z80 / Z80N context: 16-bit immediates.
+    /// A Z80 context: 16-bit immediates.
+    #[cfg(test)]
     pub fn z80(scope: &'a dyn Scope, strict: bool) -> Self {
         Ctx { scope, strict, long: false, mb: None }
     }
@@ -327,51 +329,6 @@ pub fn encode(mn: &str, raw: &[String], pc: i64, c: &Ctx) -> Result<Vec<u8>, Str
         "cpdr" => single(&[0xED, 0xB9]),
         "indr" => single(&[0xED, 0xBA]),
         "otdr" => single(&[0xED, 0xBB]),
-        // ---- Z80N ----
-        "swapnib" => single(&[0xED, 0x23]),
-        "outinb" => single(&[0xED, 0x90]),
-        "pixeldn" => single(&[0xED, 0x93]),
-        "pixelad" => single(&[0xED, 0x94]),
-        "setae" => single(&[0xED, 0x95]),
-        "ldix" => single(&[0xED, 0xA4]),
-        "ldws" => single(&[0xED, 0xA5]),
-        "lddx" => single(&[0xED, 0xAC]),
-        "ldirx" => single(&[0xED, 0xB4]),
-        "ldpirx" => single(&[0xED, 0xB7]),
-        "lddrx" => single(&[0xED, 0xBC]),
-        "mirror" => match ops.as_slice() {
-            [] | [Op::R8(R8 { code: 7, prefix: None, .. })] => Ok(vec![0xED, 0x24]),
-            _ => Err(err()),
-        },
-        "mul" => match ops.as_slice() {
-            [] => Ok(vec![0xED, 0x30]),
-            [Op::R8(R8 { code: 2, prefix: None, .. }), Op::R8(R8 { code: 3, prefix: None, .. })] => {
-                Ok(vec![0xED, 0x30])
-            }
-            _ => Err(err()),
-        },
-        "bsla" | "bsra" | "bsrl" | "bsrf" | "brlc" => {
-            let op = match mn {
-                "bsla" => 0x28,
-                "bsra" => 0x29,
-                "bsrl" => 0x2A,
-                "bsrf" => 0x2B,
-                _ => 0x2C,
-            };
-            match ops.as_slice() {
-                [Op::R16("de"), Op::R8(R8 { code: 0, prefix: None, .. })] => Ok(vec![0xED, op]),
-                _ => Err(err()),
-            }
-        }
-        "test" => match ops.as_slice() {
-            [Op::Imm(e)] | [Op::Mem(e)] => Ok(vec![0xED, 0x27, c.byte(e)?]),
-            _ => Err(err()),
-        },
-        "nextreg" => match ops.as_slice() {
-            [Op::Imm(r) | Op::Mem(r), Op::R8(R8 { code: 7, prefix: None, .. })] => Ok(vec![0xED, 0x92, c.byte(r)?]),
-            [Op::Imm(r) | Op::Mem(r), Op::Imm(v) | Op::Mem(v)] => Ok(vec![0xED, 0x91, c.byte(r)?, c.byte(v)?]),
-            _ => Err(err()),
-        },
         // ---- loads ----
         "ld" => ld(&ops, c).ok_or_else(err)?,
         "push" | "pop" => {
@@ -391,11 +348,6 @@ pub fn encode(mn: &str, raw: &[String], pc: i64, c: &Ctx) -> Result<Vec<u8>, Str
                         }
                         out.extend(px(p));
                         out.push(base + (code << 4));
-                    }
-                    // Z80N `push nn` (big-endian operand)
-                    Op::Imm(e) if mn == "push" => {
-                        let w = c.word(e)?;
-                        out.extend([0xED, 0x8A, w[1], w[0]]);
                     }
                     _ => return Err(err()),
                 }
@@ -465,7 +417,6 @@ pub fn encode(mn: &str, raw: &[String], pc: i64, c: &Ctx) -> Result<Vec<u8>, Str
             [Op::R16("hl")] => Ok(vec![0xE9]),
             [Op::R16("ix")] => Ok(vec![0xDD, 0xE9]),
             [Op::R16("iy")] => Ok(vec![0xFD, 0xE9]),
-            [Op::IndC] => Ok(vec![0xED, 0x98]),
             [_, Op::Imm(e)] => {
                 let cc = cond(&raw[0]).ok_or_else(err)?;
                 Ok([vec![0xC2 | (cc << 3)], c.word(e)?.to_vec()].concat())
@@ -569,14 +520,6 @@ fn alu(mn: &str, ops: &[Op], c: &Ctx) -> Option<Result<Vec<u8>, String>> {
                         return Err("bad register".into());
                     }
                     Ok(vec![0xED, (if mn == "adc" { 0x4A } else { 0x42 }) | (sc << 4)])
-                }
-                // Z80N
-                ("add", "hl" | "de" | "bc", Op::R8(R8 { code: 7, prefix: None, .. })) => {
-                    Ok(vec![0xED, match *d { "hl" => 0x31, "de" => 0x32, _ => 0x33 }])
-                }
-                ("add", "hl" | "de" | "bc", Op::Imm(e)) => {
-                    let w = c.word(e)?;
-                    Ok(vec![0xED, match *d { "hl" => 0x34, "de" => 0x35, _ => 0x36 }, w[0], w[1]])
                 }
                 _ => Err("bad operands".into()),
             }
@@ -747,7 +690,6 @@ mod tests {
             ("ld bc,'a' << 8 | ('z' + 1)", &[0x01, b'z' + 1, b'a']),
             ("push af", &[0xF5]),
             ("pop ix", &[0xDD, 0xE1]),
-            ("push $1234", &[0xED, 0x8A, 0x12, 0x34]),
             ("ex de,hl", &[0xEB]),
             ("ex af,af'", &[0x08]),
             ("ex (sp),hl", &[0xE3]),
@@ -766,9 +708,6 @@ mod tests {
             ("add ix,ix", &[0xDD, 0x29]),
             ("adc hl,bc", &[0xED, 0x4A]),
             ("sbc hl,de", &[0xED, 0x52]),
-            ("add hl,a", &[0xED, 0x31]),
-            ("add de,a", &[0xED, 0x32]),
-            ("add bc,$0102", &[0xED, 0x36, 0x02, 0x01]),
             ("inc a", &[0x3C]),
             ("dec (hl)", &[0x35]),
             ("inc (ix+2)", &[0xDD, 0x34, 2]),
@@ -787,7 +726,6 @@ mod tests {
             ("jp m,lab", &[0xFA, 0x10, 0x80]),
             ("jp (hl)", &[0xE9]),
             ("jp (ix)", &[0xDD, 0xE9]),
-            ("jp (c)", &[0xED, 0x98]),
             ("call lab", &[0xCD, 0x10, 0x80]),
             ("call c,lab", &[0xDC, 0x10, 0x80]),
             ("jr lab", &[0x18, 0x0E]),
@@ -808,18 +746,6 @@ mod tests {
             ("otir", &[0xED, 0xB3]),
             ("neg", &[0xED, 0x44]),
             ("reti", &[0xED, 0x4D]),
-            ("mul d,e", &[0xED, 0x30]),
-            ("swapnib", &[0xED, 0x23]),
-            ("mirror a", &[0xED, 0x24]),
-            ("test $80", &[0xED, 0x27, 0x80]),
-            ("bsla de,b", &[0xED, 0x28]),
-            ("bsrl de,b", &[0xED, 0x2A]),
-            ("nextreg $07,3", &[0xED, 0x91, 0x07, 0x03]),
-            ("nextreg $15,%00001000", &[0xED, 0x91, 0x15, 0x08]),
-            ("nextreg $56,a", &[0xED, 0x92, 0x56]),
-            ("nextreg $6E,high(lab) & $3F", &[0xED, 0x91, 0x6E, 0x00]),
-            ("ldirx", &[0xED, 0xB4]),
-            ("pixelad", &[0xED, 0x94]),
         ];
         for (src, want) in cases {
             assert_eq!(enc(src), *want, "{src}");

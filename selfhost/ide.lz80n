@@ -474,13 +474,11 @@ end
 
 -- ---------------------------------------------------------------- screen
 
-const COLS = 80
 const TEXT_TOP = 1          -- rows 1..ROWS - 2: the text
 const TEXT_ROWS = ROWS - 2
 const STATUS_ROW = ROWS - 1
 const GUTTER = 5            -- line numbers
 const TW = 74               -- text columns (column 79: the scroll bar)
-const FONT = 0x7400         -- tile definitions (80x32 needs $6000..$73FF)
 
 -- colours: tilemap colour pairs (paper, ink)
 const C_TEXT = 20
@@ -1916,7 +1914,6 @@ word py = 128
 bool mouse_seen = false
 byte mb_last = 0
 byte wheel_last = 0
-bool mouse_ok = false
 
 -- the text position under the mouse arrow: false if not in the text
 word hit_line = 0

@@ -2,7 +2,6 @@
 //! and the VDP's text screen.
 
 use crate::agon_emu::{Agon, Mos};
-use crate::codegen::Target;
 use std::path::PathBuf;
 
 fn dir() -> PathBuf {
@@ -11,7 +10,7 @@ fn dir() -> PathBuf {
 
 /// Compile and assemble for the Agon: the MOS executable.
 pub fn build(src: &str) -> Vec<u8> {
-    let asm = crate::compile_for(src, None, "t.bin", true, &dir())
+    let asm = crate::compile_for(src, None, true, &dir())
         .unwrap_or_else(|e| panic!("{}", e.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("\n")));
     let out = crate::asm::assemble(&asm, &dir())
         .unwrap_or_else(|e| panic!("{}", e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n")));
@@ -82,7 +81,7 @@ fn ez80_examples_run() {
     for n in &names {
         let path = ex.join(n);
         let src = std::fs::read_to_string(&path).unwrap();
-        let asm = match crate::compile_for(&src, Some(&path), "t.bin", true, &ex) {
+        let asm = match crate::compile_for(&src, Some(&path), true, &ex) {
             Ok(a) => a,
             Err(_) => continue, // (Next only)
         };
@@ -175,4 +174,53 @@ fn ez80_selfhost_pipeline() {
         assert!(*got == want, "{name}: out.bin differs ({} / {} bytes)", got.len(), want.len());
         eprintln!("{name}: {:.1} s", t.elapsed().as_secs_f64());
     }
+}
+
+/// Cycle counts of typical work (run with `--ignored --nocapture`): the
+/// yardstick of the speed work.
+#[test]
+#[ignore]
+fn ez80_bench() {
+    let progs: &[(&str, &str)] = &[
+        ("loops", "word s = 0\nfor i = 1, 20000 do s += i & 7 end\nprint(s)"),
+        ("arrays", "byte a[256]\nword w[300]\nword s = 0\nfor k = 1, 20 do\n for i = 0, 255 do a[i] = i end\n for i = 0, 299 do w[i] = i * 3 end\n for i = 0, 255 do s += a[i] end\n for i = 0, 299 do s += w[i] end\nend\nprint(s)"),
+        ("calls", "function f(word x) -> word\n return x + 1\nend\nword s = 0\nfor i = 1, 10000 do s = f(s) end\nprint(s)"),
+        ("recursion", "function fib(byte n) -> word\n if n < 2 then return n end\n return fib(n - 1) + fib(n - 2)\nend\nprint(fib(18))"),
+        ("strings", "string s = \"\"\nword n = 0\nfor i = 1, 300 do\n s = str(i) .. \"x\"\n n += len(s) + find(s, \"x\")\nend\nprint(n)"),
+        ("long", "long s = 0\nfor i = 1, 3000 do s += long(i) * 1234 / 7 end\nprint(s)"),
+        ("fixed", "fixed f = 0\nfixed x = 0\nfor i = 1, 2000 do\n x += 0.125\n f += x * 0.5 - x / 3 + sin(byte(i))\nend\nprint(f)"),
+        ("far", "far word a[20000]\nfor i = 0, 19999 do a[i] = i end\nlong s = 0\nfor i = 0, 19999 do s += a[i] end\nprint(s)"),
+        ("structs", "struct P\n word x\n word y\nend\nP p[100]\nword s = 0\nfor k = 1, 20 do\n for i = 0, 99 do\n  p[i].x = i\n  p[i].y = p[i].x * 2\n  s += p[i].y\n end\nend\nprint(s)"),
+    ];
+    let mut total = 0;
+    for (name, src) in progs {
+        let m = run(src);
+        eprintln!("{name:10} {:>10} cycles  {}", m.cycles, screen(&m));
+        total += m.cycles;
+    }
+    eprintln!("{:10} {total:>10} cycles", "total");
+}
+
+/// Cycles of the self-hosted compiler's stages on two examples (run with
+/// `--ignored --nocapture`).
+#[test]
+#[ignore]
+fn ez80_bench_selfhost() {
+    let ex = dir().join("../examples");
+    let mut total = 0;
+    for name in ["strings", "classes"] {
+        let mut mos = Mos::default();
+        mos.files = selfhost_files().into_iter().collect();
+        mos.files.insert("in.lz80n".into(), std::fs::read(ex.join(format!("{name}.lz80n"))).unwrap());
+        for st in ["lexer", "codegen", "asm"] {
+            let bin = mos.files[&format!("{st}.bin")].clone();
+            let mut m = Agon::new(&bin, mos);
+            m.run(20_000_000_000).unwrap_or_else(|e| panic!("{st}: {e}"));
+            eprintln!("{name:8} {st:8} {:>11} cycles ({:.2} s at 18.432 MHz)", m.cycles, m.cycles as f64 / 18.432e6);
+            total += m.cycles;
+            mos = std::mem::take(&mut m.mos);
+        }
+        assert!(mos.files.contains_key("out.bin"), "{name}: no out.bin");
+    }
+    eprintln!("total {total} cycles");
 }
