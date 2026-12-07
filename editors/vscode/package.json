@@ -11,7 +11,7 @@
   "icon": "images/icon.png",
   "repository": {
     "type": "git",
-    "url": "https://github.com/zstarczali/LZ80N"
+    "url": "https://github.com/zstarczali/LZ80N-Agon"
   },
   "engines": {
     "vscode": "^1.80.0"
