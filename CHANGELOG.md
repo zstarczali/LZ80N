@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.6.1 — 2026-12-07
+
+**Release packages**
+
+* The macOS packages unpack again: the Finder icon of `lz80nc` is at most
+  256 pixels. The full icon made a tar header that the macOS `tar` and
+  Archive Utility refused, so they stopped before the compiler, the
+  examples and the Next SD card files. The release now unpacks the macOS
+  archive with the macOS `tar` before uploading it.
+* The PDF manuals (English and Hungarian) are uploaded to the download
+  site with the other release files.
+
 ## 1.6.0 — 2026-12-03
 
 **Library**
