@@ -16,8 +16,8 @@ jobs:
       - name: Install SjASMPlus 1.24.0
         run: |
           curl -fsSL -o sjasmplus.zip https://github.com/z00m128/sjasmplus/releases/download/v1.24.0/sjasmplus-1.24.0.win.zip
-          mkdir -p tools/sjasmplus
-          unzip -q sjasmplus.zip -d tools/sjasmplus
+          # no unzip in the Git Bash of the Windows runners any more
+          python -m zipfile -e sjasmplus.zip tools/sjasmplus
           ls tools/sjasmplus
 
       - name: Build
