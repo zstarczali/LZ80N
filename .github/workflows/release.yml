@@ -131,7 +131,8 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           curl -fsSL -o sjasmplus.zip "https://github.com/z00m128/sjasmplus/releases/download/v$SJASMPLUS_VERSION/sjasmplus-$SJASMPLUS_VERSION.win.zip"
-          mkdir sjasm-win && unzip -q sjasmplus.zip -d sjasm-win
+          # no unzip in the Git Bash of the Windows runners any more
+          python -m zipfile -e sjasmplus.zip sjasm-win
           cp "$(find sjasm-win -name sjasmplus.exe | head -1)" sjasmplus.exe
 
       - name: SjASMPlus for Linux
@@ -177,7 +178,8 @@ jobs:
           cp -r examples/assets examples/lib "$pkg/examples/"
           # the compiler for the Next itself (copy next/lz80n to the SD card)
           mkdir -p "$pkg/next"
-          unzip -q zxnext/lz80n-*-zxnext-sdcard.zip -d "$pkg/next"
+          py=python3; [[ "${{ runner.os }}" == Windows ]] && py=python   # no unzip on Windows
+          "$py" -m zipfile -e zxnext/lz80n-*-zxnext-sdcard.zip "$pkg/next"
           if [[ "${{ matrix.native }}" == true ]]; then
             # smoke test: the packaged compiler builds an example with the packaged assembler
             (cd "$pkg" && ./lz80nc$exe examples/hello.lz80n && test -f examples/hello.nex && rm examples/hello.asm examples/hello.nex)
