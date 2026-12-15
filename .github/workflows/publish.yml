@@ -43,7 +43,8 @@ jobs:
           GH_REPOSITORY: ${{ github.repository }}
           BUILD_RUN_ID: ${{ inputs.run_id }}
 
-      # the documents come from the commit the archives were built from
+      # the documents come from the commit the archives were built from (the
+      # PDF manuals are in the artifacts of the run: `manuals`)
       - name: Check out the release commit
         uses: actions/checkout@v4
         with:
@@ -62,7 +63,6 @@ jobs:
         run: |
           v=$(grep -m1 '^version' ../src/compiler/Cargo.toml | cut -d'"' -f2)
           sjasm=$(grep -m1 'SJASMPLUS_VERSION:' ../src/.github/workflows/release.yml | cut -d'"' -f2)
-          rm -f *.pdf
           sed "s/@VERSION@/$v/g; s/@PLATFORM@/all platforms/g; s/@SJASM@/$sjasm/g" ../src/dist/README.txt > README.txt
           cp ../src/CHANGELOG.md ../src/LICENSE .
           sha256sum lz80n-* > SHA256SUMS.txt
