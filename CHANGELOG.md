@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+**Library**
+
+* `layer2_copy(sx, sy, w, h, dx, dy)`: copies a rectangle of the Layer 2
+  screen to another place of it with the zxnDMA, e.g. for scrolling; clipped,
+  the rectangles may overlap, in every Layer 2 mode. In the compiler on the
+  Next too.
+
+**Speed**
+
+* `draw_image` and `draw_image_part` in 256x192: the zxnDMA copies the rows
+  of 32 pixels or more of a picture without transparent pixels. A full
+  screen is 2.9x as fast (1.12 -> 0.39 million T-states in the test
+  emulator), a 64x64 part 1.4x.
+
 ## 1.6.1 — 2026-12-07
 
 **Release packages**

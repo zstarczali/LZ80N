@@ -183,7 +183,7 @@ objektum a metóduson belül).
 
 **Beépített függvények** (a fordító valósítja meg őket)
 
-`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `nextreg` `port` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing` `music_play` `music_once` `music_stop` `music_playing`
+`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `nextreg` `port` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_copy` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing` `music_play` `music_once` `music_stop` `music_playing`
 
 **A szabványos könyvtár nevei** (LZ80N-ben írt függvények, típusok és
 konstansok). **Minden** programban foglaltak, akkor is, ha a program nem
@@ -974,6 +974,7 @@ rétegeket.
 | `fill_triangle(x0, y0, x1, y1, x2, y2, c)` | kitöltött háromszög (a csúcsok sorrendje tetszőleges) |
 | `draw_image(img, x, y)` | kép kirajzolása (lásd 16.1) |
 | `draw_image_part(img, x, y, sx, sy, w, h)` | a kép (`sx`, `sy`) kezdetű, `w` × `h` méretű részének kirajzolása, pl. egy tile (16.1) |
+| `layer2_copy(sx, sy, w, h, dx, dy)` | a képernyő (`sx`, `sy`) kezdetű, `w` × `h` méretű téglalapjának másolása a (`dx`, `dy`) pontra (zxnDMA, 14.2) |
 | `layer2_flip()` | dupla pufferelés: megjeleníti az eddig rajzolt képet, a rajzolás a másik pufferben folytatódik |
 | `layer2_mode(m)` | `L2_256`, `L2_320` vagy `L2_640` (14.1) |
 | `layer2_width()` / `layer2_height()` → word | a pillanatnyi mód mérete |
@@ -1037,6 +1038,30 @@ word h = layer2_height()   -- 192 vagy 256
   hívja a `layer2_mode`-ot.
 
 A `hires.lz80n` példa a két mód között vált.
+
+### 14.2 Másolás a képernyőn belül
+
+A `layer2_copy(sx, sy, w, h, dx, dy)` a képernyő egy téglalapját másolja a
+képernyő egy másik helyére a zxnDMA-val. Ez a görgetés gyors módja: a képet
+eltoljuk, és csak az új sávot rajzoljuk meg.
+
+```lua
+layer2_copy(8, 0, 248, 192, 0, 0)       -- görgetés balra 8 pixellel
+fill_rect(248, 0, 8, 192, 0)            -- és az új oszlopok kirajzolása
+layer2_copy(0, 0, 64, 32, 100, 50)      -- egy blokk másik helyre
+```
+
+* A két téglalap bármelyik irányban átfedheti egymást.
+* A koordináták `sword`, a méretek `word` típusúak. Ami a forrásnál vagy a
+  célnál kilóg a képernyőről, az nem másolódik.
+* Minden pixelt átmásol, a `TRANSPARENT` színűeket is.
+* Az éppen rajzolt pufferen belül dolgozik, nem a `layer2_flip` két puffere
+  között.
+* Minden módban működik. 640 × 256-ban páros `sx`, `dx` és `w` értéket
+  érdemes használni: két pixel van egy bájtban, és páratlan értéknél a
+  másolás pixelenként megy, ami sokkal lassabb.
+* A teljes 256 × 192-es képernyő görgetése kb. 0,4 millió órajelciklus:
+  28 MHz-en egy képkockánál rövidebb.
 
 ---
 
@@ -1121,11 +1146,12 @@ const LOGO_H = image_height(logo)
   csak 6 bájtot foglal. A képek és a `far` tömbök (19.1) együtt kb. 780
   KB-ot használhatnak.
 * A `draw_image` a képet a Layer 2-re másolja (abba a pufferbe, amelyikbe
-  éppen rajzolunk), minden szélen vágva. A sorokat `LDIR` másolja: egy teljes
-  képernyő 28 MHz-en kb. 2 képkocka.
+  éppen rajzolunk), minden szélen vágva. 256 × 192-ben a legalább 32 pixel
+  széles sorokat a zxnDMA másolja: egy teljes képernyő 28 MHz-en egy
+  képkockánál rövidebb idő.
 * A PNG átlátszó pixeleit (alfa < 128) **kihagyja**, ott a képernyő
-  tartalma látszik, mint a sprite-oknál. Átlátszó pixel nélküli képnél a
-  gyorsabb, sima másolás fut.
+  tartalma látszik, mint a sprite-oknál. A DMA nem tud pixelt kihagyni, ezért
+  az ilyen képet a CPU rajzolja, többször lassabban.
 * Az `image_width` és az `image_height` konstans.
 
 **Tile-ok egy képből.** A `draw_image_part(img, x, y, sx, sy, w, h)` a
@@ -1316,8 +1342,8 @@ sample_stop()
   pufferen át, amelyet a képkocka-megszakítás tölt újra. A program tovább
   fut, és az AY hang (17.1, 17.2) is működik.
 * Egyszerre egy minta szól; egy új `sample_play` lecseréli az előzőt.
-* Amíg minta szól, a DMA foglalt: a `dma_copy`, a `dma_fill` és a
-  `layer2_clear` ilyenkor a CPU-val dolgozik (helyesen, de lassabban: a
+* Amíg minta szól, a DMA foglalt: a `dma_copy`, a `dma_fill`, a
+  `layer2_clear`, a `layer2_copy` és a `draw_image` ilyenkor a CPU-val dolgozik (helyesen, de lassabban: a
   Layer 2 törlése kb. 2 képkocka).
 
 Lásd: `examples/samples.lz80n`.
@@ -1557,8 +1583,8 @@ is gyors. Ezek a szabályok akkor segítenek, ha minden ciklus számít:
    számlálóval 59 órajelciklus.
 5. **Lebegőpontos utánzat helyett `fixed`.** A `fixed + fixed` egyetlen 16
    bites összeadás.
-6. **Használd a hardvert**: a `layer2_clear`, `dma_copy` és `dma_fill` DMA-t
-   használ; a `hline` `LDIR`-t; a sprite-ok és a copper nem visznek
+6. **Használd a hardvert**: a `layer2_clear`, `layer2_copy`, `dma_copy` és
+   `dma_fill` DMA-t használ, 32 pixeltől a `hline` és a `draw_image` is; a sprite-ok és a copper nem visznek
    processzoridőt.
 7. **Belső ciklusban kerüld a hosszú stringeket.** Minden stringértékadás
    másolja a szöveget.
@@ -1678,7 +1704,7 @@ mintalejátszás és zeneimport → köztes reprezentáció és regiszteralloká
 | `print`, `write`, `at`, `ink`, `cls`, `border` | 11 |
 | `key`, `kempston`, `any_key`, `wait_key` | 12 |
 | `vsync`, `pause`, `frames`, `random`, `seed`, `cpu_speed` | 13 |
-| `layer2_visible`, `layer2_clear`, `layer2_flip`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
+| `layer2_visible`, `layer2_clear`, `layer2_copy`, `layer2_flip`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
 | `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
 | `palette`, `palette9`, `rgb9` | 15 |
 | `sprite_load`, `sprites_visible`, `sprite[n]`, `sprite_collision` | 16 |

@@ -509,11 +509,15 @@ impl Cpu {
         let len = u16::from_le_bytes([b[4], b[5]]);
         let a_fixed = (b[6] >> 4) & 3 == 2;
         let dst = u16::from_le_bytes([b[11], b[12]]);
+        // address mode 0 = decrementing, 1 = incrementing
+        let a_down = (b[6] >> 4) & 3 == 0;
+        let b_down = (b[8] >> 4) & 3 == 0;
+        let at = |start: u16, i: u16, down: bool| if down { start.wrapping_sub(i) } else { start.wrapping_add(i) };
         self.dma_bytes += len as u64;
         for i in 0..len {
-            let s = if a_fixed { src } else { src.wrapping_add(i) };
+            let s = if a_fixed { src } else { at(src, i, a_down) };
             let v = self.rd(s);
-            self.wr(dst.wrapping_add(i), v);
+            self.wr(at(dst, i, b_down), v);
         }
         self.dma_transfers += 1;
     }

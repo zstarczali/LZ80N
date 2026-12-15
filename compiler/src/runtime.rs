@@ -2023,7 +2023,9 @@ pub const IMAGES: &str = r#"
 ; db masked (1 = the picture has TRANSPARENT pixels; they are skipped).
 ; Position (signed words) in rt_img_x / rt_img_y. The picture is clipped to
 ; the screen; its 8K pages are mapped into MMU slot 1 ($2000) one at a time
-; and every visible row is copied with LDIR into the Layer 2 page in slot 0.
+; and every visible row is copied into the Layer 2 page in slot 0: with the
+; DMA from 32 pixels, with LDIR below that (the DMA needs about 500 T-states
+; to set up and 4 per byte, LDIR 21 per byte).
 rt_draw_image:
     call rt_img_desc
     jr rt_img_go
@@ -2221,6 +2223,10 @@ rt_img_go:
     ld a,(rt_img_mask)
     or a
     jr nz,.masked
+    ld a,c                  ; BC = 1..256
+    dec a
+    cp 31
+    jr nc,.dma              ; 32 pixels or more: the DMA copies them
     ldir
 .next:
     ld hl,rt_img_dy
@@ -2233,6 +2239,9 @@ rt_img_go:
     ld (rt_farpage),a
     nextreg $51,a           ; ROM back in slot 1
     ret
+.dma:
+    call rt_dma_copy
+    jr .next
 ; copy BC pixels, leaving the screen where the picture is TRANSPARENT
 .masked:
     ld a,(hl)
@@ -2371,6 +2380,361 @@ rt_img_px:   dw 0
 rt_img_py:   dw 0
 rt_img_pw:   dw 0
 rt_img_ph:   dw 0
+"#;
+
+/// `layer2_copy(sx, sy, w, h, dx, dy)`: a rectangle of the Layer 2 screen
+/// copied to another place of it.
+pub const L2COPY: &str = r#"
+; ---- layer2_copy ----
+; On the stack: sx, sy (signed), w, h, dx, dy (signed); removed here.
+; Both rectangles are clipped to the screen and may overlap. The source page
+; is in MMU slot 1 ($2000), the destination page in slot 0. A "line" is a
+; run of bytes inside one 8K page: a row in 256x192, a column in the other
+; modes (for those x and y are swapped below).
+rt_l2_copy:
+    pop bc                  ; return address
+    pop hl
+    ld (rt_lc_dy),hl
+    pop hl
+    ld (rt_lc_dx),hl
+    pop hl
+    ld (rt_lc_h),hl
+    pop hl
+    ld (rt_lc_w),hl
+    pop hl
+    ld (rt_lc_sy),hl
+    pop hl
+    ld (rt_lc_sx),hl
+    push bc
+    ld hl,(rt_l2wid)
+    ld (rt_lc_lim),hl
+    ld hl,(rt_lc_sx)
+    ld de,(rt_lc_dx)
+    ld bc,(rt_lc_w)
+    call rt_lc_clip
+    ret c
+    ld (rt_lc_sx),hl
+    ld (rt_lc_dx),de
+    ld (rt_lc_w),bc
+    ld a,(rt_l2hmax)
+    ld l,a
+    ld h,0
+    inc hl
+    ld (rt_lc_lim),hl
+    ld hl,(rt_lc_sy)
+    ld de,(rt_lc_dy)
+    ld bc,(rt_lc_h)
+    call rt_lc_clip
+    ret c
+    ld (rt_lc_sy),hl
+    ld (rt_lc_dy),de
+    ld (rt_lc_h),bc
+    ld a,(rt_l2mode)
+    or a
+    jr z,.lines
+    dec a
+    jr z,.swap
+    ; 640x256: two pixels in a byte; whole bytes only when all is even
+    ld hl,rt_lc_sx
+    ld a,(rt_lc_dx)
+    or (hl)
+    ld hl,rt_lc_w
+    or (hl)
+    rrca
+    jp c,rt_lc_pixels
+    ld hl,(rt_lc_sx)
+    srl h
+    rr l
+    ld (rt_lc_sx),hl
+    ld hl,(rt_lc_dx)
+    srl h
+    rr l
+    ld (rt_lc_dx),hl
+    ld hl,(rt_lc_w)
+    srl h
+    rr l
+    ld (rt_lc_w),hl
+.swap:
+    ld hl,(rt_lc_sx)
+    ld de,(rt_lc_sy)
+    ld (rt_lc_sy),hl
+    ld (rt_lc_sx),de
+    ld hl,(rt_lc_dx)
+    ld de,(rt_lc_dy)
+    ld (rt_lc_dy),hl
+    ld (rt_lc_dx),de
+    ld hl,(rt_lc_w)
+    ld de,(rt_lc_h)
+    ld (rt_lc_h),hl
+    ld (rt_lc_w),de
+.lines:
+    call rt_lc_order
+.line:
+    ld hl,(rt_lc_dy)
+    call rt_lc_map          ; A = page, C = line in the page
+    ld hl,rt_l2page
+    cp (hl)
+    jr z,.same
+    ld (hl),a
+    nextreg $50,a
+.same:
+    ld d,c
+    ld a,(rt_lc_dx)
+    ld e,a
+    ld hl,(rt_lc_sy)
+    call rt_lc_map
+    ld (rt_farpage),a
+    nextreg $51,a
+    ld a,c
+    or $20
+    ld h,a
+    ld a,(rt_lc_sx)
+    ld l,a
+    ld bc,(rt_lc_w)         ; 1..256
+    ld a,(rt_lc_down)
+    or a
+    jr nz,.down
+    ld a,c
+    dec a
+    cp 31
+    jr nc,.dma              ; 32 bytes or more
+    ldir
+    jr .next
+.dma:
+    call rt_dma_copy
+    jr .next
+.down:
+    call rt_lc_dma_down
+.next:
+    call rt_lc_step
+    jr nz,.line
+    ld a,$FF
+    ld (rt_farpage),a
+    nextreg $51,a           ; ROM back in slot 1
+    ret
+
+; 640x256 with an odd x or width: pixel by pixel
+rt_lc_pixels:
+    call rt_lc_order
+.row:
+    ld hl,(rt_lc_sx)
+    ld de,(rt_lc_dx)
+    ld bc,(rt_lc_w)
+.px:
+    push bc
+    push de
+    push hl
+    ld a,(rt_lc_sy)
+    ld d,a
+    call rt_point
+    pop hl
+    ex (sp),hl              ; HL = dx
+    push hl
+    ld c,a
+    ld a,(rt_lc_dy)
+    ld d,a
+    ld a,c
+    call rt_plot
+    pop de
+    pop hl
+    pop bc
+    ld a,(rt_lc_down)
+    or a
+    jr nz,.left
+    inc hl
+    inc de
+    jr .cnt
+.left:
+    dec hl
+    dec de
+.cnt:
+    dec bc
+    ld a,b
+    or c
+    jr nz,.px
+    call rt_lc_step
+    jr nz,.row
+    ret
+
+; HL = source, DE = destination (signed), BC = length; limit in rt_lc_lim.
+; Cuts what is off the screen in either of them; carry = nothing left
+rt_lc_clip:
+    call .neg
+    ret c
+    ex de,hl
+    call .neg
+    ret c
+    ex de,hl
+    push hl
+    push de
+    or a
+    sbc hl,de
+    add hl,de               ; carry = HL < DE
+    jr c,.max
+    ex de,hl
+.max:                       ; DE = the larger one
+    ld hl,(rt_lc_lim)
+    or a
+    sbc hl,de
+    jr c,.none
+    jr z,.none
+    sbc hl,bc
+    jr nc,.fits
+    add hl,bc
+    ld b,h
+    ld c,l
+.fits:
+    pop de
+    pop hl
+    ld a,b
+    or c
+    ret nz                  ; (carry clear)
+    scf
+    ret
+.none:
+    pop de
+    pop hl
+    scf
+    ret
+; HL < 0: skip -HL pixels of both; carry = no pixel left
+.neg:
+    or a
+    bit 7,h
+    ret z
+    ex de,hl
+    sbc hl,de
+    scf
+    ret pe                  ; the other one is beyond 32767
+    push hl
+    ld h,b
+    ld l,c
+    add hl,de
+    ld b,h
+    ld c,l
+    pop de
+    ld hl,0
+    ccf
+    ret
+
+; the order of the copy, for overlapping rectangles: down the screen when
+; the source is below the destination, else from the last line up; on the
+; same line from the right when the source is on the left
+rt_lc_order:
+    xor a
+    ld (rt_lc_down),a
+    ld bc,1
+    ld hl,(rt_lc_sy)
+    ld de,(rt_lc_dy)
+    sbc hl,de
+    jr z,.equal
+    jr nc,.set
+    ld bc,(rt_lc_h)
+    dec bc
+    ld hl,(rt_lc_sy)
+    add hl,bc
+    ld (rt_lc_sy),hl
+    ex de,hl
+    add hl,bc
+    ld (rt_lc_dy),hl
+    ld bc,-1
+.set:
+    ld (rt_lc_dir),bc
+    ret
+.equal:
+    ld (rt_lc_dir),bc
+    ld hl,(rt_lc_sx)
+    ld de,(rt_lc_dx)
+    or a
+    sbc hl,de
+    ret nc
+    ld a,1
+    ld (rt_lc_down),a
+    ld bc,(rt_lc_w)
+    dec bc
+    ld hl,(rt_lc_sx)
+    add hl,bc
+    ld (rt_lc_sx),hl
+    ex de,hl
+    add hl,bc
+    ld (rt_lc_dx),hl
+    ret
+
+; the next line; Z = that was the last one
+rt_lc_step:
+    ld bc,(rt_lc_dir)
+    ld hl,(rt_lc_sy)
+    add hl,bc
+    ld (rt_lc_sy),hl
+    ld hl,(rt_lc_dy)
+    add hl,bc
+    ld (rt_lc_dy),hl
+    ld hl,(rt_lc_h)
+    dec hl
+    ld (rt_lc_h),hl
+    ld a,h
+    or l
+    ret
+
+; HL = line -> A = its 8K page, C = its place in the page (0..31)
+rt_lc_map:
+    ld a,l
+    and 31
+    ld c,a
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,(rt_l2base)
+    add a,h
+    ret
+
+; copy BC bytes from HL to DE downwards (both are the last bytes)
+rt_lc_dma_down:
+    ld a,c
+    dec a
+    cp 31
+    jr c,.cpu
+    ld a,(rt_smp_on)
+    or a
+    jr nz,.cpu              ; the DMA is playing a sample
+    ld (rt_lc_psrc),hl
+    ld (rt_lc_plen),bc
+    ld (rt_lc_pdst),de
+    ld hl,rt_lc_prog
+    ld bc,(rt_lc_prog_len << 8) | $6B
+    otir
+    ret
+.cpu:
+    lddr
+    ret
+
+rt_lc_prog:
+    db %10000011            ; WR6: disable DMA
+    db %01111101            ; WR0: A->B transfer, port A address + length follow
+rt_lc_psrc:
+    dw 0
+rt_lc_plen:
+    dw 0
+    db %01000100            ; WR1: port A = memory, decrementing, timing follows
+    db %00000010            ;   timing: 2 cycles
+    db %01000000            ; WR2: port B = memory, decrementing, timing follows
+    db %00000010            ;   timing: 2 cycles
+    db %10101101            ; WR4: continuous mode, port B address follows
+rt_lc_pdst:
+    dw 0
+    db %10000010            ; WR5: stop at end of block
+    db %11001111            ; WR6: load
+    db %10000111            ; WR6: enable DMA
+rt_lc_prog_len equ $ - rt_lc_prog
+
+rt_lc_sx:   dw 0
+rt_lc_sy:   dw 0
+rt_lc_w:    dw 0
+rt_lc_h:    dw 0
+rt_lc_dx:   dw 0
+rt_lc_dy:   dw 0
+rt_lc_lim:  dw 0
+rt_lc_dir:  dw 0            ; 1 or -1: the next line
+rt_lc_down: db 0            ; 1 = each line from its last byte
 "#;
 
 /// Banked code: functions in 8K pages, called through `rt_bcall`.

@@ -141,6 +141,7 @@ asm ... end             -- raw Z80N assembly lines
   (sx, sy) of the picture (x, y: sword; the rest word; the part is clipped
   to the picture, then like a whole picture; `rt_draw_part`: the rows above
   it are skipped through `rt_img_adv`, which steps by the picture's width);
+  in 256×192, unmasked rows of 32 pixels or more are copied by the zxnDMA;
   `image_width` / `image_height` are compile-time constants.
 * `far` arrays (top level, numeric/bool elements, <= 64 KB): pages from the
   same pool as pictures (page 28 up). Element access = byte offset in HL,
@@ -361,6 +362,7 @@ Y8 in attr 4).
 |------|---|
 | `layer2_visible(on)` | port `$123B` bit 1 |
 | `layer2_clear(c)` | fill the screen (6 × 8K pages, zxnDMA) |
+| `layer2_copy(sx, sy, w, h, dx, dy)` | copy a screen rectangle inside the drawn buffer (zxnDMA from 32 bytes a line); coordinates sword, size word; clipped, may overlap; 640×256 with an odd sx, dx or w: pixel by pixel |
 | `layer2_flip()` | double buffering: show the buffer drawn so far, draw into the other (NextReg `$12` / `$13` banks) |
 | `plot(x, y, c)` / `point(x, y)` → byte | write / read one pixel; rows ≥ 192 ignored |
 | `hline(x, y, len, c)` | horizontal line, `LDIR`, clipped at x = 255 |
@@ -369,7 +371,7 @@ Y8 in attr 4).
 | `rect(x, y, w, h, c)` / `fill_rect(x, y, w, h, c)` | outline / filled rectangle |
 | `rgb(r, g, b)` → byte | r, g 0–7, b 0–3 → RRRGGGBB |
 
-`plot`, `point`, `hline`, `layer2_clear` are assembly built-ins; the rest
+`plot`, `point`, `hline`, `layer2_clear`, `layer2_copy` are assembly built-ins; the rest
 is written in LZ80N (`compiler/src/prelude.rs`) and compiled in when used.
 Pixels are accessed through **MMU slot 0** (`$0000`–`$1FFF`, NextReg `$50`):
 page = Layer 2 base (NextReg `$12` × 2) + y / 32, offset = (y & 31) × 256 + x;
@@ -404,6 +406,9 @@ every frame (`examples/palette.lz80n`).
 Transfers run in continuous mode and the CPU waits until they finish.
 Addresses are CPU (logical) addresses, so the current MMU mapping
 applies. `len = 0` does nothing. `layer2_clear` uses `dma_fill` per 8K page.
+`layer2_copy` (`runtime::L2COPY`, included when called) maps the source page
+into slot 1 and the destination page into slot 0, line by line; when the
+destination is to the right on the same lines, both DMA ports decrement.
 
 ## Target machine
 
@@ -628,8 +633,8 @@ $FDFC..       stack (grows down)
   The frame ISR (`rt_smp_tick`) reads back the port A address (WR6 $BB,
   mask $18, $A7) and refills the 2K half the DMA has left; after the end,
   halves are filled with $80 and playback stops once a silent half starts.
-  `rt_smp_on` makes `rt_dma_go` (dma_copy / dma_fill / layer2_clear) use
-  LDIR instead of the DMA. NR $08 bit 3 enables the DACs.
+  `rt_smp_on` makes `rt_dma_go` (dma_copy / dma_fill / layer2_clear / draw_image)
+  and `layer2_copy` use LDIR / LDDR instead of the DMA. NR $08 bit 3 enables the DACs.
 
 ## Music
 

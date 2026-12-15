@@ -44,6 +44,7 @@ const FUNCTIONS = {
   fill_ellipse: ['fill_ellipse(x, y, rx, ry, c)', 'Filled ellipse.', 14],
   triangle: ['triangle(x0, y0, x1, y1, x2, y2, c)', 'Triangle outline.', 14],
   fill_triangle: ['fill_triangle(x0, y0, x1, y1, x2, y2, c)', 'Filled triangle (corners in any order).', 14],
+  layer2_copy: ['layer2_copy(sx, sy, w, h, dx, dy)', 'Copy the `w` × `h` rectangle of the Layer 2 screen at (`sx`, `sy`) to (`dx`, `dy`) with the zxnDMA, e.g. for scrolling. Clipped; the rectangles may overlap. In 640 × 256 use even `sx`, `dx` and `w`.', 14],
   draw_image: ['draw_image(img, x, y)', 'Draw a picture declared with `asset img = image("file.png")`.', 16],
   draw_image_part: ['draw_image_part(img, x, y, sx, sy, w, h)', 'Draw the `w` × `h` part of a picture whose top left corner is at (`sx`, `sy`) in the picture, e.g. one tile of a tile sheet. Clipped to the picture and to the screen.', 16],
   image_width: ['image_width(img)', 'Width of a picture asset (a compile-time constant).', 16],

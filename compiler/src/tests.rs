@@ -2037,6 +2037,147 @@ print(bad)
     assert!(err("asset s = \"x.bin\"\ndraw_image_part(s, 0, 0, 0, 0, 8, 8)").contains("image asset"));
 }
 
+/// `layer2_copy` in every mode against a model: overlapping rectangles in
+/// all directions, across 8K pages, clipped on every side, odd columns in
+/// the 640 mode, empty ones.
+#[test]
+fn run_layer2_copy() {
+    // (sx, sy, w, h, dx, dy)
+    let fixed: [(i32, i32, i32, i32, i32, i32); 21] = [
+        (0, 1, 256, 191, 0, 0),             // scroll up, down, left, right
+        (0, 0, 256, 191, 0, 1),
+        (1, 0, 255, 192, 0, 0),
+        (0, 0, 255, 192, 1, 0),
+        (0, 0, 700, 300, 0, 0),             // onto itself
+        (0, 0, 700, 300, 8, 0),             // the whole screen, any mode
+        (8, 0, 700, 300, 0, 0),
+        (0, 0, 700, 300, 0, 8),
+        (0, 8, 700, 300, 0, 0),
+        (10, 20, 31, 5, 100, 60),           // 31, 32 and 33 bytes in a line
+        (10, 20, 32, 31, 100, 60),
+        (10, 20, 33, 32, 12, 20),
+        (-5, -6, 40, 40, 60, 70),           // off the top left corner
+        (60, 70, 40, 40, -7, -9),
+        (230, 170, 100, 100, 3, 3),
+        (3, 3, 100, 100, 230, 170),
+        (20, 20, 0, 5, 0, 0),               // nothing
+        (20, 20, 5, 0, 0, 0),
+        (-50, 0, 50, 50, 10, 10),
+        (700, 10, 50, 50, 10, 10),
+        (-30000, 10, 65000, 50, 30000, 10),
+    ];
+    let mut seed = 12345u32;
+    let mut rnd = |n: i32| {
+        seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+        ((seed >> 8) % n as u32) as i32
+    };
+    for (mode, (w, h)) in [(256usize, 192usize), (320, 256), (640, 256)].into_iter().enumerate() {
+        let mut cases = fixed.to_vec();
+        for i in 0..40 {
+            let (sx, sy) = (rnd(w as i32 + 40) - 20, rnd(h as i32 + 40) - 20);
+            let near = i % 2 == 0;
+            let (dx, dy) = if near { (sx + rnd(9) - 4, sy + rnd(5) - 2) } else { (rnd(w as i32) - 20, rnd(h as i32) - 20) };
+            cases.push((sx, sy, rnd(120), rnd(90), dx, dy));
+        }
+        let byte = |p: usize, i: usize| (p * 37 + i * 101 + (i >> 8) * 13 + (i * i >> 5)) as u8;
+        // where pixel x, y is: page, offset, shift, mask
+        let at = |x: usize, y: usize| match mode {
+            0 => (y / 32, (y % 32) * 256 + x, 0, 0xFF),
+            1 => (x / 32, (x % 32) * 256 + y, 0, 0xFF),
+            _ => (x / 64, (x / 2 % 32) * 256 + y, if x % 2 == 0 { 4 } else { 0 }, 15u8),
+        };
+        // a few copies in each program: an error is easy to find
+        for (n, part) in cases.chunks(4).enumerate() {
+            let mut src = format!("layer2_visible(true)\nlayer2_mode({mode})\n");
+            let mut want = vec![vec![0u8; w]; h];
+            for (y, row) in want.iter_mut().enumerate() {
+                for (x, v) in row.iter_mut().enumerate() {
+                    let (p, o, s, m) = at(x, y);
+                    *v = byte(p, o) >> s & m;
+                }
+            }
+            for &(sx, sy, cw, ch, dx, dy) in part {
+                src += &format!("layer2_copy({sx}, {sy}, {cw}, {ch}, {dx}, {dy})\n");
+                let old = want.clone();
+                for y in 0..h as i32 {
+                    for x in 0..w as i32 {
+                        let (i, j) = (x - dx, y - dy);
+                        let (fx, fy) = (sx + i, sy + j);
+                        if i >= 0 && j >= 0 && i < cw && j < ch && fx >= 0 && fy >= 0 && fx < w as i32 && fy < h as i32 {
+                            want[y as usize][x as usize] = old[fy as usize][fx as usize];
+                        }
+                    }
+                }
+            }
+            src += "print(1)\n";
+            let fill = |cpu: &mut Cpu| {
+                for p in 0..10 {
+                    for a in 0..8192 {
+                        cpu.pages.entry(16 + p as u8).or_insert_with(|| vec![0; 8192].try_into().unwrap())[a] = byte(p, a);
+                    }
+                }
+            };
+            let (out, cpu) = run_with(&format!("r_l2copy_{mode}_{n}"), &src, fill).unwrap();
+            assert_eq!(out, "1\n");
+            for y in 0..h {
+                for x in 0..w {
+                    let (p, o, s, m) = at(x, y);
+                    assert_eq!(cpu.pages[&(16 + p as u8)][o] >> s & m, want[y][x], "pixel {x},{y}\n{src}");
+                }
+            }
+        }
+    }
+    assert!(err("layer2_copy(0, 0, 8, 8, 1)").contains("argument"));
+}
+
+/// `layer2_copy`: an argument may call a function that copies too; while a
+/// sample plays the CPU copies, in both directions.
+#[test]
+fn run_layer2_copy_nested_and_sample() {
+    expect(
+        "r_l2copy_nested",
+        "layer2_clear(0)
+hline(0, 0, 8, 3)
+function f() -> sword
+    layer2_copy(0, 0, 8, 1, 0, 100)
+    return 50
+end
+layer2_copy(0, 0, 4, 1, 20, f())
+print(point(0, 100), point(7, 100), point(8, 100), point(20, 50), point(23, 50), point(24, 50))
+",
+        "3 3 0 3 3 0\n",
+    );
+    let src = "asset hum = \"assets/hum.wav\"
+asset pic = image(\"assets/landscape.png\")
+layer2_clear(0)
+draw_image(pic, 0, 0)
+byte a = point(0, 5)
+byte b = point(99, 5)
+sample_loop(hum)
+layer2_copy(0, 0, 100, 20, 1, 0)
+bool ok = point(1, 5) == a and point(100, 5) == b
+layer2_copy(1, 0, 100, 20, 0, 0)
+ok = ok and point(0, 5) == a and point(99, 5) == b
+draw_image(pic, 0, 60)
+ok = ok and point(0, 65) == a and point(99, 65) == b
+print(ok, sample_playing())
+";
+    let Some((out, _)) = run_with("r_l2copy_smp", src, |_| {}) else { return };
+    assert_eq!(out, "true true\n");
+}
+
+/// Wide rows of a picture without transparent pixels go through the DMA,
+/// narrow ones do not.
+#[test]
+fn run_draw_image_dma() {
+    let src = |w: u32| format!("asset pic = image(\"assets/landscape.png\")\ndraw_image_part(pic, 0, 0, 0, 0, {w}, 10)\n");
+    let base = run_with("r_img_dma0", &src(31), |_| {}).unwrap().1.dma_transfers;
+    assert_eq!(base, 0);
+    for w in [32, 33, 256] {
+        assert_eq!(run_with("r_img_dma", &src(w), |_| {}).unwrap().1.dma_transfers, 10, "width {w}");
+    }
+}
+
 #[test]
 fn run_triangles() {
     let src = r#"
@@ -5436,6 +5577,8 @@ draw_image(badge, 100, 20)
 draw_image(badge, -10, 180)
 draw_image_part(badge, 200, 100, 8, 8, 16, 16)
 draw_image_part(landscape, -4, 150, 32, 40, 64, 48)
+layer2_copy(0, 40, 200, 60, 3, 44)
+layer2_copy(0, 100, 90, 20, 5, 100)
 print(W, image_height(badge), image_width(landscape), image_height(landscape))
 far byte big[20000]
 big[19999] = 5

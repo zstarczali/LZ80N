@@ -182,7 +182,7 @@ inside a method).
 
 **Built-in functions** (implemented by the compiler)
 
-`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `nextreg` `port` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing` `music_play` `music_once` `music_stop` `music_playing`
+`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `nextreg` `port` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_copy` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing` `music_play` `music_once` `music_stop` `music_playing`
 
 **Standard library names** (functions, types and constants written in LZ80N).
 They are reserved in **every** program, even one that does not use the
@@ -965,6 +965,7 @@ through.
 | `fill_triangle(x0, y0, x1, y1, x2, y2, c)` | filled triangle (corners in any order) |
 | `draw_image(img, x, y)` | draw a picture (see 16.1) |
 | `draw_image_part(img, x, y, sx, sy, w, h)` | draw the `w` × `h` part of a picture at (`sx`, `sy`), e.g. one tile (16.1) |
+| `layer2_copy(sx, sy, w, h, dx, dy)` | copy the `w` × `h` rectangle at (`sx`, `sy`) of the screen to (`dx`, `dy`) (zxnDMA, 14.2) |
 | `layer2_flip()` | double buffering: show the image drawn so far, draw into the other buffer |
 | `layer2_mode(m)` | `L2_256`, `L2_320` or `L2_640` (14.1) |
 | `layer2_width()` / `layer2_height()` → word | size of the current mode |
@@ -1024,6 +1025,30 @@ word h = layer2_height()   -- 192 or 256
   program calls `layer2_mode`.
 
 The example `hires.lz80n` switches between the two modes.
+
+### 14.2 Copying on the screen
+
+`layer2_copy(sx, sy, w, h, dx, dy)` copies a rectangle of the screen to
+another place of it, with the zxnDMA. It is the quick way to scroll: move
+the picture, then draw only the new strip.
+
+```lua
+layer2_copy(8, 0, 248, 192, 0, 0)       -- scroll left by 8 pixels
+fill_rect(248, 0, 8, 192, 0)            -- and draw the new columns
+layer2_copy(0, 0, 64, 32, 100, 50)      -- a block to another place
+```
+
+* The two rectangles may overlap in any direction.
+* The coordinates are `sword`, the size is `word`. What is off the screen,
+  at the source or at the destination, is not copied.
+* Every pixel is copied, `TRANSPARENT` ones too.
+* It works inside the buffer being drawn, not between the two buffers of
+  `layer2_flip`.
+* It works in every mode. In 640 × 256 use even `sx`, `dx` and `w`: two
+  pixels share a byte, and with an odd one the copy goes pixel by pixel,
+  which is much slower.
+* Scrolling the whole 256 × 192 screen takes about 0.4 million clock
+  cycles: less than one frame at 28 MHz.
 
 ---
 
@@ -1108,11 +1133,11 @@ const LOGO_H = image_height(logo)
   only 6 bytes. Pictures and `far` arrays (19.1) together can use about
   780 KB.
 * `draw_image` copies the picture into Layer 2 (the buffer being drawn),
-  clipped at every edge. Rows are copied with `LDIR`: a full screen takes
-  about 2 frames at 28 MHz.
+  clipped at every edge. In 256 × 192 the zxnDMA copies the rows that are at
+  least 32 pixels wide: a full screen takes less than a frame at 28 MHz.
 * Transparent PNG pixels (alpha < 128) are **skipped**, so the screen shows
-  through, like with sprites. A picture without transparent pixels is
-  copied with the faster plain copy.
+  through, like with sprites. The DMA cannot skip pixels, so the CPU draws such a
+  picture, several times slower.
 * `image_width` and `image_height` are constants.
 
 **Tiles from one picture.** `draw_image_part(img, x, y, sx, sy, w, h)`
@@ -1302,8 +1327,8 @@ sample_stop()
   `$7000`–`$7FFF` that the frame interrupt refills. The program goes on,
   and the AY sound (17.1, 17.2) keeps working.
 * One sample sounds at a time; a new `sample_play` replaces the current one.
-* While a sample plays, the DMA is busy: `dma_copy`, `dma_fill` and
-  `layer2_clear` then do their work with the CPU (correct, but slower:
+* While a sample plays, the DMA is busy: `dma_copy`, `dma_fill`,
+  `layer2_clear`, `layer2_copy` and `draw_image` then do their work with the CPU (correct, but slower:
   clearing Layer 2 takes about 2 frames).
 
 See `examples/samples.lz80n`.
@@ -1539,8 +1564,8 @@ care. These rules help when every cycle counts:
    with a `word` counter takes 59 clock cycles.
 5. **Prefer `fixed` to emulated floating point.** `fixed + fixed` is a single
    16-bit addition.
-6. **Use the hardware**: `layer2_clear`, `dma_copy` and `dma_fill` use the
-   DMA; `hline` uses `LDIR`; sprites and the copper cost no CPU time.
+6. **Use the hardware**: `layer2_clear`, `layer2_copy`, `dma_copy` and
+   `dma_fill` use the DMA, `hline` and `draw_image` from 32 pixels too; sprites and the copper cost no CPU time.
 7. **Avoid long strings in inner loops.** Every string assignment copies the
    text.
 8. **Check the generated code.** `lz80nc -S` writes the `.asm` file with the
@@ -1656,7 +1681,7 @@ register allocation.
 | `print`, `write`, `at`, `ink`, `cls`, `border` | 11 |
 | `key`, `kempston`, `any_key`, `wait_key` | 12 |
 | `vsync`, `pause`, `frames`, `random`, `seed`, `cpu_speed` | 13 |
-| `layer2_visible`, `layer2_clear`, `layer2_flip`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
+| `layer2_visible`, `layer2_clear`, `layer2_copy`, `layer2_flip`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
 | `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
 | `palette`, `palette9`, `rgb9` | 15 |
 | `sprite_load`, `sprites_visible`, `sprite[n]`, `sprite_collision` | 16 |
