@@ -1063,6 +1063,9 @@ layer2_copy(0, 0, 64, 32, 100, 50)      -- egy blokk másik helyre
 * A teljes 256 × 192-es képernyő görgetése kb. 0,4 millió órajelciklus:
   28 MHz-en egy képkockánál rövidebb.
 
+Az `examples/scroll.lz80n` egy tájat görget mindkét irányba, képkockánként 2
+pixellel.
+
 ---
 
 ## 15. Paletták
@@ -1750,6 +1753,7 @@ mintalejátszás és zeneimport → köztes reprezentáció és regiszteralloká
 | `shapes.lz80n` | körök, ellipszisek, vágás, dupla pufferelés |
 | `images.lz80n` | PNG képek a Layer 2-n, átlátszóság |
 | `tiles.lz80n` | térkép egyetlen kép tile-jaiból, `draw_image_part` |
+| `scroll.lz80n` | simán görgetett táj, `layer2_copy` |
 | `banks.lz80n` | `far` tömbök: 16 KB-os barlangtérkép memóriabankokban |
 | `bignum.lz80n` | `long` és `fixed16`: nagy pontszámok, 12!, ágyúgolyó pályája |
 | `recursion.lz80n` | rekurzió: fraktálfa, Hanoi tornyai, kölcsönös rekurzió |

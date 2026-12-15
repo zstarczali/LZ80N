@@ -34,7 +34,7 @@ CONTENTS
   docs/manual-hu.pdf         Programozói kézikönyv (magyar)
   docs/*.md                  the same manuals and the technical specification
                              as Markdown text
-  examples/                  25 example programs, their pictures and
+  examples/                  26 example programs, their pictures and
                              the include files of modules.lz80n (lib/)
   next/lz80n/                the compiler and the LZ80N IDE that run on the
                              Next itself: copy the folder to the SD card,
@@ -273,6 +273,7 @@ In examples/ (compile any of them with lz80nc examples/NAME.lz80n):
     music      ProTracker 3 music
     sprites    hardware sprites from a PNG
     images     PNG pictures on Layer 2 with transparency
+    scroll     a scrolling landscape with the DMA (layer2_copy)
     tables     array initialisers
     life       Game of Life on a 2-D array
     banks      far arrays: a 16 KB cave map in memory banks

@@ -1050,6 +1050,9 @@ layer2_copy(0, 0, 64, 32, 100, 50)      -- a block to another place
 * Scrolling the whole 256 × 192 screen takes about 0.4 million clock
   cycles: less than one frame at 28 MHz.
 
+`examples/scroll.lz80n` scrolls a landscape in both directions, 2 pixels in
+every frame.
+
 ---
 
 ## 15. Palettes
@@ -1727,6 +1730,7 @@ register allocation.
 | `shapes.lz80n` | circles, ellipses, clipping, double buffering |
 | `images.lz80n` | PNG pictures on Layer 2, transparency |
 | `tiles.lz80n` | a map drawn from the tiles of one picture, `draw_image_part` |
+| `scroll.lz80n` | a smooth scrolling landscape, `layer2_copy` |
 | `banks.lz80n` | `far` arrays: a 16 KB cave map in memory banks |
 | `bignum.lz80n` | `long` and `fixed16`: big scores, 12!, a cannonball's path |
 | `recursion.lz80n` | recursion: a fractal tree, the Towers of Hanoi, mutual recursion |

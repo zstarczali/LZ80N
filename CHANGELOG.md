@@ -8,6 +8,8 @@
   screen to another place of it with the zxnDMA, e.g. for scrolling; clipped,
   the rectangles may overlap, in every Layer 2 mode. In the compiler on the
   Next too.
+* New example: `scroll.lz80n`, a landscape scrolling smoothly in both
+  directions.
 
 **Speed**
 

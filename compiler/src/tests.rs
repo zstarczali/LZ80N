@@ -2166,6 +2166,29 @@ print(ok, sample_playing())
     assert_eq!(out, "true true\n");
 }
 
+/// examples/scroll.lz80n: after scrolling to the end of the world and part
+/// of the way back, the screen is the landscape drawn afresh.
+#[test]
+fn run_scroll_example() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/scroll.lz80n");
+    let src = std::fs::read_to_string(path).unwrap();
+    // (a bounded loop, then every pixel compared with a new column)
+    let n = 600;
+    let looped = src.replace("while true do\n    vsync()", &format!("for n = 1, {n} do\n    vsync()"));
+    assert_ne!(looped, src);
+    let (scrolled, a) = run_with("r_scroll", &(looped.clone() + "print(left)\n"), |_| {}).unwrap();
+    let fresh = looped + "for i = 0, 255 do column(byte(i), left + i) end\nprint(left)\n";
+    let (out, b) = run_with("r_scroll_fresh", &fresh, |_| {}).unwrap();
+    // 512 steps to the right, 88 back
+    assert!(scrolled.ends_with("848\n"), "{scrolled}");
+    assert_eq!(scrolled, out);
+    for y in 0..192 {
+        for x in 0..256 {
+            assert_eq!(a.l2_pixel(x, y), b.l2_pixel(x, y), "pixel {x},{y}");
+        }
+    }
+}
+
 /// Wide rows of a picture without transparent pixels go through the DMA,
 /// narrow ones do not.
 #[test]
