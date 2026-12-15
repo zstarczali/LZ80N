@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+* `layer2_copy` (copy a rectangle of the Layer 2 screen) in highlighting,
+  completion and hover help.
+
 ## 1.6.0
 
 * Follows LZ80N 1.6.0: `draw_image_part` (a part of a picture, e.g. one

@@ -3060,6 +3060,19 @@ function builtin_stmt(word e) -> bool
         oi("call rt_smp_play")
         return true
     end
+    if text_is(name, "layer2_copy") then
+        -- sx, sy, w, h, dx, dy on the stack; rt_l2_copy removes them
+        if not want_args(e, 6) then return true end
+        uses_l2copy = true
+        word ca = a
+        for i = 0, 5 do
+            gen(ca, 2, i < 2 or i > 3)
+            oi("push hl")
+            ca = nx[ca]
+        end
+        oi("call rt_l2_copy")
+        return true
+    end
     if text_is(name, "dma_copy") or text_is(name, "dma_fill") then
         -- copy: HL = source, DE = destination, BC = length;
         -- fill: DE = destination, BC = length, A = value
@@ -3826,6 +3839,7 @@ const MAXASSET = 64
 byte nassets = 0
 word far_arr_pages = 0      -- pages of far arrays (cleared at startup)
 bool uses_samples = false
+bool uses_l2copy = false
 bool uses_notes = false
 bool uses_trig = false
 bool uses_music = false
@@ -5839,6 +5853,7 @@ function generate()
         ai += 1
     end
     if any_img then ocopy("lib/rt_images.asm") end
+    if uses_l2copy then ocopy("lib/rt_l2copy.asm") end
     if uses_samples then ocopy("lib/rt_samples.asm") end
     if uses_notes then ocopy("lib/rt_notes.asm") end
     if uses_music then ocopy("lib/rt_music.asm") end

@@ -92,7 +92,8 @@ and a Layer 2 program such as `life` about 13 s (at first 34 s).
 output), reads `tokens.bin` and writes `out.asm` for `asm.lz80n`. The runtime
 comes from SD card files, the texts of `compiler/src/runtime.rs`, `font.rs`
 and `prelude.rs`: `rt_start.asm`, `rt_lib.asm`, `rt_long.asm`,
-`rt_banked.asm`, `rt_font.asm`, `rt_images.asm`, `rt_samples.asm`,
+`rt_banked.asm`, `rt_font.asm`, `rt_images.asm`, `rt_l2copy.asm`,
+`rt_samples.asm`,
 `rt_notes.asm`, `lib_*.lz80n` (the tests and `--export-selfhost` make
 them).
 
@@ -122,7 +123,7 @@ header of each file is read here, `asset_info.lz80n`, the conversion is
 done by `assets.nex`), `sprite_load draw_image image_width image_height
 sample_play sample_loop sample_stop sample_playing music_play music_once
 music_stop music_playing ay_write note_period
-dma_copy dma_fill cpu_speed`, `include` (relative to the including file),
+dma_copy dma_fill layer2_copy cpu_speed`, `include` (relative to the including file),
 the standard modules `sound` (its driver runs in the interrupt), `sprites` (the
 `Sprite` class and `sprite[]`), `file`, `Layer 2`, `palette` and `copper`
 (pulled in by the same words as in `compiler/src/prelude.rs`), and code

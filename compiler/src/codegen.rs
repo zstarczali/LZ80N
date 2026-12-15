@@ -221,13 +221,15 @@ struct Gen {
     first_page: u32,
     /// sample playback (DAC) is used
     uses_samples: bool,
+    /// `layer2_copy` is called: `runtime::L2COPY` is needed.
+    uses_l2copy: bool,
     /// .pt3 music is used
     uses_music: bool,
 }
 
 const INTRINSICS: &[&str] = &[
     "print", "write", "vsync", "border", "sprite_load", "memory", "nextreg", "port",
-    "plot", "point", "hline", "layer2_clear", "layer2_flip", "layer2_mode", "layer2_width", "layer2_height", "dma_copy", "dma_fill", "addr", "key", "kempston", "frames", "cls", "at", "ink",
+    "plot", "point", "hline", "layer2_clear", "layer2_flip", "layer2_mode", "layer2_width", "layer2_height", "layer2_copy", "dma_copy", "dma_fill", "addr", "key", "kempston", "frames", "cls", "at", "ink",
     "cpu_speed", "random", "seed", "pause", "any_key", "wait_key",
     "abs", "min", "max", "clamp", "sqrt", "sin", "cos", "atan2", "round",
     "len", "sub", "find", "val", "asc", "chr", "str", "upper", "lower",
@@ -5137,6 +5139,18 @@ impl Gen {
                 self.e("call rt_l2_flip");
                 return Ok(None);
             }
+            "layer2_copy" => {
+                // sx, sy, w, h, dx, dy on the stack; rt_l2_copy removes them
+                argc(6)?;
+                self.uses_l2copy = true;
+                for (i, arg) in args.iter().enumerate() {
+                    let ty = if matches!(i, 2 | 3) { Ty::Word } else { Ty::SWord };
+                    self.gen_expr(arg, ty)?;
+                    self.e("push hl");
+                }
+                self.e("call rt_l2_copy");
+                return Ok(None);
+            }
             "layer2_clear" => {
                 argc(1)?;
                 self.gen_expr(&args[0], Ty::Byte)?;
@@ -5658,6 +5672,9 @@ impl Gen {
         }
         if self.uses_recursion {
             out.push_str(runtime::RECURSION);
+        }
+        if self.uses_l2copy {
+            out.push_str(runtime::L2COPY);
         }
         if self.uses_samples {
             out.push_str(runtime::SAMPLES);

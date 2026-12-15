@@ -180,6 +180,7 @@ pub fn selfhost_support_files() -> Vec<(String, Vec<u8>)> {
         ("lib/rt_long.asm".into(), runtime::long().into_bytes()),
         ("lib/rt_banked.asm".into(), runtime::BANKED.as_bytes().to_vec()),
         ("lib/rt_images.asm".into(), runtime::IMAGES.as_bytes().to_vec()),
+        ("lib/rt_l2copy.asm".into(), runtime::L2COPY.as_bytes().to_vec()),
         ("lib/rt_samples.asm".into(), runtime::SAMPLES.as_bytes().to_vec()),
         ("lib/rt_notes.asm".into(), codegen::notes_asm().into_bytes()),
         ("lib/rt_trig.asm".into(), codegen::trig_asm().into_bytes()),
