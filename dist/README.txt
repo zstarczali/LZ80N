@@ -34,7 +34,7 @@ CONTENTS
   docs/manual-hu.pdf         Programozói kézikönyv (magyar)
   docs/*.md                  the same manuals and the technical specification
                              as Markdown text
-  examples/                  24 example programs, their pictures and
+  examples/                  25 example programs, their pictures and
                              the include files of modules.lz80n (lib/)
   next/lz80n/                the compiler and the LZ80N IDE that run on the
                              Next itself: copy the folder to the SD card,

@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.7.0
 
-* `layer2_copy` (copy a rectangle of the Layer 2 screen) in highlighting,
+* Follows LZ80N 1.7.0: `layer2_copy` (copy a rectangle of the Layer 2 screen) in highlighting,
   completion and hover help.
 
 ## 1.6.0
