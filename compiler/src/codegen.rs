@@ -69,10 +69,11 @@ enum Sym {
     FConst(i64),
     /// string constant
     SConst(String),
-    /// Embedded data; `patterns` is set for sprite pattern assets.
+    /// Embedded data; `patterns` (number, pattern count) is set for sprite
+    /// pattern assets: the name is a constant, the number of the asset.
     /// `sample`: a .wav sound (descriptor at `label`)
     /// `music`: a .pt3 module (descriptor at `label`)
-    Asset { label: String, patterns: Option<u32>, image: Option<(u32, u32)>, sample: bool, music: bool },
+    Asset { label: String, patterns: Option<(u32, u32)>, image: Option<(u32, u32)>, sample: bool, music: bool },
     /// `far` array: elements of `ty` from 8K page `page` on.
     Far { ty: Ty, len: u32, sub: [u32; 3], page: u32 },
 }
@@ -199,6 +200,8 @@ struct Gen {
     structs: Vec<StructDef>,
     struct_ids: HashMap<String, usize>,
     assets: Vec<(String, Vec<u8>)>,
+    /// Sprite pattern assets in order: label, first 8K page, pattern count.
+    sprite_assets: Vec<(String, u32, u32)>,
     /// Layer 2 pictures: (label, image, first 8K page).
     images: Vec<(String, crate::assets::Image, u32)>,
     /// Contents of the banked 8K pages (pictures, far arrays): (page, bytes, note).
@@ -891,17 +894,32 @@ impl Gen {
             return Ok(());
         }
         let a = crate::assets::load(&full).map_err(|e| Diag::new(pos, e))?;
-        self.assets.push((label.clone(), a.bytes));
-        self.globals.insert(name.to_string(), Sym::Asset { label, patterns: a.patterns, image: None, sample: false, music: false });
+        let patterns = match a.patterns {
+            Some(count) => {
+                // sprite patterns: in 8K pages, a descriptor in the program
+                let pages = a.bytes.len().div_ceil(8192) as u32;
+                let first = self.alloc_pages(pages, pos)?;
+                for (k, pg) in a.bytes.chunks(8192).enumerate() {
+                    self.far_pages.push((first + k as u32, pg.to_vec(), format!("sprite patterns {name}")));
+                }
+                self.sprite_assets.push((label.clone(), first, count));
+                Some((self.sprite_assets.len() as u32 - 1, count))
+            }
+            None => {
+                self.assets.push((label.clone(), a.bytes));
+                None
+            }
+        };
+        self.globals.insert(name.to_string(), Sym::Asset { label, patterns, image: None, sample: false, music: false });
         Ok(())
     }
 
     /// `n` consecutive 8K pages from the pool above the Layer 2 buffers
-    /// (page 28 = 16K bank 14 up to the 1 MB limit).
+    /// (page 28 = 16K bank 14 up to the last page of a 2 MB Next).
     fn alloc_pages(&mut self, n: u32, pos: Pos) -> R<u32> {
         let first = self.far_pages.iter().map(|(p, _, _)| p + 1).max().unwrap_or(self.first_page);
-        if first + n > 224 {
-            return Err(Diag::new(pos, "pictures and `far` arrays need more than the Next's 1 MB of memory"));
+        if first + n > PAGES {
+            return Err(Diag::new(pos, "assets and `far` arrays need more than the memory of a 2 MB Next (about 1.5 MB for them)"));
         }
         Ok(first)
     }
@@ -3038,6 +3056,7 @@ impl Gen {
             ExprKind::Int(v) => Some(*v),
             ExprKind::Name(n) => match self.lookup(n) {
                 Some(Sym::Const(v)) => Some(v),
+                Some(Sym::Asset { patterns: Some((id, _)), .. }) => Some(id as i64),
                 _ => None,
             },
             ExprKind::Unary(UnOp::Neg, x) => self.const_eval(x).map(|v| -v),
@@ -3108,7 +3127,8 @@ impl Gen {
             ExprKind::Binary(BinOp::Concat, ..) => {
                 return Err(Diag::new(e.pos, "a string cannot be used as a number here"))
             }
-            ExprKind::Name(n) if matches!(self.lookup(n), Some(Sym::Const(_))) => None,
+            ExprKind::Name(n)
+                if matches!(self.lookup(n), Some(Sym::Const(_) | Sym::Asset { patterns: Some(_), .. })) => None,
             ExprKind::Name(_) | ExprKind::Index(..) | ExprKind::Field(..) => match self.obj_of(e)? {
                 Obj { lay: Lay::Prim(t), len: None, .. } => Some(t),
                 Obj { len: Some(_), .. } => return Err(Diag::new(e.pos, "array used without an index")),
@@ -5180,12 +5200,36 @@ impl Gen {
             }
             "sprite_load" => {
                 argc(2)?;
-                let found = match &args[1].kind {
-                    ExprKind::Name(n) => self.lookup(n),
-                    _ => None,
+                // an asset, or its number: 0, 1, ... in the order of the
+                // sprite assets, the value of their names
+                let other_asset = matches!(&args[1].kind, ExprKind::Name(n)
+                    if matches!(self.lookup(n), Some(Sym::Asset { patterns: None, .. })));
+                if self.sprite_assets.is_empty() || other_asset {
+                    return Err(Diag::new(args[1].pos, "second argument must be a sprite asset (.png / .spr) or its number"));
+                }
+                let Some(id) = self.const_eval(&args[1]) else {
+                    if let Some(first) = self.const_eval(&args[0]) {
+                        if !(0..64).contains(&first) {
+                            return Err(Diag::new(args[0].pos, format!("there is no pattern slot {first} (0..63)")));
+                        }
+                    }
+                    self.gen_expr(&args[0], Ty::Byte)?;
+                    self.e("push af");
+                    self.gen_expr(&args[1], Ty::Byte)?;
+                    self.e("ld hl,rt_pat_tab");
+                    self.e("add hl,a");
+                    self.e("add hl,a");
+                    self.e(&format!("cp {}", self.sprite_assets.len()));
+                    self.e("pop bc");
+                    self.e("ld a,b");
+                    self.e("call c,rt_sprite_upload"); // no such number: nothing
+                    return Ok(None);
                 };
-                let Some(Sym::Asset { label, patterns: Some(count), .. }) = found else {
-                    return Err(Diag::new(args[1].pos, "second argument must be a sprite asset (.png / .spr)"));
+                let Some((label, _, count)) = usize::try_from(id).ok().and_then(|i| self.sprite_assets.get(i)).cloned() else {
+                    return Err(Diag::new(
+                        args[1].pos,
+                        format!("there is no sprite asset {id} (0..{})", self.sprite_assets.len() - 1),
+                    ));
                 };
                 if let Some(first) = self.const_eval(&args[0]) {
                     if first < 0 || first + count as i64 > 64 {
@@ -5197,7 +5241,6 @@ impl Gen {
                 }
                 self.gen_expr(&args[0], Ty::Byte)?;
                 self.e(&format!("ld hl,{label}"));
-                self.e(&format!("ld d,{count}"));
                 self.e("call rt_sprite_upload");
                 return Ok(None);
             }
@@ -5576,8 +5619,9 @@ impl Gen {
     }
 
     /// Resident code (main program and resident functions), the stubs of the
-    /// banked functions and the banked code pages.
-    fn code_layout(&self, opts: &Options, banked: &HashSet<String>) -> (String, String, String) {
+    /// banked functions, the banked code pages and the end of the pages used.
+    fn code_layout(&self, opts: &Options, banked: &HashSet<String>) -> (String, String, String, u32) {
+        let first = self.far_pages.iter().map(|(p, _, _)| p + 1).max().unwrap_or(self.first_page);
         let mut resident = if opts.optimize { peephole::optimize(&self.code) } else { self.code.clone() };
         let mut stubs = String::new();
         let mut pages_text = String::new();
@@ -5591,7 +5635,7 @@ impl Gen {
             }
         }
         if items.is_empty() {
-            return (resident, stubs, pages_text);
+            return (resident, stubs, pages_text, first);
         }
         items.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         let mut pages: Vec<(usize, Vec<usize>)> = Vec::new();
@@ -5604,9 +5648,8 @@ impl Gen {
                 None => pages.push((sz, vec![i])),
             }
         }
-        let first = self.far_pages.iter().map(|(p, _, _)| p + 1).max().unwrap_or(self.first_page) as usize;
         for (k, (_, members)) in pages.iter().enumerate() {
-            let page = first + k;
+            let page = first + k as u32;
             let _ = writeln!(pages_text, "; code page {page}\n    MMU 2 e, {page}\n    ORG $4000");
             // calls between functions of the same page need no rt_bcall
             let here: HashSet<&str> = members.iter().map(|&i| self.fn_chunks[i].1.as_str()).collect();
@@ -5618,11 +5661,11 @@ impl Gen {
                 let _ = writeln!(stubs, "{label}:\n    ld hl,{label}_bank\n    ld a,{page}\n    jp rt_bcall");
             }
         }
-        (resident, stubs, pages_text)
+        (resident, stubs, pages_text, first + pages.len() as u32)
     }
 
     fn finish(&self, opts: &Options, banked: &HashSet<String>) -> String {
-        let (code, stubs, code_pages) = self.code_layout(opts, banked);
+        let (code, stubs, code_pages, pages_end) = self.code_layout(opts, banked);
         let code_banked = !stubs.is_empty();
         let mut out = String::new();
         let _ = writeln!(out, "; Generated by lz80nc {} (LZ80N compiler) -- do not edit", env!("CARGO_PKG_VERSION"));
@@ -5662,6 +5705,13 @@ impl Gen {
             let mut bytes = vec![s.len().to_string()];
             bytes.extend(s.bytes().map(|b| b.to_string()));
             let _ = writeln!(out, "{l}: db {}", bytes.join(","));
+        }
+        if !self.sprite_assets.is_empty() {
+            // in order: `sprite_load` with a number indexes this table
+            out.push_str("rt_pat_tab:\n");
+            for (l, page, count) in &self.sprite_assets {
+                let _ = writeln!(out, "{l}: db {page},{count}");
+            }
         }
         for (l, bytes) in &self.assets {
             let _ = writeln!(out, "{l}:");
@@ -5710,13 +5760,19 @@ impl Gen {
             out.push_str(&trig_asm());
         }
         out.push_str(&self.data);
+        if pages_end > PAGES {
+            out.push_str("\n    ASSERT 0, \"code, assets and far arrays need more than the memory of a 2 MB Next\"\n");
+        }
+        // pages above bank 47: the .nex asks for a 2 MB Next, also when only
+        // cleared (not stored) pages are there
+        let cfg = if pages_end > PAGES_1MB { CFG_2MB } else { "SAVENEX CFG 0" };
         let _ = write!(
             out,
             "\n__program_end:\n    ASSERT __program_end <= $FD00, \"main program and data too large: move code into functions (banked automatically) and big arrays into far arrays\"\n\n\
              {}\
              \x20   SAVENEX OPEN \"{}\", __start, $FDFD\n\
              \x20   SAVENEX CORE 3,0,0\n\
-             \x20   SAVENEX CFG 0\n\
+             \x20   {cfg}\n\
              \x20   SAVENEX AUTO\n\
              \x20   SAVENEX CLOSE\n",
             self.image_pages() + &code_pages,
@@ -5758,6 +5814,12 @@ impl Gen {
             .collect()
     }
 }
+
+/// 8K pages of a 2 MB Next (16K banks 0-111) and of a 1 MB one (0-47).
+const PAGES: u32 = 224;
+const PAGES_1MB: u32 = 96;
+/// Border 0, no file handle, next registers reset, 2 MB required.
+pub const CFG_2MB: &str = "SAVENEX CFG 0,0,0,1";
 
 /// Code banking: the resident area ends at $FD00 (32000 bytes from $8000);
 /// sizes are estimates, so leave a margin. A code page holds 8192 bytes.

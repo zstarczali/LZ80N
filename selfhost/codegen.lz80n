@@ -829,7 +829,11 @@ function const_eval(word e) -> bool
             cv = const_value(s)
             return true
         end
-        return false
+        -- patterns: the number of the asset
+        byte pa = asset_arg(e, AK_PAT)
+        if pa == 255 then return false end
+        cv = pat_count(pa)
+        return true
     end
     if k == E_UNARY then
         if not const_eval(n1[e]) then return false end
@@ -2266,6 +2270,11 @@ function gen(word e, byte w, bool sg)
         const_eval(e)
         load_const(cv, w, sg)
     elseif k == E_NAME then
+        if asset_arg(e, AK_PAT) ~= 255 then
+            const_eval(e)
+            load_const(cv, w, sg)
+            return
+        end
         word s = var_sym(e, n1[e])
         if s == 0 then return end
         if sk[s] == SK_CONST and sty[s] ~= TY_STR then
@@ -2978,24 +2987,43 @@ function builtin_stmt(word e) -> bool
     word a = n2[e]
     if text_isx(name, "s|prite_load") then
         if not want_args(e, 2) then return true end
-        byte sa = asset_arg(nx[a], AK_PAT)
-        if sa == 255 then
+        -- an asset, or its number: 0, 1, ... in the order of the pattern
+        -- assets, the value of their names
+        byte npat = pat_count(nassets)
+        word cnt = 1
+        bool ok = npat ~= 0
+        if const_eval(nx[a]) then
+            ok = cv >= 0 and cv < npat
+            byte sa = 0
+            while ok and (not is_pat(sa) or pat_count(sa) ~= cv) do sa += 1 end
+            if ok then cnt = tabw[W_AS_N + sa] end
+        elseif nk[nx[a]] == E_NAME then
+            word ns = lookup(n1[nx[a]])
+            if ns ~= 0 and sk[ns] == SK_ASSET then ok = false end
+        end
+        if not ok then
             if fail_node(nx[a]) then msg("second argument must be a pattern asset (.png / .spr)") end
             return true
         end
         if const_eval(a) then
-            if cv < 0 or cv + tabw[W_AS_N + sa] > 64 then
+            if cv < 0 or cv + cnt > 64 then
                 if fail_node(a) then msg("these patterns do not fit the 64 pattern slots") end
                 return true
             end
         end
         gen(a, 1, false)
+        oi("push hl")
+        gen(nx[a], 1, false)
         oi("ld a,l")
-        os("    ld hl,")
-        o_asset(sa)
-        os("\n    ld d,")
-        odec(tabw[W_AS_N + sa])
-        os("\n    call rt_s")
+        oi("ld hl,rt_pat_tab")
+        oi("add hl,a")
+        oi("add hl,a")
+        os("    cp ")
+        odec(npat)
+        onl()
+        oi("pop bc")
+        oi("ld a,c")
+        os("    call c,rt_s")       -- no such number: nothing
         os("prite_upload\n")
         return true
     end
@@ -3829,8 +3857,8 @@ end
 
 -- ---------------------------------------------------------------- assets
 
-const AK_PAT = 1            -- a PNG sheet of 16x16 patterns (converted: a_NAME.bin)
-const AK_RAW = 2            -- the file as it is (.spr: patterns)
+const AK_PAT = 1            -- a PNG sheet of 16x16 patterns (converted: a_NAME.bin), in 8K pages
+const AK_RAW = 2            -- the file as it is (.spr: patterns, in 8K pages)
 const AK_IMG = 3            -- a picture for Layer 2, in 8K pages
 const AK_WAV = 4            -- a sample, in 8K pages
 const AK_MUS = 5            -- a .pt3 module rendered to AY registers, in 8K pages
@@ -3875,7 +3903,7 @@ end
 
 function asset_pages(word it, byte a, word n) -> bool
     if word(next_page) + n > 224 then
-        if fail_node(it) then msg("pictures and `far` arrays need more than the Next's 1 MB of memory") end
+        if fail_node(it) then msg("assets and `far` arrays need more than a 2 MB Next has") end
         return false
     end
     tabb[B_AS_PAGE + a] = next_page
@@ -3993,11 +4021,7 @@ function declare_asset(word it)
                 return
             end
             long n = long(ai_wid / 16) * long(ai_hgt / 16)
-            if n > 64 then
-                ai_close()
-                asset_err(it, "more than the 64 8-bit patterns the Next holds")
-                return
-            end
+            if n > 64 then n = 65 end        -- too many (below)
             tabw[W_AS_N + a] = word(n)
             tabw[W_AS_LENL + a] = word(n) * 256
         end
@@ -4024,6 +4048,12 @@ function declare_asset(word it)
         asset_err(it, ai_err)
         return
     end
+    if tabw[W_AS_N + a] > 64 then
+        asset_err(it, "more than the 64 8-bit patterns the Next holds")
+        return
+    end
+    -- patterns: 32 in a page
+    if tabw[W_AS_N + a] ~= 0 and not asset_pages(it, a, (tabw[W_AS_N + a] + 31) / 32) then return end
     word s = new_sym(SK_ASSET, name, TY_NONE)
     sid[s] = a
     nassets += 1
@@ -4041,6 +4071,22 @@ function asset_arg(word e, byte k) -> byte
     return 255
 end
 
+-- does asset a hold patterns (a PNG sheet or a .spr)?
+function is_pat(byte a) -> bool
+    return tabw[W_AS_N + a] ~= 0
+end
+
+-- the pattern assets before asset a: its number, when it is one
+function pat_count(byte a) -> byte
+    byte n = 0
+    byte i = 0
+    while i < a do
+        if is_pat(i) then n += 1 end
+        i += 1
+    end
+    return n
+end
+
 function o_asset(byte a)
     os("a_")
     otok(tabw[W_AS_NAME + a])
@@ -4056,15 +4102,29 @@ end
 
 -- the descriptors and resident data of the assets
 function asset_data()
+    -- the patterns, in order: a number indexes this table
     byte a = 0
+    os("rt_pat_tab:\n")
     while a < nassets do
-        o_asset(a)
-        os(":\n")
-        byte k = tabb[B_AS_KIND + a]
-        if k == AK_PAT then
-            os("    incbin \"")
+        if is_pat(a) then
             o_asset(a)
-            os(".bin\"\n")
+            os(": db ")
+            odec(tabb[B_AS_PAGE + a])
+            ob(',')
+            odec(tabw[W_AS_N + a])
+            onl()
+        end
+        a += 1
+    end
+    a = 0
+    while a < nassets do
+        byte k = tabb[B_AS_KIND + a]
+        if not is_pat(a) then
+            o_asset(a)
+            os(":\n")
+        end
+        if is_pat(a) then
+            -- done above
         elseif k == AK_RAW then
             os("    incbin \"")
             otok(tabw[W_AS_PATH + a])
@@ -4175,12 +4235,12 @@ function far_data_out()
     end
 end
 
--- the 8K pages of the pictures and samples
+-- the 8K pages of the pictures, patterns, samples and music
 function asset_pages_out()
     byte a = 0
     while a < nassets do
         byte k = tabb[B_AS_KIND + a]
-        if k == AK_IMG or k == AK_WAV or k == AK_MUS then
+        if tabb[B_AS_NP + a] ~= 0 then
             long total = long(tabw[W_AS_LENH + a]) << 16 | long(tabw[W_AS_LENL + a])
             long per = 8192
             if k == AK_IMG then
@@ -4194,6 +4254,8 @@ function asset_pages_out()
                 if n > per then n = per end
                 if k == AK_IMG then
                     os("; picture ")
+                elseif is_pat(a) then
+                    os("; patterns ")
                 elseif k == AK_MUS then
                     os("; music ")
                 else
@@ -4203,8 +4265,13 @@ function asset_pages_out()
                 os("\n    MMU 1 e, ")
                 odec(tabb[B_AS_PAGE + a] + i)
                 os("\n    ORG $2000\n    incbin \"")
-                o_asset(a)
-                os(".bin\", ")
+                if k == AK_RAW then
+                    otok(tabw[W_AS_PATH + a])
+                else
+                    o_asset(a)
+                    os(".bin")
+                end
+                os("\", ")
                 odec32(off)
                 os(", ")
                 odec32(n)
@@ -4862,6 +4929,10 @@ function declare_var(word s, bool top, bool far_)
                 unsupported(s, "this far array")
                 return
             end
+            if word(next_page) + pages > 224 then
+                unsupported(s, "this far array")        -- beyond the last page
+                return
+            end
             spage[v] = next_page
             if init ~= 0 or far_noinit then
                 -- its values are stored in the pages, or it has none (not
@@ -5427,7 +5498,8 @@ function global_data() -> word
     k = 0
     while k < nassets do
         total += tabw[W_AS_LENL + k] + 6
-        if tabb[B_AS_KIND + k] == AK_WAV or tabb[B_AS_KIND + k] == AK_MUS then total -= tabw[W_AS_LENL + k] end
+        -- in 8K pages (a picture has no length here)
+        if tabb[B_AS_NP + k] ~= 0 then total -= tabw[W_AS_LENL + k] end
         k += 1
     end
     return total
@@ -5827,7 +5899,7 @@ function generate()
         main_chunks(mend)
         if failed then return end
     end
-    if resident_used > RESIDENT_LIMIT then
+    if resident_used > RESIDENT_LIMIT or next_page > 224 then
         if fail_at(0, 0) then
             msg("not supported by the self-hosted compiler yet: a program this large (resident estimate: globals ")
             msg_dec(0, word(est_globals))
@@ -6015,7 +6087,8 @@ function generate()
     onl()
     oi("SAVENEX OPEN \"out.nex\", __start, $FDFD")
     oi("SAVENEX CORE 3,0,0")
-    oi("SAVENEX CFG 0")
+    -- pages above bank 47: the .nex asks for a 2 MB Next
+    if next_page > 96 then oi("SAVENEX CFG 0,0,0,1") else oi("SAVENEX CFG 0") end
     oi("SAVENEX AUTO")
     oi("SAVENEX CLOSE")
 end

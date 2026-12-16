@@ -56,7 +56,7 @@ const FUNCTIONS = {
   palette_select: ['palette_select(layer, second)', 'Show the first (`false`) or the second (`true`) palette of a layer.', 15],
   rgb9: ['rgb9(r, g, b) -> word', '9-bit colour: r, g, b 0–7.', 15],
   // 16 sprites
-  sprite_load: ['sprite_load(first, asset)', 'Upload the sprite patterns of a PNG asset, starting at pattern slot `first`.', 16],
+  sprite_load: ['sprite_load(first, asset)', 'Upload the sprite patterns of a PNG or .spr asset, starting at pattern slot `first`. `asset` is its name or its number (a byte: 0, 1, ... in the order of the declarations).', 16],
   sprites_visible: ['sprites_visible(on, over_border)', 'Turn the sprite layer on/off, optionally over the border.', 16],
   sprite_collision: ['sprite_collision() -> bool', 'Hardware collision flag: the non-transparent pixels of two sprites overlapped since the last call (port `$303B`, cleared by the read). Find the pair with `sprite[a].overlaps(sprite[b])`.', 16],
   // 17 sound

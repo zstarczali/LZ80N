@@ -26,7 +26,11 @@ pub fn load(path: &Path) -> Result<Asset, String> {
             if data.len() % 256 != 0 || data.is_empty() {
                 return Err(format!("`{}`: .spr size must be a multiple of 256 bytes", path.display()));
             }
-            Ok(Asset { patterns: Some((data.len() / 256) as u32), bytes: data })
+            let n = (data.len() / 256) as u32;
+            if n > 64 {
+                return Err(format!("`{}`: {n} patterns; the Next holds at most 64 8-bit sprite patterns", path.display()));
+            }
+            Ok(Asset { patterns: Some(n), bytes: data })
         }
         _ => Ok(Asset { bytes: data, patterns: None }),
     }
