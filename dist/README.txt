@@ -237,6 +237,7 @@ Built-in and library functions (selection):
               layer2_mode(L2_320 / L2_640) layer2_width layer2_height
               layer2_copy(sx, sy, w, h, dx, dy)
     sprites   asset sheet = "ships.png"   sprite_load(0, sheet)
+              sprite_load(0, id)        (another sheet by number: 0, 1, ...)
               sprite[n].position(x, y)  sprite[n].show(pattern)
     pictures  asset pic = image("title.png")   draw_image(pic, x, y)
     palette   palette palette9 palette_select rgb9 (PAL_..._2: second palettes)

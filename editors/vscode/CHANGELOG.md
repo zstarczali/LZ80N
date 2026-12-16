@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.0
+
+* Follows LZ80N 1.8.0: the hover help of `sprite_load` describes the number of a sprite asset
+  (choosing the patterns at run time).
+
 ## 1.7.0
 
 * Follows LZ80N 1.7.0: `layer2_copy` (copy a rectangle of the Layer 2 screen) in highlighting,

@@ -545,6 +545,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     println!("wrote {}", asm_path.display());
+    if asm.contains(codegen::CFG_2MB) {
+        println!("note: this program needs a 2 MB Next (it uses memory above 16K bank 47)");
+    }
     if asm_only {
         return ExitCode::SUCCESS;
     }

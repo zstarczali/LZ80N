@@ -8,7 +8,7 @@ fordítja, és `.nex` fájlba csomagolja, amely közvetlenül fut a Nexten vagy
 emulátorban. Nincs interpreter, nincs virtuális gép és nincs szemétgyűjtő: amit
 leírsz, az Z80N utasításokká válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.7.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.8.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -1127,7 +1127,7 @@ Az `asset`-et a fordító fordításkor alakítja át és építi be a programba
   sprite-mintákra vágja, balról jobbra és fentről lefelé, legfeljebb 64
   mintát. A színeket a Next `RRRGGGBB` formátumára alakítja. Az átlátszó
   pixelekből (alfa < 128) a sprite-átlátszósági szín (`$E3`) lesz.
-* `.spr`: nyers 8 bites sprite-minták (egyenként 256 bájt).
+* `.spr`: nyers 8 bites sprite-minták (egyenként 256 bájt), legfeljebb 64.
 * `.wav`: hangminta (17.3).
 * `.pt3`: zene (17.4).
 
@@ -1146,8 +1146,13 @@ const LOGO_H = image_height(logo)
 * A PNG-t a fordító `RRRGGGBB` formátumra alakítja. A pixelek **saját
   memórialapokra** kerülnek (a 14. 16K-s banktól felfelé), nem a 31 KB-os
   programterületre, így egy teljes 256 × 192-es kép (48 KB) a programban
-  csak 6 bájtot foglal. A képek és a `far` tömbök (19.1) együtt kb. 780
-  KB-ot használhatnak.
+  csak 6 bájtot foglal. A képek, a sprite-minták, a hangminták, a zene
+  és a `far` tömbök (19.1) együtt 2 MB-os Nexten kb. 1,5 MB-ot, 1 MB-oson kb.
+  540 KB-ot használhatnak: ez 32, illetve 11 teljes képernyős kép.
+* Ha egy programnak több memória kell, mint amennyi az 1 MB-os gépben van (47
+  fölötti 16K-s bankok), a `.nex` fájl jelzi, hogy 2 MB-os Next szükséges, és
+  az `lz80nc` is kiír egy megjegyzést. Ehhez nem kell kapcsoló, `--sjasmplus`
+  mellett sem.
 * A `draw_image` a képet a Layer 2-re másolja (abba a pufferbe, amelyikbe
   éppen rajzolunk), minden szélen vágva. 256 × 192-ben a legalább 32 pixel
   széles sorokat a zxnDMA másolja: egy teljes képernyő 28 MHz-en egy
@@ -1198,6 +1203,31 @@ sprite[1].scale = 1                -- 0..3: x1, x2, x4, x8
 sprite[1].visible = true
 sprite[1].update()                 -- a módosított mezők elküldése a hardvernek
 ```
+
+**Több mintakészlet.** A Next egyszerre 64 mintát tárol, de egy programban sok
+sprite-asset lehet: saját memórialapokra kerülnek, nem a 31 KB-os
+programterületre, és a többi assettel meg a `far` tömbökkel közös memórián
+(16.1) osztoznak. Egy asset egész 8K-s lapokat foglal (laponként 32 minta), a
+programterületből pedig 2 bájtot. A `sprite_load` lecseréli az aktív mintákat, például két pálya
+között:
+
+```lua
+asset forest = "assets/forest.spr"
+asset cave = "assets/cave.spr"
+asset castle = "assets/castle.png"
+byte sets[] = {forest, cave, castle}
+
+function start_level(byte level)          -- 0, 1, 2
+    sprite_load(0, sets[level])
+end
+```
+
+A sprite-asset neve egy `byte` szám: 0, 1, 2 … a deklarálás sorrendjében. A
+`sprite_load` második paramétere ilyen név vagy bármilyen `byte` kifejezés.
+Ha nincs ilyen számú asset, nem tölt be semmit, a 63. hely utánra eső mintákat
+pedig kihagyja; ha mindkét paraméter konstans, ezek fordítási hibák. A képernyőn
+lévő sprite-ok azonnal megváltoznak, ezért előbb rejtsd el őket, vagy közvetlenül
+a `vsync()` után tölts.
 
 | Mező | Leírás |
 |------|--------|
@@ -1488,7 +1518,8 @@ scores[i] = scores[i - 1] + 10
   több dimenzió; tömbönként legfeljebb 64 KB. Csak a legfelső szinten
   deklarálható.
 * Az adatok 8K-s lapokon vannak a 14. 16K-s banktól felfelé, a képekkel
-  (`image(...)`) közös területen: együtt kb. 780 KB. A kezdőérték a `.nex`
+  (`image(...)`), a sprite-mintákkal, a hangmintákkal és a zenével közös
+  területen: együtt 2 MB-os Nexten kb. 1,5 MB, 1 MB-oson kb. 540 KB. A kezdőérték a `.nex`
   fájl része; a kezdőérték nélküli tömböket induláskor nullázza a program
   (28 MHz-en 8 KB-onként kb. 1 ms).
 * A `far noinit byte buf[60000]` tömböt nem nullázza: amíg a program nem ír
@@ -1667,7 +1698,7 @@ változtatni.
   hívó lapját, így a bankolt függvények lapokon át is hívhatják egymást,
   adhatnak vissza értéket, és minden más is a szokásos módon működik. Egy
   hívás kb. 150 T-ciklussal drágább.
-* A kódlapok a képek és a `far` tömbök után következnek (a 14. 16K-s
+* A kódlapok az assetek és a `far` tömbök után következnek (a 14. 16K-s
   banktól felfelé). A megszakításkezelők rezidensek maradnak; az általuk
   hívott függvények lehetnek bankoltak (a lapozást a kezelő elmenti és
   visszaállítja).

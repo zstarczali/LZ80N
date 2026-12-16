@@ -949,17 +949,38 @@ rt_max_u16:
     ret
 
 ; ---- hardware sprites ----
-; A = first pattern slot, HL = pattern data, D = number of 256-byte patterns
+; A = first pattern slot, HL = descriptor: db first 8K page, db number of
+; 256-byte patterns. The pages are mapped into MMU slot 1 ($2000) one at a
+; time; patterns beyond slot 63 are left out.
 rt_sprite_upload:
+    cp 64
+    ret nc
     ld bc,$303B
     out (c),a               ; select pattern slot
-    ld c,$5B
+    ld b,a
+    ld a,64
+    sub b                   ; slots from there on
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    cp d
+    jr nc,.page
+    ld d,a
+.page:
+    ld a,e
+    ld (rt_farpage),a
+    nextreg $51,a
+    ld hl,$2000
+    ld bc,$005B
+    ld a,32                 ; patterns in a page
 .p:
-    ld b,0
     otir                    ; 256 bytes to the pattern port
     dec d
+    ret z
+    dec a
     jr nz,.p
-    ret
+    inc e
+    jr .page
 
 ; ---- text output: Next tilemap in text mode (40x32, 1-bit font) ----
 ; tilemap  $6000..$69FF (40*32 entries: char, attribute)

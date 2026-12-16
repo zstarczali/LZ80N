@@ -9,7 +9,7 @@ on the Next or in an emulator. There is no interpreter, no virtual machine and
 no garbage collector: what you write becomes Z80N instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.7.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.8.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -1114,7 +1114,7 @@ is relative to the source file.
   sprite patterns, left to right and top to bottom, at most 64 patterns.
   Colours are converted to the Next's `RRRGGGBB` format. Transparent pixels
   (alpha < 128) become the sprite transparency colour `$E3`.
-* `.spr`: raw 8-bit sprite patterns (256 bytes each).
+* `.spr`: raw 8-bit sprite patterns (256 bytes each), at most 64.
 * `.wav`: a sound sample (17.3).
 * `.pt3`: music (17.4).
 
@@ -1133,8 +1133,12 @@ const LOGO_H = image_height(logo)
 * The PNG is converted to `RRRGGGBB` when compiling. Its pixels are stored
   in their **own memory pages** (from 16K bank 14 up), not in the 31 KB
   program area, so a full 256 × 192 picture (48 KB) costs the program
-  only 6 bytes. Pictures and `far` arrays (19.1) together can use about
-  780 KB.
+  only 6 bytes. Pictures, sprite patterns, samples, music and `far` arrays
+  (19.1) together can use about 1.5 MB on a 2 MB Next and 540 KB on a 1 MB
+  one: 32 or 11 full-screen pictures.
+* A program that needs more than the 1 MB machine has (16K banks above 47) is
+  marked in the `.nex` file as needing a 2 MB Next, and `lz80nc` prints a
+  note. No option is needed, with `--sjasmplus` either.
 * `draw_image` copies the picture into Layer 2 (the buffer being drawn),
   clipped at every edge. In 256 × 192 the zxnDMA copies the rows that are at
   least 32 pixels wide: a full screen takes less than a frame at 28 MHz.
@@ -1184,6 +1188,31 @@ sprite[1].scale = 1                -- 0..3: x1, x2, x4, x8
 sprite[1].visible = true
 sprite[1].update()                 -- send the changed fields to the hardware
 ```
+
+**Several pattern sets.** The Next holds 64 patterns at a time, but a program
+can have many sprite assets: they are stored in their own memory pages, not in
+the 31 KB program area, and share their memory (16.1) with the other assets and
+the `far` arrays. Each asset takes whole 8K pages (32 patterns in a page) and 2 bytes
+of the program area. `sprite_load` replaces the active patterns, for example between two
+levels:
+
+```lua
+asset forest = "assets/forest.spr"
+asset cave = "assets/cave.spr"
+asset castle = "assets/castle.png"
+byte sets[] = {forest, cave, castle}
+
+function start_level(byte level)          -- 0, 1, 2
+    sprite_load(0, sets[level])
+end
+```
+
+The name of a sprite asset is a `byte` number: 0, 1, 2 … in the order of the
+declarations. The second argument of `sprite_load` is such a name or any `byte`
+expression. A number without an asset loads nothing, and patterns that
+would go beyond slot 63 are left out; when both arguments are constants, these are compile
+errors. Sprites on the screen change at once, so hide them first or load
+right after `vsync()`.
 
 | Field | Description |
 |-------|-------------|
@@ -1472,7 +1501,8 @@ scores[i] = scores[i - 1] + 10
 * Element types: `byte`, `sbyte`, `word`, `sword`, `fixed`, `bool`; one or
   more dimensions; at most 64 KB per array. Declared at the top level.
 * The data is stored in 8K pages from 16K bank 14 up, shared with the
-  pictures (`image(...)`): about 780 KB together. The values of an
+  pictures (`image(...)`), sprite patterns, samples and music: together
+  about 1.5 MB on a 2 MB Next, 540 KB on a 1 MB one. The values of an
   initialiser are part of the `.nex` file; arrays without one are cleared
   when the program starts (about 1 ms for each 8K at 28 MHz).
 * `far noinit byte buf[60000]` is not cleared: until the program writes its
@@ -1644,7 +1674,7 @@ automatically, largest first. Nothing changes in the source.
   function's page, calls it and maps the caller's page back, so banked
   functions can call each other across pages, return values and use
   everything else as usual. A call costs about 150 T-states extra.
-* Code pages come after the pictures and `far` arrays (from 16K bank 14
+* Code pages come after the assets and `far` arrays (from 16K bank 14
   up). Interrupt handlers stay resident; functions they call may be banked
   (the mapping is saved and restored).
 * The main program can be large too. If it does not fit even with all its

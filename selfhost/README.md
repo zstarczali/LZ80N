@@ -117,7 +117,7 @@ structs and classes (fields with defaults, array and struct fields, `{...}`
 values, constructors `Type(...)` with or without `init`, methods and `self`,
 `extends`, `super.m()`, `Type.m(obj)`, struct arrays, struct and string
 parameters by reference, functions and methods returning structs or strings
-through `r_NAME` buffers), assets (`asset name = "file.png"` patterns, `.spr` and other files as they
+through `r_NAME` buffers), assets (`asset name = "file.png"` and `.spr` patterns in 8K pages, other files as they
 are, `image("file.png")` pictures in 8K pages, `.wav` samples, `.pt3` music; the
 header of each file is read here, `asset_info.lz80n`, the conversion is
 done by `assets.nex`), `sprite_load draw_image image_width image_height

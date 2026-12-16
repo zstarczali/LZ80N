@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.8.0 — 2026-12-16
+
+**Library**
+
+* Sprite assets (`.png` sheets and `.spr`) are stored in their own 8K memory
+  pages, like pictures and samples, not in the 31 KB program area (2 bytes
+  each stay there). Two full sets of 64 patterns used to stop the build
+  with `address $10000 outside the 64K address space`.
+* The name of a sprite asset is a number (0, 1, 2 ... in the order of the
+  declarations), and `sprite_load(first, id)` takes a variable or an array
+  element too, e.g. to change the patterns between game levels. In the
+  compiler on the Next too.
+* A `.spr` file of more than 64 patterns is a compile error.
+* Programs that use memory above 16K bank 47 (e.g. more than 11 full-screen
+  pictures) ask for a 2 MB Next in the `.nex` file: `SAVENEX CFG 0,0,0,1`.
+  SjASMPlus refused them with `2MB bank (48..111) stored without 2MbRamReq`,
+  and with the built-in assembler the request was missing when only `far`
+  arrays without initial values were there. `lz80nc` prints a note about it.
+* The manuals gave a wrong size for the memory of assets and `far` arrays:
+  it is about 1.5 MB on a 2 MB Next and 540 KB on a 1 MB one (not 780 KB).
+* For inline assembly: the label `a_NAME` of a sprite asset is now a
+  descriptor (first 8K page, number of patterns), not the patterns.
+
 ## 1.7.0 — 2026-12-15
 
 **Library**

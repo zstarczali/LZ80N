@@ -789,6 +789,132 @@ fn png_conversion() {
     assert_eq!(a.bytes[256], 0xE2); // would be $E3: nudged
 }
 
+/// Memory above bank 47: the .nex asks for a 2 MB Next, also when the pages
+/// there are only cleared (not stored), and all of it can be used.
+#[test]
+fn two_megabytes() {
+    let arrays = |n: usize| {
+        let decls: String = (0..n).map(|i| format!("far byte a{i}[65535]\n")).collect();
+        let last = n - 1;
+        decls + &format!("a0[65534] = 5\na{last}[65534] += 7\nprint(a0[65534], a{last}[65534], a{last}[0])\n")
+    };
+    let sh = SelfHost::new();
+    // 8 arrays: pages 28..91; 9: 28..99; 24: 28..219
+    for (n, two_mb) in [(8, false), (9, true), (24, true)] {
+        let src = arrays(n);
+        let asm = compile_source(&src, "t.nex").unwrap_or_else(|e| panic!("{}", e[0]));
+        assert_eq!(asm.contains("SAVENEX CFG 0,0,0,1"), two_mb, "{n} arrays");
+        let nex = crate::asm::assemble(&asm, std::path::Path::new(".")).unwrap().nex.unwrap().1;
+        assert_eq!(nex[8], two_mb as u8, "{n} arrays: RAM required");
+        assert_eq!(run(&format!("r_2mb_{n}"), &src).unwrap(), "5 7 0\n");
+        let asm = sh.compile(&src).unwrap();
+        assert_eq!(asm.contains("SAVENEX CFG 0,0,0,1"), two_mb, "self-hosted, {n} arrays");
+    }
+    assert!(err(&arrays(25)).contains("2 MB Next"));
+    assert!(sh.compile(&arrays(25)).is_err());
+}
+
+/// Banks above 47 that are stored: SjASMPlus refuses them without the 2 MB
+/// flag; it must accept the output and make the same NEX.
+#[test]
+fn two_megabytes_stored() {
+    let dir = std::env::temp_dir().join("lz80nc_2mb");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut src = String::new();
+    for k in 0..32u32 {
+        let px: Vec<u8> = (0..256 * 192u32).flat_map(|i| [(i + k) as u8, (i >> 8) as u8, (k * 8) as u8, 255]).collect();
+        std::fs::write(dir.join(format!("s{k}.png")), crate::assets::encode_png(256, 192, &px)).unwrap();
+        src += &format!("asset s{k} = image(\"s{k}.png\")\n");
+    }
+    src += "draw_image(s31, 0, 0)\nprint(point(77, 100))\n";
+    let asm = crate::compile_with(&src, "t.nex", true, &dir).unwrap_or_else(|e| panic!("{}", e[0]));
+    let out = crate::asm::assemble(&asm, &dir).unwrap_or_else(|e| panic!("{}", e[0]));
+    let (end, nex) = (out.symbols16()["__main_end"], out.nex.unwrap().1);
+    assert_eq!((nex[8], nex[18 + 109]), (1, 1), "2 MB, bank 109 stored");
+    let mut cpu = load_nex(&nex).unwrap();
+    while cpu.pc != end {
+        cpu.tick().unwrap();
+    }
+    // the last picture (pages 214..219) is on the screen: row 100 is in the
+    // fourth page of the Layer 2 buffer (bank 8)
+    let want = crate::assets::rgb_to_332((100 * 256 + 77 + 31) as u8, 100, 31 * 8);
+    assert_eq!(cpu.pages[&(16 + 3)][4 * 256 + 77], want);
+    let Some(sj) = sjasmplus() else { return };
+    std::fs::write(dir.join("t.asm"), &asm).unwrap();
+    assert!(Command::new(&sj).current_dir(&dir).args(["--nologo", "t.asm"]).status().unwrap().success());
+    assert!(nex == std::fs::read(dir.join("t.nex")).unwrap());
+}
+
+/// Sprite assets live in 8K pages, not in the 31K program area, and
+/// `sprite_load` takes their number at run time: four full sets (64K).
+const SPRITE_SETS: &str = r#"
+asset forest = "assets/set0_tmp.spr"
+asset cave = "assets/set1_tmp.spr"
+asset castle = "assets/set2_tmp.spr"
+asset space = "assets/set3_tmp.spr"
+asset few = "assets/set4_tmp.spr"
+const LAST = space
+byte levels[] = {castle, forest, LAST}
+far byte big[10]
+interrupt frame
+    big[1] += 1
+end
+function use(byte first, byte id)
+    sprite_load(first, id)
+end
+big[0] = 77
+sprite_load(0, SET)
+byte n = 2
+if MODE == 1 then sprite_load(0, levels[n]) end
+if MODE == 2 then use(0, cave) end
+if MODE == 3 then use(62, few) end          -- only 2 of its 3 patterns fit
+if MODE == 4 then use(0, 5) end             -- no such set
+if MODE == 5 then use(64, few) end          -- no such slot
+print(forest, cave, castle, space, few, big[0])
+"#;
+
+fn sprite_set(k: usize) -> Vec<u8> {
+    let patterns = if k == 4 { 3 } else { 64 };
+    (0..patterns * 256).map(|i| (i / 256 * 5 + i * 3 + k * 41 + 1) as u8).collect()
+}
+
+/// The program and the pattern memory it must leave behind.
+fn sprite_set_cases() -> Vec<(String, Vec<u8>)> {
+    let src = |set: &str, mode: u8| SPRITE_SETS.replace("SET)", &format!("{set})")).replace("MODE", &mode.to_string());
+    let mut tail = sprite_set(0);
+    tail[62 * 256..].copy_from_slice(&sprite_set(4)[..512]);
+    vec![
+        (src("castle", 0), sprite_set(2)),
+        (src("1", 0), sprite_set(1)),
+        (src("forest", 1), sprite_set(3)),
+        (src("forest", 2), sprite_set(1)),
+        (src("forest", 3), tail),
+        (src("forest", 4), sprite_set(0)),
+        (src("forest", 5), sprite_set(0)),
+    ]
+}
+
+#[test]
+fn sprite_sets_by_number() {
+    let dir = std::env::temp_dir().join("lz80n_sprite_sets").display().to_string().replace(std::path::MAIN_SEPARATOR, "/");
+    std::fs::create_dir_all(&dir).unwrap();
+    for k in 0..5 {
+        std::fs::write(format!("{dir}/set{k}_tmp.spr"), sprite_set(k)).unwrap();
+    }
+    for (i, (src, want)) in sprite_set_cases().iter().enumerate() {
+        let src = src.replace("assets/", &format!("{dir}/"));
+        if let Some((out, cpu)) = run_with(&format!("r_sprite_sets_{i}"), &src, |_| {}) {
+            assert_eq!(out, "0 1 2 3 4 77\n", "case {i}");
+            assert!(cpu.patterns[..] == want[..], "case {i}: patterns");
+        }
+    }
+    let asset = format!("asset s = \"{dir}/set4_tmp.spr\"\n");
+    assert!(err(&format!("{asset}sprite_load(0, 1)")).contains("no sprite asset 1"));
+    assert!(err(&format!("{asset}byte b = 0\nsprite_load(64, b)")).contains("no pattern slot"));
+    std::fs::write(format!("{dir}/big_tmp.spr"), vec![1u8; 65 * 256]).unwrap();
+    assert!(err(&format!("asset s = \"{dir}/big_tmp.spr\"")).contains("at most 64"));
+}
+
 #[test]
 fn run_sprites() {
     let png = write_test_png("run.png");
@@ -5625,6 +5751,14 @@ sample_stop()
     for f in ["sprites.png", "ships.png", "test_tmp.spr", "landscape.png", "badge.png", "boom.wav", "hum.wav"] {
         sd.push((format!("assets/{f}"), std::fs::read(ex.join("assets").join(f)).unwrap()));
     }
+    // sets of patterns chosen by number
+    let sets: Vec<String> = sprite_set_cases().into_iter().map(|c| c.0).collect();
+    for k in 0..5 {
+        let f = format!("assets/set{k}_tmp.spr");
+        std::fs::write(ex.join(&f), sprite_set(k)).unwrap();
+        sd.push((f, sprite_set(k)));
+    }
+    let programs: Vec<&str> = programs.iter().copied().chain(sets.iter().map(|s| s.as_str())).collect();
     let dir = std::env::temp_dir().join("lz80n_sh_assets");
     for (i, src) in programs.iter().enumerate() {
         let (want, rcpu) = run_with(&format!("sh_as_{i}"), src, |_| {}).unwrap();
@@ -5672,6 +5806,9 @@ sample_stop()
         }
     }
     let _ = std::fs::remove_file(ex.join("assets/test_tmp.spr"));
+    for k in 0..5 {
+        let _ = std::fs::remove_file(ex.join(format!("assets/set{k}_tmp.spr")));
+    }
 }
 
 
