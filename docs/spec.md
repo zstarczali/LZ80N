@@ -323,7 +323,15 @@ Converted at compile time and embedded in the program:
   mapped to RRRGGGBB (the Next's default sprite palette). Alpha < 128 →
   transparent index `$E3`; opaque pixels that would map to `$E3` become `$E2`.
   At most 64 patterns.
-* `.spr` → raw 8-bit patterns (multiple of 256 bytes).
+* `.spr` → raw 8-bit patterns (multiple of 256 bytes, at most 64 patterns).
+
+  Pictures, patterns, samples, music, `far` arrays and code pages share the 8K
+  pages 28–223 (from 36 in the 320/640 Layer 2 modes). Beyond page 95 the
+  output has `SAVENEX CFG 0,0,0,1` (2 MB Next required).
+
+  The patterns are stored in 8K pages; the program holds a 2-byte descriptor
+  (page, count). The name of a pattern asset is a `byte` constant: its number
+  among the pattern assets, in order of declaration.
 * anything else → raw bytes (reserved for future loaders).
 
 ## Hardware sprites (standard module)
@@ -333,6 +341,8 @@ compiled in automatically when the program mentions `sprite`.
 
 ```lua
 sprite_load(0, sheet)                 -- upload patterns 0.. (port $303B / $5B, OTIR)
+sprite_load(0, id)                    -- by number (byte expression): no such asset = no-op,
+                                      -- patterns beyond slot 63 are left out
 sprites_visible(true, false)          -- NextReg $15: sprites on, not over border
 sprite[0].position(152, 200)          -- 128 hardware sprites: sprite[0]..sprite[127]
 sprite[0].show(0)                     -- pattern 0, visible
