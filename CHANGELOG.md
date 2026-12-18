@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+**Library**
+
+* `draw_image(img, x, y, flip)` and `draw_image_part(img, x, y, sx, sy, w, h, flip)`:
+  an optional last argument mirrors the picture, `FLIP_X` left-right,
+  `FLIP_Y` upside down, `FLIP_X | FLIP_Y` both (new built-in constants).
+  Clipped and transparent as before, in every Layer 2 mode; in the compiler
+  on the Next too. Idea and first version (with an extended DMA): a user's
+  `blit_image` routine.
+* Pictures with transparent pixels are drawn with the Z80N `LDIRX`
+  instruction instead of a byte-by-byte loop: about 3 times faster (in a
+  test scene with two layers of transparent mountains, 5 -> 13 frames a
+  second).
+* New example: `flip.lz80n`.
+
 ## 1.8.0 — 2026-12-16
 
 **Library**

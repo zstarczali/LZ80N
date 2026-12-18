@@ -3028,7 +3028,10 @@ function builtin_stmt(word e) -> bool
         return true
     end
     if text_is(name, "draw_image") then
-        if not want_args(e, 3) then return true end
+        byte dn = count(n2[e])
+        if dn ~= 4 then
+            if not want_args(e, 3) then return true end
+        end
         byte ia = asset_arg(a, AK_IMG)
         if ia == 255 then
             if fail_node(a) then msg("expected an image asset: `asset name = image(\"file.png\")`") end
@@ -3038,13 +3041,25 @@ function builtin_stmt(word e) -> bool
         oi("ld (rt_img_x),hl")
         gen(nx[nx[a]], 2, true)
         oi("ld (rt_img_y),hl")
+        if dn == 4 then
+            gen(nx[nx[nx[a]]], 1, false)
+            oi("ld a,l")
+            oi("ld (rt_img_flip),a")
+        end
         os("    ld hl,")
         o_asset(ia)
-        os("\n    call rt_draw_image\n")
+        if dn == 4 then
+            os("\n    call rt_draw_image_f\n")
+        else
+            os("\n    call rt_draw_image\n")
+        end
         return true
     end
     if text_is(name, "draw_image_part") then
-        if not want_args(e, 7) then return true end
+        byte pn = count(n2[e])
+        if pn ~= 8 then
+            if not want_args(e, 7) then return true end
+        end
         byte pa = asset_arg(a, AK_IMG)
         if pa == 255 then
             if fail_node(a) then msg("expected an image asset: `asset name = image(\"file.png\")`") end
@@ -3068,9 +3083,18 @@ function builtin_stmt(word e) -> bool
         q = nx[q]
         gen(q, 2, false)
         oi("ld (rt_img_ph),hl")
+        if pn == 8 then
+            gen(nx[q], 1, false)
+            oi("ld a,l")
+            oi("ld (rt_img_flip),a")
+        end
         os("    ld hl,")
         o_asset(pa)
-        os("\n    call rt_draw_part\n")
+        if pn == 8 then
+            os("\n    call rt_draw_part_f\n")
+        else
+            os("\n    call rt_draw_part\n")
+        end
         return true
     end
     if text_is(name, "sample_play") or text_is(name, "sample_loop") then

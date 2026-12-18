@@ -136,12 +136,18 @@ asm ... end             -- raw Z80N assembly lines
   list; only the first size may be `[]`.
 * `asset name = image("file.png")`: a Layer 2 picture (<= 256 x 255) stored
   in 8K pages from page 28 (no row crosses a page), drawn with
-  `draw_image(name, x, y)` (clipped, TRANSPARENT pixels skipped);
-  `draw_image_part(name, x, y, sx, sy, w, h)` draws the w x h rectangle at
+  `draw_image(name, x, y [, flip])` (clipped, TRANSPARENT pixels skipped;
+  flip: `FLIP_X` = 1 left-right, `FLIP_Y` = 2 upside down, a byte, kept in
+  `rt_img_flip`; `rt_draw_image_f` / `rt_draw_part_f` take it, the plain
+  entries clear it);
+  `draw_image_part(name, x, y, sx, sy, w, h [, flip])` draws the w x h rectangle at
   (sx, sy) of the picture (x, y: sword; the rest word; the part is clipped
   to the picture, then like a whole picture; `rt_draw_part`: the rows above
   it are skipped through `rt_img_adv`, which steps by the picture's width);
-  in 256×192, unmasked rows of 32 pixels or more are copied by the zxnDMA;
+  in 256×192, unmasked rows of 32 pixels or more are copied by the zxnDMA,
+  masked ones with LDIRX (A = $E3; an opaque pixel is never $E3), rows
+  mirrored left-right with LDDRX (HL down, DE up); upside down the rows are
+  drawn from the bottom up after skipping those below the screen;
   `image_width` / `image_height` are compile-time constants.
 * `far` arrays (top level, numeric/bool elements, <= 64 KB): pages from the
   same pool as pictures (page 28 up). Element access = byte offset in HL,

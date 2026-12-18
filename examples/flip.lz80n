@@ -1,0 +1,61 @@
+-- flip.lz80n -- mirrored pictures: draw_image(..., FLIP_X | FLIP_Y)
+--
+--  * an optional last argument of draw_image / draw_image_part mirrors the
+--    picture: FLIP_X left-right, FLIP_Y upside down, FLIP_X | FLIP_Y both;
+--    clipping and TRANSPARENT pixels work as without it
+--  * the badge always faces the way it flies: it is drawn mirrored when it
+--    moves left or up
+--  * the ships of the sheet point up: the ones coming down are the same
+--    picture with FLIP_Y
+--
+-- O / P or a Kempston joystick: move your ship
+
+asset landscape = image("assets/landscape.png")
+asset badge = image("assets/badge.png")
+asset ships = image("assets/ships.png")      -- a ship at (7, 0), 19x16
+
+const MAX_X = 256 - image_width(badge)
+const MAX_Y = 192 - image_height(badge)
+
+cpu_speed(MHZ_28)
+layer2_visible(true)
+
+-- the bouncing badge
+sword x = 10
+sword y = 20
+sword dx = 3
+sword dy = 2
+
+-- the ships coming down, and yours at the bottom
+sword enemy_x[4] = {30, 90, 150, 210}
+sword enemy_y[4] = {-16, -60, -110, -150}
+sword player_x = 120
+
+while true do
+    draw_image(landscape, 0, 0)
+
+    byte flip = 0
+    if dx < 0 then flip |= FLIP_X end
+    if dy < 0 then flip |= FLIP_Y end
+    draw_image(badge, x, y, flip)
+
+    for i = 0, 3 do
+        draw_image_part(ships, enemy_x[i], enemy_y[i], 7, 0, 19, 16, FLIP_Y)
+    end
+    draw_image_part(ships, player_x, 170, 7, 0, 19, 16)
+    layer2_flip()
+
+    x += dx
+    y += dy
+    if x <= -16 or x >= MAX_X + 16 then dx = -dx end    -- half off the edge
+    if y <= -8 or y >= MAX_Y + 8 then dy = -dy end
+
+    for i = 0, 3 do
+        enemy_y[i] += 2
+        if enemy_y[i] > 192 then enemy_y[i] = -16 end
+    end
+
+    byte joy = kempston()
+    if (key(KEY_O) or joy & JOY_LEFT ~= 0) and player_x > 0 then player_x -= 3 end
+    if (key(KEY_P) or joy & JOY_RIGHT ~= 0) and player_x < 237 then player_x += 3 end
+end

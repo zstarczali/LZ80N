@@ -105,6 +105,7 @@ Examples:
 | `images.lz80n` | PNG pictures on Layer 2 with transparency |
 | `tiles.lz80n` | a map drawn from the tiles of one picture (`draw_image_part`) |
 | `scroll.lz80n` | a smooth scrolling landscape with the DMA (`layer2_copy`) |
+| `flip.lz80n` | mirrored pictures (`draw_image` with `FLIP_X`, `FLIP_Y`) |
 | `banks.lz80n` | `far` arrays: a 16 KB cave map in memory banks |
 | `recursion.lz80n` | recursion: a fractal tree, the Towers of Hanoi |
 | `modules.lz80n` | a program in several files with `include` |

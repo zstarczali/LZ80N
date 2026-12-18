@@ -2046,15 +2046,25 @@ pub const IMAGES: &str = r#"
 ; the screen; its 8K pages are mapped into MMU slot 1 ($2000) one at a time
 ; and every visible row is copied into the Layer 2 page in slot 0: with the
 ; DMA from 32 pixels, with LDIR below that (the DMA needs about 500 T-states
-; to set up and 4 per byte, LDIR 21 per byte).
+; to set up and 4 per byte, LDIR 21 per byte); pictures with TRANSPARENT
+; pixels with LDIRX (21 per byte, it leaves out the bytes equal to A).
+; rt_img_flip: bit 0 = mirrored left-right (LDDRX: the source runs backwards),
+; bit 1 = upside down (the rows are drawn from the bottom up). The `_f`
+; entries take it as it is, the others clear it.
 rt_draw_image:
+    xor a
+    ld (rt_img_flip),a
+rt_draw_image_f:
     call rt_img_desc
-    jr rt_img_go
+    jp rt_img_go
 
 ; a part of the picture: its left column, top row, width and height
 ; (words) in rt_img_px / rt_img_py / rt_img_pw / rt_img_ph; clipped to the
 ; picture, then drawn like a whole one
 rt_draw_part:
+    xor a
+    ld (rt_img_flip),a
+rt_draw_part_f:
     call rt_img_desc
     ld hl,(rt_img_px)
     ld de,(rt_img_stride)
@@ -2103,7 +2113,7 @@ rt_draw_part:
     ld (rt_img_h),a
     ld a,(rt_img_py)
     ld (rt_img_oy),a
-    jr rt_img_go
+    jp rt_img_go
 
 ; the descriptor at HL: the whole picture
 rt_img_desc:
@@ -2153,7 +2163,18 @@ rt_img_go:
     ret nz                  ; x >= 256
     push hl
     ld hl,(rt_img_ox)
+    ld a,(rt_img_flip)
+    rra
+    jr nc,.nfx
+    ld de,(rt_img_w)        ; mirrored: the source runs from its right end
+    add hl,de
+    dec hl
+    or a
+    sbc hl,bc
+    jr .sxd
+.nfx:
     add hl,bc
+.sxd:
     ld (rt_img_sx),hl       ; first source column
     pop hl
     ld a,l
@@ -2212,6 +2233,18 @@ rt_img_go:
     ld a,e
 .hok:
     ld (rt_img_ch),a
+    ld c,a
+    ld a,(rt_img_flip)
+    and 2
+    jr z,.nfy
+    ld a,e                  ; upside down: the rows below the screen are
+    sub c                   ; skipped, the first one drawn is the lowest
+    ld b,a
+    ld a,(rt_img_dy)
+    add a,c
+    dec a
+    ld (rt_img_dy),a
+.nfy:
     ; source start: first page, row 0, column skip
     xor a
     ld (rt_img_rip),a
@@ -2241,6 +2274,9 @@ rt_img_go:
     nextreg $51,a
     ld hl,(rt_img_ptr)
     ld bc,(rt_img_cw)
+    ld a,(rt_img_flip)
+    rra
+    jr c,.mirror
     ld a,(rt_img_mask)
     or a
     jr nz,.masked
@@ -2251,7 +2287,14 @@ rt_img_go:
     ldir
 .next:
     ld hl,rt_img_dy
+    ld a,(rt_img_flip)
+    and 2
+    jr nz,.up
     inc (hl)
+    jr .adv
+.up:
+    dec (hl)
+.adv:
     call rt_img_adv
     ld hl,rt_img_ch
     dec (hl)
@@ -2264,18 +2307,15 @@ rt_img_go:
     call rt_dma_copy
     jr .next
 ; copy BC pixels, leaving the screen where the picture is TRANSPARENT
+; (an opaque pixel is never $E3: the converter makes it $E2)
 .masked:
-    ld a,(hl)
-    cp $E3
-    jr z,.clear
-    ld (de),a
-.clear:
-    inc hl
-    inc de
-    dec bc
-    ld a,b
-    or c
-    jr nz,.masked
+    ld a,$E3
+    ldirx
+    jr .next
+; mirrored: HL goes down, DE up
+.mirror:
+    ld a,$E3
+    lddrx
     jr .next
 ; next source row
 rt_img_adv:
@@ -2316,7 +2356,32 @@ rt_img_hi:
     pop bc
     djnz .oskip
 .top:
+    ld hl,1                 ; steps of the screen column and row
+    ld (rt_img_stx),hl
+    ld (rt_img_sty),hl
+    ld hl,(rt_img_x)
+    ld a,(rt_img_flip)
+    rra
+    jr nc,.hfx
+    ld de,(rt_img_w)        ; mirrored: from the right end leftwards
+    add hl,de
+    dec hl
+    ld de,$FFFF
+    ld (rt_img_stx),de
+    ld (rt_img_x),hl
+.hfx:
     ld hl,(rt_img_y)
+    ld a,(rt_img_flip)
+    and 2
+    jr z,.hfy
+    ld a,(rt_img_h)         ; upside down: from the bottom row upwards
+    ld e,a
+    ld d,0
+    add hl,de
+    dec hl
+    ld de,$FFFF
+    ld (rt_img_sty),de
+.hfy:
     ld (rt_img_cy),hl
     ld a,(rt_img_h)
     or a
@@ -2357,7 +2422,8 @@ rt_img_hi:
     call rt_plot
 .skip:
     ld hl,(rt_img_cx)
-    inc hl
+    ld de,(rt_img_stx)
+    add hl,de
     ld (rt_img_cx),hl
     pop bc
     pop hl
@@ -2367,7 +2433,8 @@ rt_img_hi:
     jr nz,.col
 .next:
     ld hl,(rt_img_cy)
-    inc hl
+    ld de,(rt_img_sty)
+    add hl,de
     ld (rt_img_cy),hl
     call rt_img_adv
     ld hl,rt_img_ch
@@ -2401,6 +2468,9 @@ rt_img_px:   dw 0
 rt_img_py:   dw 0
 rt_img_pw:   dw 0
 rt_img_ph:   dw 0
+rt_img_flip: db 0
+rt_img_stx:  dw 0
+rt_img_sty:  dw 0
 "#;
 
 /// `layer2_copy(sx, sy, w, h, dx, dy)`: a rectangle of the Layer 2 screen
