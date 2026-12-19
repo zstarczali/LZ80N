@@ -12,6 +12,8 @@ This manual describes the language and its libraries as implemented in
 version 1.9.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
+Special thanks to **Oscar Braindead** for the idea of mirrored pictures and of drawing them with the zxnDDMA.
+
 ---
 
 ## Contents
