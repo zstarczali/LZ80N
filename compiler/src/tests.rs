@@ -2083,7 +2083,13 @@ fn run_draw_image() {
 }
 
 /// The 100x90 test picture (see `image_pixel`) written as a PNG; its path.
+/// (Written once: tests running in parallel would read it half written.)
 fn test_picture() -> String {
+    static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PATH.get_or_init(write_test_picture).clone()
+}
+
+fn write_test_picture() -> String {
     let (w, h) = (100usize, 90usize);
     let mut rgba = Vec::new();
     for y in 0..h {
@@ -2161,6 +2167,120 @@ print(bad)
     // 64 characters; selfhost_assets_match_rust draws parts with it)
     assert_eq!(run("r_draw_image_part_320", &src).unwrap(), "0\n");
     assert!(err("asset s = \"x.bin\"\ndraw_image_part(s, 0, 0, 0, 0, 8, 8)").contains("image asset"));
+}
+
+/// `draw_image` / `draw_image_part` mirrored (`FLIP_X`, `FLIP_Y`): clipped on
+/// every side, across the picture's 8K pages, with and without TRANSPARENT
+/// pixels (LDIRX / LDDRX, the DMA), and in 320x256 pixel by pixel.
+#[test]
+fn run_draw_image_flip() {
+    // (screen x, y, picture x, y, width, height, flip); a width of 0 = the whole picture
+    let parts: [(i32, i32, i32, i32, i32, i32, i32); 10] = [
+        (10, 10, 0, 0, 0, 0, 1),
+        (150, 100, 0, 0, 0, 0, 2),
+        (-20, -30, 0, 0, 0, 0, 3),
+        (200, 150, 0, 0, 0, 0, 3),     // off the bottom right corner
+        (30, 120, 5, 70, 40, 20, 2),   // rows 70..89: across a page
+        (-7, 60, 60, 2, 30, 50, 1),
+        (120, -9, 3, 4, 300, 300, 3),
+        (100, 20, 0, 0, 1, 1, 1),
+        (100, 30, 0, 0, 0, 0, 0),
+        (240, 180, 50, 50, 80, 80, 2),
+    ];
+    let mut src = format!("asset pic = image(\"{}\")\nlayer2_visible(true)\n", test_picture());
+    for (x, y, px, py, w, h, f) in parts {
+        if w == 0 {
+            src += &format!("draw_image(pic, {x}, {y}, {f})\n");
+        } else {
+            src += &format!("draw_image_part(pic, {x}, {y}, {px}, {py}, {w}, {h}, {f})\n");
+        }
+    }
+    src += "print(1)\n";
+    let Some((out, cpu)) = run_with("r_draw_image_flip", &src, |_| {}) else { return };
+    assert_eq!(out, "1\n");
+    let model = |sx: i32, sy: i32, opaque: bool| -> u8 {
+        let mut want = 0;
+        for (x, y, px, py, w, h, f) in parts {
+            let (w, h) = if w == 0 { (100, 90) } else { (w.min(100 - px), h.min(90 - py)) };
+            let (mut u, mut v) = (sx - x, sy - y);
+            if u < 0 || v < 0 || u >= w || v >= h {
+                continue;
+            }
+            if f & 1 != 0 {
+                u = w - 1 - u;
+            }
+            if f & 2 != 0 {
+                v = h - 1 - v;
+            }
+            let p = image_pixel((px + u) as usize, (py + v) as usize);
+            if p != 0xE3 || opaque {
+                want = if p == 0xE3 { 0 } else { p };
+            }
+        }
+        want
+    };
+    for sy in 0..192i32 {
+        for sx in 0..256i32 {
+            assert_eq!(cpu.l2_pixel(sx as usize, sy as usize), model(sx, sy, false), "pixel {sx},{sy}");
+        }
+    }
+    // 320x256: pixel by pixel, mirrored both ways, off the right edge
+    let src = format!(
+        "asset pic = image(\"{}\")
+layer2_visible(true)
+layer2_mode(L2_320)
+layer2_clear(0)
+draw_image_part(pic, 300, 200, 70, 75, 30, 15, FLIP_X | FLIP_Y)
+word bad = 0
+for y = 0, 14 do
+    for x = 0, 19 do
+        byte want = byte((99 - x) % 8) << 5 | byte((89 - y) % 8) << 2
+        if point(300 + x, 200 + y) ~= want then bad += 1 end
+    end
+end
+if point(299, 200) ~= 0 or point(300, 199) ~= 0 or point(300, 215) ~= 0 then bad += 1 end
+print(bad)
+",
+        test_picture()
+    );
+    assert_eq!(run("r_draw_image_flip_320", &src).unwrap(), "0\n");
+    assert!(err("byte n = 1\ndraw_image(n, 0, 0, 1, 2)").contains("3 or 4"));
+}
+
+/// A picture without TRANSPARENT pixels mirrored upside down: its rows of
+/// 32 pixels or more go through the DMA, bottom up.
+#[test]
+fn run_draw_image_flip_dma() {
+    let (w, h) = (64usize, 140usize);
+    let mut rgba = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            rgba.extend([(x * 4) as u8, (y * 2) as u8, 0, 255]);
+        }
+    }
+    let dir = std::env::temp_dir().join("lz80nc_assets");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("opaque.png");
+    std::fs::write(&path, crate::assets::encode_png(w as u32, h as u32, &rgba)).unwrap();
+    let src = format!(
+        "asset pic = image(\"{}\")\nlayer2_visible(true)\ndraw_image(pic, 20, 80, FLIP_Y)\ndraw_image(pic, 150, -10, FLIP_X)\nprint(1)\n",
+        path.display().to_string().replace('\\', "/")
+    );
+    let Some((out, cpu)) = run_with("r_draw_image_flip_dma", &src, |_| {}) else { return };
+    assert_eq!(out, "1\n");
+    let px = |x: usize, y: usize| crate::assets::rgb_to_332((x * 4) as u8, (y * 2) as u8, 0);
+    for sy in 0..192usize {
+        for sx in 0..256usize {
+            let mut want = 0;
+            if (20..84).contains(&sx) && sy >= 80 {
+                want = px(sx - 20, 139 - (sy - 80));
+            }
+            if (150..214).contains(&sx) && sy + 10 < 140 {
+                want = px(63 - (sx - 150), sy + 10);
+            }
+            assert_eq!(cpu.l2_pixel(sx, sy), want, "pixel {sx},{sy}");
+        }
+    }
 }
 
 /// `layer2_copy` in every mode against a model: overlapping rectangles in
@@ -2297,7 +2417,7 @@ print(ok, sample_playing())
 #[test]
 fn run_scroll_example() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/scroll.lz80n");
-    let src = std::fs::read_to_string(path).unwrap();
+    let src = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
     // (a bounded loop, then every pixel compared with a new column)
     let n = 600;
     let looped = src.replace("while true do\n    vsync()", &format!("for n = 1, {n} do\n    vsync()"));
@@ -2321,10 +2441,76 @@ fn run_scroll_example() {
 fn run_draw_image_dma() {
     let src = |w: u32| format!("asset pic = image(\"assets/landscape.png\")\ndraw_image_part(pic, 0, 0, 0, 0, {w}, 10)\n");
     let base = run_with("r_img_dma0", &src(31), |_| {}).unwrap().1.dma_transfers;
-    assert_eq!(base, 0);
+    assert_eq!(base, 1, "only the zxnDDMA probe");
     for w in [32, 33, 256] {
-        assert_eq!(run_with("r_img_dma", &src(w), |_| {}).unwrap().1.dma_transfers, 10, "width {w}");
+        assert_eq!(run_with("r_img_dma", &src(w), |_| {}).unwrap().1.dma_transfers, 11, "width {w}");
     }
+}
+
+/// `draw_image` / `draw_image_part` with the zxnDDMA (core 3.03): one 2D
+/// transfer per 8K page, mirrored, upside down (a transfer per row, the CPU
+/// for narrow rows), with and without TRANSPARENT pixels, clipped on every
+/// side. The screen must be the same as without the zxnDDMA, where the probe
+/// must find none and the zxnDDMA must not be used.
+#[test]
+fn run_draw_image_zxnddma() {
+    let dir = std::env::temp_dir().join("lz80nc_assets");
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = |name: &str, w: usize, h: usize, hole: bool| {
+        let mut rgba = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let a = if hole && (x + 2 * y) % 7 == 0 { 0 } else { 255 };
+                rgba.extend([(x * 5) as u8, (y * 3) as u8, ((x ^ y) * 9) as u8, a]);
+            }
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, crate::assets::encode_png(w as u32, h as u32, &rgba)).unwrap();
+        path.display().to_string().replace('\\', "/")
+    };
+    let masked = png("dd_masked.png", 100, 90, true);
+    let opaque = png("dd_opaque.png", 70, 140, false);
+    let mut src = format!(
+        "asset a = image(\"{masked}\")\nasset b = image(\"{opaque}\")\nasset c = image(\"assets/landscape.png\")\nlayer2_visible(true)\nlayer2_clear(7)\n"
+    );
+    // (picture, screen x, y, part x, y, w, h; w = 0: the whole picture)
+    let parts: [(&str, i32, i32, i32, i32, i32, i32); 11] = [
+        ("c", -30, 20, 0, 0, 0, 0),
+        ("a", 10, 10, 0, 0, 0, 0),
+        ("a", -20, -30, 0, 0, 0, 0),
+        ("b", 200, 100, 0, 0, 0, 0),
+        ("b", 30, 120, 5, 70, 40, 20),
+        ("a", -7, 60, 60, 2, 30, 50),
+        ("a", 120, -9, 3, 4, 300, 300),
+        ("b", 100, 20, 0, 0, 1, 1),
+        ("a", 240, 180, 50, 50, 80, 80),
+        ("b", 150, -10, 2, 60, 66, 70),
+        ("c", 5, 150, 100, 0, 200, 40),
+    ];
+    for f in 0..4 {
+        for (i, (pic, x, y, px, py, w, h)) in parts.iter().enumerate() {
+            let (x, y) = (x + f * 3 - i as i32, y + f * 2);
+            if *w == 0 {
+                src += &format!("draw_image({pic}, {x}, {y}, {f})\n");
+            } else {
+                src += &format!("draw_image_part({pic}, {x}, {y}, {px}, {py}, {w}, {h}, {f})\n");
+            }
+        }
+    }
+    src += "print(1)\n";
+    let Some((out, plain)) = run_with("r_img_ddma_off", &src, |_| {}) else { return };
+    assert_eq!(out, "1\n");
+    assert_eq!(plain.ddma_transfers, 0, "no zxnDDMA on core 3.02");
+    let (out, dd) = run_with("r_img_ddma_on", &src, |c| c.zxnddma = true).unwrap();
+    assert_eq!(out, "1\n");
+    assert!(dd.ddma_transfers > 40, "the zxnDDMA drew them: {}", dd.ddma_transfers);
+    for y in 0..192 {
+        for x in 0..256 {
+            assert_eq!(dd.l2_pixel(x, y), plain.l2_pixel(x, y), "pixel {x},{y}");
+        }
+    }
+    // the probe leaves page 56 as it was
+    assert_eq!(dd.pages.get(&56), plain.pages.get(&56));
 }
 
 #[test]
@@ -5726,6 +5912,10 @@ draw_image(badge, 100, 20)
 draw_image(badge, -10, 180)
 draw_image_part(badge, 200, 100, 8, 8, 16, 16)
 draw_image_part(landscape, -4, 150, 32, 40, 64, 48)
+draw_image(badge, 180, 60, FLIP_X)
+draw_image(landscape, 20, 150, FLIP_Y)
+byte fl = FLIP_X | FLIP_Y
+draw_image_part(badge, 230, 2, 4, 3, 30, 20, fl)
 layer2_copy(0, 40, 200, 60, 3, 44)
 layer2_copy(0, 100, 90, 20, 5, 100)
 print(W, image_height(badge), image_width(landscape), image_height(landscape))

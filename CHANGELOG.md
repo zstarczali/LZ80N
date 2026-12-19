@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.9.0 — 2026-12-19
+
+**Library**
+
+* `draw_image` and `draw_image_part` use the **zxnDDMA**, the blitter of
+  core 3.03 (System/Next 26.11), by themselves: in 256 × 192 every 8K page of
+  the picture is one 2D transfer with physical addresses, transparent pixels
+  are left out by the DMA, and mirrored pictures are drawn by it too (upside
+  down: a transfer per row). The first call finds out whether the core has
+  it, in the safe way of the zxnDDMA guide; older cores (and JNext 1.5, which
+  emulates 3.02) keep the `LDIRX` / zxnDMA code. While a sample is playing,
+  the CPU draws, as before. In CSpect 4.5.1 a test scene of opaque, transparent
+  and mirrored pictures took 15 frames in place of 25, with the same pixels.
+* `draw_image(img, x, y, flip)` and `draw_image_part(img, x, y, sx, sy, w, h, flip)`:
+  an optional last argument mirrors the picture, `FLIP_X` left-right,
+  `FLIP_Y` upside down, `FLIP_X | FLIP_Y` both (new built-in constants).
+  Clipped and transparent as before, in every Layer 2 mode; in the compiler
+  on the Next too. Idea and first version (with an extended DMA): a user's
+  `blit_image` routine.
+* Pictures with transparent pixels are drawn with the Z80N `LDIRX`
+  instruction instead of a byte-by-byte loop: about 3 times faster (in a
+  test scene with two layers of transparent mountains, 5 -> 13 frames a
+  second).
+* New example: `flip.lz80n`.
+
+**Tests**
+
+* The test emulator decodes the zxnDMA register by register, and knows the
+  zxnDDMA (physical addresses, 2D, transparent colour, fill, Layer 2 X,Y);
+  a new test draws the same pictures with and without it and compares every
+  pixel.
+
 ## 1.8.0 — 2026-12-16
 
 **Library**

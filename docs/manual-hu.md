@@ -8,7 +8,7 @@ fordítja, és `.nex` fájlba csomagolja, amely közvetlenül fut a Nexten vagy
 emulátorban. Nincs interpreter, nincs virtuális gép és nincs szemétgyűjtő: amit
 leírsz, az Z80N utasításokká válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.8.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.9.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -203,7 +203,7 @@ az **`l2_`** kezdetűek a Layer 2 modul segédfüggvényeinek vannak fenntartva.
 
 **Beépített konstansok** (már léteznek, ezért újra deklarálni hiba):
 `BLACK` … `WHITE`, `BRIGHT_BLACK` … `BRIGHT_WHITE`, `KEY_…`, `JOY_…`,
-`MHZ_3` `MHZ_7` `MHZ_14` `MHZ_28`, `NOT_FOUND`.
+`MHZ_3` `MHZ_7` `MHZ_14` `MHZ_28`, `NOT_FOUND`, `FLIP_X` `FLIP_Y`.
 
 **Egy névtér.** A függvények, a típusok és a globális változók nevei közösek:
 egy változó nem kaphatja egy függvény vagy típus nevét.
@@ -972,8 +972,8 @@ rétegeket.
 | `fill_ellipse(x, y, rx, ry, c)` | kitöltött ellipszis |
 | `triangle(x0, y0, x1, y1, x2, y2, c)` | háromszög körvonala |
 | `fill_triangle(x0, y0, x1, y1, x2, y2, c)` | kitöltött háromszög (a csúcsok sorrendje tetszőleges) |
-| `draw_image(img, x, y)` | kép kirajzolása (lásd 16.1) |
-| `draw_image_part(img, x, y, sx, sy, w, h)` | a kép (`sx`, `sy`) kezdetű, `w` × `h` méretű részének kirajzolása, pl. egy tile (16.1) |
+| `draw_image(img, x, y [, flip])` | kép kirajzolása, `FLIP_X` / `FLIP_Y`: tükrözve (lásd 16.1) |
+| `draw_image_part(img, x, y, sx, sy, w, h [, flip])` | a kép (`sx`, `sy`) kezdetű, `w` × `h` méretű részének kirajzolása, pl. egy tile (16.1) |
 | `layer2_copy(sx, sy, w, h, dx, dy)` | a képernyő (`sx`, `sy`) kezdetű, `w` × `h` méretű téglalapjának másolása a (`dx`, `dy`) pontra (zxnDMA, 14.2) |
 | `layer2_flip()` | dupla pufferelés: megjeleníti az eddig rajzolt képet, a rajzolás a másik pufferben folytatódik |
 | `layer2_mode(m)` | `L2_256`, `L2_320` vagy `L2_640` (14.1) |
@@ -1154,12 +1154,19 @@ const LOGO_H = image_height(logo)
   az `lz80nc` is kiír egy megjegyzést. Ehhez nem kell kapcsoló, `--sjasmplus`
   mellett sem.
 * A `draw_image` a képet a Layer 2-re másolja (abba a pufferbe, amelyikbe
-  éppen rajzolunk), minden szélen vágva. 256 × 192-ben a legalább 32 pixel
-  széles sorokat a zxnDMA másolja: egy teljes képernyő 28 MHz-en egy
-  képkockánál rövidebb idő.
+  éppen rajzolunk), minden szélen vágva. 256 × 192-ben, 3.03-as vagy újabb
+  core-on (System/Next 26.11) a **zxnDDMA** (a DMA blitter módja) rajzolja:
+  a kép minden 8K-jára egy átvitel, az átlátszó és a tükrözött képeknél is.
+  Régebbi core-on a legalább 32 pixel széles sorokat a zxnDMA másolja: egy
+  teljes képernyő 28 MHz-en egy képkockánál rövidebb idő. Az első
+  `draw_image` kideríti, melyik van a gépben; semmit nem kell beállítani.
 * A PNG átlátszó pixeleit (alfa < 128) **kihagyja**, ott a képernyő
-  tartalma látszik, mint a sprite-oknál. A DMA nem tud pixelt kihagyni, ezért
-  az ilyen képet a CPU rajzolja, többször lassabban.
+  tartalma látszik, mint a sprite-oknál. A zxnDDMA ezeket magától kihagyja.
+  A régebbi zxnDMA nem tud pixelt kihagyni, ezért ott az ilyen képet a CPU
+  másolja a Z80N `LDIRX` utasításával, amely ezeket a pixeleket kihagyja: ez
+  kb. ötször lassabb a DMA-nál.
+* Emulátorok: a CSpect 4.5.1 ismeri a zxnDDMA-t; a JNext 1.5 a 3.02-es
+  core-t emulálja, ott a program nélküle rajzol (helyesen, de lassabban).
 * Az `image_width` és az `image_height` konstans.
 
 **Tile-ok egy képből.** A `draw_image_part(img, x, y, sx, sy, w, h)` a
@@ -1183,6 +1190,23 @@ Az `x` és az `y` `sword`, a többi `word`. A rész a képhez és a képernyőh�
 vágva jelenik meg, mint egy teljes kép, és az átlátszó pixelei is
 kimaradnak. Az `examples/tiles.lz80n` egy tile-lapból rajzol ki egy térképet,
 benne egy folyó vízzel.
+
+**Tükrözött képek.** A `draw_image` és a `draw_image_part` utolsó,
+elhagyható paramétere tükrözi a képet: `FLIP_X` vízszintesen, `FLIP_Y`
+fejjel lefelé, `FLIP_X | FLIP_Y` mindkét irányban (byte; 0 = ahogy van). Így
+ugyanaz a kép jó egy mindkét irányba sétáló figurához:
+
+```lua
+byte flip = 0
+if dx < 0 then flip = FLIP_X end              -- balra néz
+draw_image(hero, x, y, flip)
+draw_image_part(tiles, x, y, 16, 0, 16, 16, FLIP_Y)
+```
+
+A vágás és az átlátszóság ugyanúgy működik; egy képrészlet önmagában
+tükröződik (a jobb szélső oszlopa kerül az `x` helyre). Vízszintesen
+tükrözve minden képet a CPU másol (`LDDRX`), nem a DMA. Az
+`examples/flip.lz80n` mindegyiket bemutatja.
 
 ### 16.2 Sprite-ok
 
@@ -1618,7 +1642,8 @@ is gyors. Ezek a szabályok akkor segítenek, ha minden ciklus számít:
 5. **Lebegőpontos utánzat helyett `fixed`.** A `fixed + fixed` egyetlen 16
    bites összeadás.
 6. **Használd a hardvert**: a `layer2_clear`, `layer2_copy`, `dma_copy` és
-   `dma_fill` DMA-t használ, 32 pixeltől a `hline` és a `draw_image` is; a sprite-ok és a copper nem visznek
+   `dma_fill` DMA-t használ, 32 pixeltől a `hline` és a `draw_image` is (a `draw_image` 3.03-as core-on a
+   zxnDDMA blitterrel); a sprite-ok és a copper nem visznek
    processzoridőt.
 7. **Belső ciklusban kerüld a hosszú stringeket.** Minden stringértékadás
    másolja a szöveget.
@@ -1759,6 +1784,7 @@ mintalejátszás és zeneimport → köztes reprezentáció és regiszteralloká
 | `JOY_RIGHT JOY_LEFT JOY_DOWN JOY_UP JOY_FIRE` | Kempston bitek |
 | `MHZ_3 MHZ_7 MHZ_14 MHZ_28` | 0–3 |
 | `NOT_FOUND` | 255 |
+| `FLIP_X FLIP_Y` | 1, 2: tükrözés a `draw_image`-hez |
 | `TRANSPARENT` | `$E3` |
 | `PAL_ULA PAL_LAYER2 PAL_SPRITES PAL_TEXT` | palettaválasztók (első paletták) |
 | `PAL_ULA_2 PAL_LAYER2_2 PAL_SPRITES_2 PAL_TEXT_2` | második paletták |
@@ -1785,6 +1811,7 @@ mintalejátszás és zeneimport → köztes reprezentáció és regiszteralloká
 | `images.lz80n` | PNG képek a Layer 2-n, átlátszóság |
 | `tiles.lz80n` | térkép egyetlen kép tile-jaiból, `draw_image_part` |
 | `scroll.lz80n` | simán görgetett táj, `layer2_copy` |
+| `flip.lz80n` | tükrözött képek: `FLIP_X`, `FLIP_Y` |
 | `banks.lz80n` | `far` tömbök: 16 KB-os barlangtérkép memóriabankokban |
 | `bignum.lz80n` | `long` és `fixed16`: nagy pontszámok, 12!, ágyúgolyó pályája |
 | `recursion.lz80n` | rekurzió: fraktálfa, Hanoi tornyai, kölcsönös rekurzió |

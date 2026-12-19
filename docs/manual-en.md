@@ -9,7 +9,7 @@ on the Next or in an emulator. There is no interpreter, no virtual machine and
 no garbage collector: what you write becomes Z80N instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.8.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.9.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -202,7 +202,7 @@ module's helpers.
 
 **Built-in constants** (they already exist, so declaring them again is an
 error): `BLACK` … `WHITE`, `BRIGHT_BLACK` … `BRIGHT_WHITE`, `KEY_…`, `JOY_…`,
-`MHZ_3` `MHZ_7` `MHZ_14` `MHZ_28`, `NOT_FOUND`.
+`MHZ_3` `MHZ_7` `MHZ_14` `MHZ_28`, `NOT_FOUND`, `FLIP_X` `FLIP_Y`.
 
 **One namespace.** Functions, types and global variables share one set of
 names: a variable cannot have the name of a function or a type.
@@ -963,8 +963,8 @@ through.
 | `fill_ellipse(x, y, rx, ry, c)` | filled ellipse |
 | `triangle(x0, y0, x1, y1, x2, y2, c)` | triangle outline |
 | `fill_triangle(x0, y0, x1, y1, x2, y2, c)` | filled triangle (corners in any order) |
-| `draw_image(img, x, y)` | draw a picture (see 16.1) |
-| `draw_image_part(img, x, y, sx, sy, w, h)` | draw the `w` × `h` part of a picture at (`sx`, `sy`), e.g. one tile (16.1) |
+| `draw_image(img, x, y [, flip])` | draw a picture, mirrored with `FLIP_X` / `FLIP_Y` (see 16.1) |
+| `draw_image_part(img, x, y, sx, sy, w, h [, flip])` | draw the `w` × `h` part of a picture at (`sx`, `sy`), e.g. one tile (16.1) |
 | `layer2_copy(sx, sy, w, h, dx, dy)` | copy the `w` × `h` rectangle at (`sx`, `sy`) of the screen to (`dx`, `dy`) (zxnDMA, 14.2) |
 | `layer2_flip()` | double buffering: show the image drawn so far, draw into the other buffer |
 | `layer2_mode(m)` | `L2_256`, `L2_320` or `L2_640` (14.1) |
@@ -1140,11 +1140,19 @@ const LOGO_H = image_height(logo)
   marked in the `.nex` file as needing a 2 MB Next, and `lz80nc` prints a
   note. No option is needed, with `--sjasmplus` either.
 * `draw_image` copies the picture into Layer 2 (the buffer being drawn),
-  clipped at every edge. In 256 × 192 the zxnDMA copies the rows that are at
-  least 32 pixels wide: a full screen takes less than a frame at 28 MHz.
+  clipped at every edge. In 256 × 192, on a Next with core 3.03 or later
+  (System/Next 26.11), the **zxnDDMA** (the DMA's blitter mode) draws it:
+  one transfer for every 8K of the picture, transparent and mirrored pictures
+  too. On older cores the zxnDMA copies the rows that are at least 32 pixels
+  wide: a full screen takes less than a frame at 28 MHz. The first
+  `draw_image` finds out which one the Next has; nothing has to be set.
 * Transparent PNG pixels (alpha < 128) are **skipped**, so the screen shows
-  through, like with sprites. The DMA cannot skip pixels, so the CPU draws such a
-  picture, several times slower.
+  through, like with sprites. The zxnDDMA leaves them out by itself. The
+  older zxnDMA cannot skip pixels, so there such a picture is copied by the
+  CPU with the Z80N `LDIRX` instruction, which leaves those pixels out: about
+  5 times slower than the DMA.
+* Emulators: CSpect 4.5.1 has the zxnDDMA; JNext 1.5 emulates core 3.02, so
+  the program draws without it there (correctly, but slower).
 * `image_width` and `image_height` are constants.
 
 **Tiles from one picture.** `draw_image_part(img, x, y, sx, sy, w, h)`
@@ -1168,6 +1176,23 @@ end
 picture and to the screen like a whole picture, and its transparent pixels
 are skipped too. `examples/tiles.lz80n` draws a map with a flowing river
 from one tile sheet.
+
+**Mirrored pictures.** A last, optional argument of `draw_image` and
+`draw_image_part` mirrors the picture: `FLIP_X` left-right, `FLIP_Y` upside
+down, `FLIP_X | FLIP_Y` both (a byte; 0 = as it is). So one picture serves a
+character walking both ways:
+
+```lua
+byte flip = 0
+if dx < 0 then flip = FLIP_X end              -- facing left
+draw_image(hero, x, y, flip)
+draw_image_part(tiles, x, y, 16, 0, 16, 16, FLIP_Y)
+```
+
+Clipping and transparency work as without it; a part is mirrored on its
+own (its right column is drawn at `x`). Mirrored left-right, every picture
+is copied by the CPU (`LDDRX`), not by the DMA. `examples/flip.lz80n`
+shows all of them.
 
 ### 16.2 Sprites
 
@@ -1598,7 +1623,8 @@ care. These rules help when every cycle counts:
 5. **Prefer `fixed` to emulated floating point.** `fixed + fixed` is a single
    16-bit addition.
 6. **Use the hardware**: `layer2_clear`, `layer2_copy`, `dma_copy` and
-   `dma_fill` use the DMA, `hline` and `draw_image` from 32 pixels too; sprites and the copper cost no CPU time.
+   `dma_fill` use the DMA, `hline` and `draw_image` from 32 pixels too (`draw_image` with the zxnDDMA blitter
+   on core 3.03); sprites and the copper cost no CPU time.
 7. **Avoid long strings in inner loops.** Every string assignment copies the
    text.
 8. **Check the generated code.** `lz80nc -S` writes the `.asm` file with the
@@ -1735,6 +1761,7 @@ register allocation.
 | `JOY_RIGHT JOY_LEFT JOY_DOWN JOY_UP JOY_FIRE` | Kempston bits |
 | `MHZ_3 MHZ_7 MHZ_14 MHZ_28` | 0–3 |
 | `NOT_FOUND` | 255 |
+| `FLIP_X FLIP_Y` | 1, 2: mirroring for `draw_image` |
 | `TRANSPARENT` | `$E3` |
 | `PAL_ULA PAL_LAYER2 PAL_SPRITES PAL_TEXT` | palette selectors (first palettes) |
 | `PAL_ULA_2 PAL_LAYER2_2 PAL_SPRITES_2 PAL_TEXT_2` | second palettes |
@@ -1761,6 +1788,7 @@ register allocation.
 | `images.lz80n` | PNG pictures on Layer 2, transparency |
 | `tiles.lz80n` | a map drawn from the tiles of one picture, `draw_image_part` |
 | `scroll.lz80n` | a smooth scrolling landscape, `layer2_copy` |
+| `flip.lz80n` | mirrored pictures: `FLIP_X`, `FLIP_Y` |
 | `banks.lz80n` | `far` arrays: a 16 KB cave map in memory banks |
 | `bignum.lz80n` | `long` and `fixed16`: big scores, 12!, a cannonball's path |
 | `recursion.lz80n` | recursion: a fractal tree, the Towers of Hanoi, mutual recursion |

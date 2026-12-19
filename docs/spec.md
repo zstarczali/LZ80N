@@ -136,12 +136,32 @@ asm ... end             -- raw Z80N assembly lines
   list; only the first size may be `[]`.
 * `asset name = image("file.png")`: a Layer 2 picture (<= 256 x 255) stored
   in 8K pages from page 28 (no row crosses a page), drawn with
-  `draw_image(name, x, y)` (clipped, TRANSPARENT pixels skipped);
-  `draw_image_part(name, x, y, sx, sy, w, h)` draws the w x h rectangle at
+  `draw_image(name, x, y [, flip])` (clipped, TRANSPARENT pixels skipped;
+  flip: `FLIP_X` = 1 left-right, `FLIP_Y` = 2 upside down, a byte, kept in
+  `rt_img_flip`; `rt_draw_image_f` / `rt_draw_part_f` take it, the plain
+  entries clear it);
+  `draw_image_part(name, x, y, sx, sy, w, h [, flip])` draws the w x h rectangle at
   (sx, sy) of the picture (x, y: sword; the rest word; the part is clipped
   to the picture, then like a whole picture; `rt_draw_part`: the rows above
   it are skipped through `rt_img_adv`, which steps by the picture's width);
-  in 256×192, unmasked rows of 32 pixels or more are copied by the zxnDMA;
+  in 256×192, unmasked rows of 32 pixels or more are copied by the zxnDMA,
+  masked ones with LDIRX (A = $E3; an opaque pixel is never $E3), rows
+  mirrored left-right with LDDRX (HL down, DE up); upside down the rows are
+  drawn from the bottom up after skipping those below the screen;
+  on core 3.03 (`rt_dd_ok`: Z when `rt_dd_have` = 2 and no sample plays)
+  `rt_img_dd` draws with the zxnDDMA instead: $DF physical + 2D
+  (+ transparent, $F3 = $E3), one transfer per 8K page of the picture
+  (row length = visible width, rows = the rest of the page, source stride =
+  picture width, destination stride 256; physical address of 8K page n =
+  $40000 + n * $2000, source = page + offset in slot 1, destination =
+  `rt_l2base` page + y * 256 + x), WR1 down for FLIP_X (from the right end
+  of each row), FLIP_Y one transfer per row bottom up (narrower than 32: the
+  CPU path); every program starts with $83 $C3 and ends with $C3, so the
+  plain zxnDMA programs that follow see no physical / 2D mode.
+  `rt_dd_probe` (first call, interrupts off): zxnddma_compare.asm's safe
+  test, a byte copied from $0B0000 to $0B0001 (8K page 56, its two bytes
+  saved and put back through slot 0) with ROM in slot 0, where a plain DMA's
+  copy of $0000 to $0001 is lost; then slot 0 = ROM, `rt_l2page` = $FF;
   `image_width` / `image_height` are compile-time constants.
 * `far` arrays (top level, numeric/bool elements, <= 64 KB): pages from the
   same pool as pictures (page 28 up). Element access = byte offset in HL,

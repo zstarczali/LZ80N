@@ -45,8 +45,8 @@ const FUNCTIONS = {
   triangle: ['triangle(x0, y0, x1, y1, x2, y2, c)', 'Triangle outline.', 14],
   fill_triangle: ['fill_triangle(x0, y0, x1, y1, x2, y2, c)', 'Filled triangle (corners in any order).', 14],
   layer2_copy: ['layer2_copy(sx, sy, w, h, dx, dy)', 'Copy the `w` × `h` rectangle of the Layer 2 screen at (`sx`, `sy`) to (`dx`, `dy`) with the zxnDMA, e.g. for scrolling. Clipped; the rectangles may overlap. In 640 × 256 use even `sx`, `dx` and `w`.', 14],
-  draw_image: ['draw_image(img, x, y)', 'Draw a picture declared with `asset img = image("file.png")`.', 16],
-  draw_image_part: ['draw_image_part(img, x, y, sx, sy, w, h)', 'Draw the `w` × `h` part of a picture whose top left corner is at (`sx`, `sy`) in the picture, e.g. one tile of a tile sheet. Clipped to the picture and to the screen.', 16],
+  draw_image: ['draw_image(img, x, y [, flip])', 'Draw a picture declared with `asset img = image("file.png")`. `flip`: `FLIP_X` (left-right), `FLIP_Y` (upside down) or both. On core 3.03 the zxnDDMA blitter draws it.', 16],
+  draw_image_part: ['draw_image_part(img, x, y, sx, sy, w, h [, flip])', 'Draw the `w` × `h` part of a picture whose top left corner is at (`sx`, `sy`) in the picture, e.g. one tile of a tile sheet. Clipped to the picture and to the screen. `flip`: `FLIP_X`, `FLIP_Y` or both.', 16],
   image_width: ['image_width(img)', 'Width of a picture asset (a compile-time constant).', 16],
   image_height: ['image_height(img)', 'Height of a picture asset (a compile-time constant).', 16],
   image: ['image("file.png")', 'In an `asset` declaration: convert a PNG into a Layer 2 picture at compile time.', 16],
@@ -166,6 +166,8 @@ for (const k of ['SPACE', 'ENTER', 'CAPS', 'SYM']) CONSTANTS['KEY_' + k] = 'Key 
 for (const j of ['RIGHT', 'LEFT', 'DOWN', 'UP', 'FIRE']) CONSTANTS['JOY_' + j] = 'Kempston bit, test with `kempston() & JOY_' + j + '`.';
 [3, 7, 14, 28].forEach((m, i) => (CONSTANTS['MHZ_' + m] = `CPU speed ${m} MHz (= ${i}) for \`cpu_speed()\`.`));
 CONSTANTS.NOT_FOUND = '255, returned by `find()`.';
+CONSTANTS.FLIP_X = '1: `draw_image` / `draw_image_part` mirror the picture left-right.';
+CONSTANTS.FLIP_Y = '2: `draw_image` / `draw_image_part` draw the picture upside down.';
 CONSTANTS.TRANSPARENT = '`$E3`, the transparent colour of Layer 2 and sprites.';
 for (const p of ['ULA', 'LAYER2', 'SPRITES', 'TEXT']) {
   CONSTANTS['PAL_' + p] = 'Palette selector for `palette()` / `palette9()`.';

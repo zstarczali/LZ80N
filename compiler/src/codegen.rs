@@ -341,7 +341,7 @@ pub(crate) fn builtin_consts() -> Vec<(String, i64)> {
         v.push((c.to_string(), i as i64));
         v.push((format!("BRIGHT_{c}"), i as i64 + 8));
     }
-    for (n, val) in [("MHZ_3", 0), ("MHZ_7", 1), ("MHZ_14", 2), ("MHZ_28", 3), ("NOT_FOUND", 255)] {
+    for (n, val) in [("MHZ_3", 0), ("MHZ_7", 1), ("MHZ_14", 2), ("MHZ_28", 3), ("NOT_FOUND", 255), ("FLIP_X", 1), ("FLIP_Y", 2)] {
         v.push((n.to_string(), val));
     }
     v
@@ -1035,6 +1035,16 @@ impl Gen {
             }
         }
         Err(Diag::new(e.pos, "expected an image asset: `asset name = image(\"file.png\")`"))
+    }
+
+    /// The optional mirroring argument of `draw_image` / `draw_image_part`
+    /// (`FLIP_X | FLIP_Y`) into `rt_img_flip`; the `_f` entries keep it.
+    fn image_flip(&mut self, e: Option<&Expr>) -> R<()> {
+        if let Some(e) = e {
+            self.gen_expr(e, Ty::Byte)?;
+            self.e("ld (rt_img_flip),a");
+        }
+        Ok(())
     }
 
     fn init_global(&mut self, name: &str, init: &Option<Expr>, pos: Pos) -> R<()> {
@@ -5307,18 +5317,23 @@ impl Gen {
                 return Ok(Some(Ty::Bool));
             }
             "draw_image" => {
-                argc(3)?;
+                if args.len() != 3 && args.len() != 4 {
+                    return Err(Diag::new(pos, format!("`{name}` expects 3 or 4 argument(s), got {}", args.len())));
+                }
                 let (label, _, _) = self.image_arg(&args[0])?;
                 self.gen_expr(&args[1], Ty::SWord)?;
                 self.e("ld (rt_img_x),hl");
                 self.gen_expr(&args[2], Ty::SWord)?;
                 self.e("ld (rt_img_y),hl");
+                self.image_flip(args.get(3))?;
                 self.e(&format!("ld hl,{label}"));
-                self.e("call rt_draw_image");
+                self.e(if args.len() == 4 { "call rt_draw_image_f" } else { "call rt_draw_image" });
                 return Ok(None);
             }
             "draw_image_part" => {
-                argc(7)?;
+                if args.len() != 7 && args.len() != 8 {
+                    return Err(Diag::new(pos, format!("`{name}` expects 7 or 8 argument(s), got {}", args.len())));
+                }
                 let (label, _, _) = self.image_arg(&args[0])?;
                 for (arg, ty, var) in [
                     (&args[1], Ty::SWord, "rt_img_x"),
@@ -5331,8 +5346,9 @@ impl Gen {
                     self.gen_expr(arg, ty)?;
                     self.e(&format!("ld ({var}),hl"));
                 }
+                self.image_flip(args.get(7))?;
                 self.e(&format!("ld hl,{label}"));
-                self.e("call rt_draw_part");
+                self.e(if args.len() == 8 { "call rt_draw_part_f" } else { "call rt_draw_part" });
                 return Ok(None);
             }
             "image_width" | "image_height" => {

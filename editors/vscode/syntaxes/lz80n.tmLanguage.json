@@ -165,7 +165,7 @@
       "patterns": [
         {
           "name": "support.constant.builtin.lz80n",
-          "match": "\\b(BLACK|BLUE|RED|MAGENTA|GREEN|CYAN|YELLOW|WHITE|BRIGHT_(BLACK|BLUE|RED|MAGENTA|GREEN|CYAN|YELLOW|WHITE)|KEY_[A-Z0-9]+|JOY_(RIGHT|LEFT|DOWN|UP|FIRE)|MHZ_(3|7|14|28)|NOT_FOUND|TRANSPARENT|PAL_(ULA|LAYER2|SPRITES|TEXT)(_2)?|L2_(256|320|640))\\b"
+          "match": "\\b(BLACK|BLUE|RED|MAGENTA|GREEN|CYAN|YELLOW|WHITE|BRIGHT_(BLACK|BLUE|RED|MAGENTA|GREEN|CYAN|YELLOW|WHITE)|KEY_[A-Z0-9]+|JOY_(RIGHT|LEFT|DOWN|UP|FIRE)|MHZ_(3|7|14|28)|NOT_FOUND|FLIP_[XY]|TRANSPARENT|PAL_(ULA|LAYER2|SPRITES|TEXT)(_2)?|L2_(256|320|640))\\b"
         },
         { "name": "variable.other.constant.lz80n", "match": "\\b[A-Z][A-Z0-9_]*\\b" }
       ]
