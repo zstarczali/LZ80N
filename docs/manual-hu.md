@@ -12,6 +12,8 @@ Ez a kézikönyv a nyelvet és a könyvtárait az 1.9.0-s verzió állapota szer
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
+Külön köszönet **Oscar Braindeadnek** a tükrözött képek és a zxnDDMA ötletéért.
+
 ---
 
 ## Tartalom

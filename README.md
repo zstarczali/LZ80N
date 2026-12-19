@@ -141,6 +141,10 @@ See `docs/LZ80N.md` (concept document) for the full vision and roadmap.
 `benchmarks/` holds the same seven tasks in LZ80N and NextBASIC
 (`benchmark.lz80n`, `benchmark.bas`); see `benchmarks/README.md`.
 
+## Thanks
+
+Special thanks to **Oscar Braindead** for the idea of mirrored pictures and of drawing them with the zxnDDMA.
+
 ## License
 
 LZ80N is released under the [MIT License](LICENSE).
