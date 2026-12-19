@@ -2083,7 +2083,13 @@ fn run_draw_image() {
 }
 
 /// The 100x90 test picture (see `image_pixel`) written as a PNG; its path.
+/// (Written once: tests running in parallel would read it half written.)
 fn test_picture() -> String {
+    static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PATH.get_or_init(write_test_picture).clone()
+}
+
+fn write_test_picture() -> String {
     let (w, h) = (100usize, 90usize);
     let mut rgba = Vec::new();
     for y in 0..h {
@@ -2411,7 +2417,7 @@ print(ok, sample_playing())
 #[test]
 fn run_scroll_example() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/scroll.lz80n");
-    let src = std::fs::read_to_string(path).unwrap();
+    let src = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
     // (a bounded loop, then every pixel compared with a new column)
     let n = 600;
     let looped = src.replace("while true do\n    vsync()", &format!("for n = 1, {n} do\n    vsync()"));
@@ -2435,10 +2441,76 @@ fn run_scroll_example() {
 fn run_draw_image_dma() {
     let src = |w: u32| format!("asset pic = image(\"assets/landscape.png\")\ndraw_image_part(pic, 0, 0, 0, 0, {w}, 10)\n");
     let base = run_with("r_img_dma0", &src(31), |_| {}).unwrap().1.dma_transfers;
-    assert_eq!(base, 0);
+    assert_eq!(base, 1, "only the zxnDDMA probe");
     for w in [32, 33, 256] {
-        assert_eq!(run_with("r_img_dma", &src(w), |_| {}).unwrap().1.dma_transfers, 10, "width {w}");
+        assert_eq!(run_with("r_img_dma", &src(w), |_| {}).unwrap().1.dma_transfers, 11, "width {w}");
     }
+}
+
+/// `draw_image` / `draw_image_part` with the zxnDDMA (core 3.03): one 2D
+/// transfer per 8K page, mirrored, upside down (a transfer per row, the CPU
+/// for narrow rows), with and without TRANSPARENT pixels, clipped on every
+/// side. The screen must be the same as without the zxnDDMA, where the probe
+/// must find none and the zxnDDMA must not be used.
+#[test]
+fn run_draw_image_zxnddma() {
+    let dir = std::env::temp_dir().join("lz80nc_assets");
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = |name: &str, w: usize, h: usize, hole: bool| {
+        let mut rgba = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let a = if hole && (x + 2 * y) % 7 == 0 { 0 } else { 255 };
+                rgba.extend([(x * 5) as u8, (y * 3) as u8, ((x ^ y) * 9) as u8, a]);
+            }
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, crate::assets::encode_png(w as u32, h as u32, &rgba)).unwrap();
+        path.display().to_string().replace('\\', "/")
+    };
+    let masked = png("dd_masked.png", 100, 90, true);
+    let opaque = png("dd_opaque.png", 70, 140, false);
+    let mut src = format!(
+        "asset a = image(\"{masked}\")\nasset b = image(\"{opaque}\")\nasset c = image(\"assets/landscape.png\")\nlayer2_visible(true)\nlayer2_clear(7)\n"
+    );
+    // (picture, screen x, y, part x, y, w, h; w = 0: the whole picture)
+    let parts: [(&str, i32, i32, i32, i32, i32, i32); 11] = [
+        ("c", -30, 20, 0, 0, 0, 0),
+        ("a", 10, 10, 0, 0, 0, 0),
+        ("a", -20, -30, 0, 0, 0, 0),
+        ("b", 200, 100, 0, 0, 0, 0),
+        ("b", 30, 120, 5, 70, 40, 20),
+        ("a", -7, 60, 60, 2, 30, 50),
+        ("a", 120, -9, 3, 4, 300, 300),
+        ("b", 100, 20, 0, 0, 1, 1),
+        ("a", 240, 180, 50, 50, 80, 80),
+        ("b", 150, -10, 2, 60, 66, 70),
+        ("c", 5, 150, 100, 0, 200, 40),
+    ];
+    for f in 0..4 {
+        for (i, (pic, x, y, px, py, w, h)) in parts.iter().enumerate() {
+            let (x, y) = (x + f * 3 - i as i32, y + f * 2);
+            if *w == 0 {
+                src += &format!("draw_image({pic}, {x}, {y}, {f})\n");
+            } else {
+                src += &format!("draw_image_part({pic}, {x}, {y}, {px}, {py}, {w}, {h}, {f})\n");
+            }
+        }
+    }
+    src += "print(1)\n";
+    let Some((out, plain)) = run_with("r_img_ddma_off", &src, |_| {}) else { return };
+    assert_eq!(out, "1\n");
+    assert_eq!(plain.ddma_transfers, 0, "no zxnDDMA on core 3.02");
+    let (out, dd) = run_with("r_img_ddma_on", &src, |c| c.zxnddma = true).unwrap();
+    assert_eq!(out, "1\n");
+    assert!(dd.ddma_transfers > 40, "the zxnDDMA drew them: {}", dd.ddma_transfers);
+    for y in 0..192 {
+        for x in 0..256 {
+            assert_eq!(dd.l2_pixel(x, y), plain.l2_pixel(x, y), "pixel {x},{y}");
+        }
+    }
+    // the probe leaves page 56 as it was
+    assert_eq!(dd.pages.get(&56), plain.pages.get(&56));
 }
 
 #[test]

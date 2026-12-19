@@ -8,7 +8,7 @@ fordítja, és `.nex` fájlba csomagolja, amely közvetlenül fut a Nexten vagy
 emulátorban. Nincs interpreter, nincs virtuális gép és nincs szemétgyűjtő: amit
 leírsz, az Z80N utasításokká válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.8.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.9.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -1154,13 +1154,19 @@ const LOGO_H = image_height(logo)
   az `lz80nc` is kiír egy megjegyzést. Ehhez nem kell kapcsoló, `--sjasmplus`
   mellett sem.
 * A `draw_image` a képet a Layer 2-re másolja (abba a pufferbe, amelyikbe
-  éppen rajzolunk), minden szélen vágva. 256 × 192-ben a legalább 32 pixel
-  széles sorokat a zxnDMA másolja: egy teljes képernyő 28 MHz-en egy
-  képkockánál rövidebb idő.
+  éppen rajzolunk), minden szélen vágva. 256 × 192-ben, 3.03-as vagy újabb
+  core-on (System/Next 26.11) a **zxnDDMA** (a DMA blitter módja) rajzolja:
+  a kép minden 8K-jára egy átvitel, az átlátszó és a tükrözött képeknél is.
+  Régebbi core-on a legalább 32 pixel széles sorokat a zxnDMA másolja: egy
+  teljes képernyő 28 MHz-en egy képkockánál rövidebb idő. Az első
+  `draw_image` kideríti, melyik van a gépben; semmit nem kell beállítani.
 * A PNG átlátszó pixeleit (alfa < 128) **kihagyja**, ott a képernyő
-  tartalma látszik, mint a sprite-oknál. A DMA nem tud pixelt kihagyni, ezért
-  az ilyen képet a CPU másolja a Z80N `LDIRX` utasításával, amely ezeket a
-  pixeleket kihagyja: ez kb. ötször lassabb a DMA-nál.
+  tartalma látszik, mint a sprite-oknál. A zxnDDMA ezeket magától kihagyja.
+  A régebbi zxnDMA nem tud pixelt kihagyni, ezért ott az ilyen képet a CPU
+  másolja a Z80N `LDIRX` utasításával, amely ezeket a pixeleket kihagyja: ez
+  kb. ötször lassabb a DMA-nál.
+* Emulátorok: a CSpect 4.5.1 ismeri a zxnDDMA-t; a JNext 1.5 a 3.02-es
+  core-t emulálja, ott a program nélküle rajzol (helyesen, de lassabban).
 * Az `image_width` és az `image_height` konstans.
 
 **Tile-ok egy képből.** A `draw_image_part(img, x, y, sx, sy, w, h)` a
@@ -1636,7 +1642,8 @@ is gyors. Ezek a szabályok akkor segítenek, ha minden ciklus számít:
 5. **Lebegőpontos utánzat helyett `fixed`.** A `fixed + fixed` egyetlen 16
    bites összeadás.
 6. **Használd a hardvert**: a `layer2_clear`, `layer2_copy`, `dma_copy` és
-   `dma_fill` DMA-t használ, 32 pixeltől a `hline` és a `draw_image` is; a sprite-ok és a copper nem visznek
+   `dma_fill` DMA-t használ, 32 pixeltől a `hline` és a `draw_image` is (a `draw_image` 3.03-as core-on a
+   zxnDDMA blitterrel); a sprite-ok és a copper nem visznek
    processzoridőt.
 7. **Belső ciklusban kerüld a hosszú stringeket.** Minden stringértékadás
    másolja a szöveget.

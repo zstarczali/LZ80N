@@ -63,8 +63,14 @@ pub struct Cpu {
     pub slot2: u8,
     /// Last value written to the Layer 2 port $123B.
     pub l2_port: u8,
-    /// Bytes written to the zxnDMA port since the last "enable".
-    dma_buf: Vec<u8>,
+    /// The zxnDMA's registers (port $6B).
+    dma: Dma,
+    /// The core has the zxnDDMA (3.03): its commands on port $6B are taken.
+    /// Off, as on core 3.02, the command bytes are dropped and the bytes
+    /// after them are read as ordinary register writes.
+    pub zxnddma: bool,
+    /// zxnDDMA transfers done (physical or 2D).
+    pub ddma_transfers: u32,
     /// an /INT raised during the current instruction (a long block
     /// instruction spans several lines; real hardware would interrupt it)
     int_fresh: bool,
@@ -73,8 +79,7 @@ pub struct Cpu {
     /// A prescaled DMA transfer to the DAC: (start, length, position,
     /// prescaler, restart at the end, T-state of the next byte)
     smp: Option<(u16, u16, u16, u8, bool, u64)>,
-    /// zxnDMA read-back: a mask byte follows / bytes to be read
-    dma_mask_next: bool,
+    /// zxnDMA read-back: bytes to be read
     dma_read: std::collections::VecDeque<u8>,
     pub dma_transfers: u32,
     nr44_second: bool,
@@ -110,6 +115,26 @@ pub struct Cpu {
     mem_override: Option<u16>,
     /// esxDOS file system for `RST $08` calls (None: no SD card)
     pub esx: Option<EsxFs>,
+}
+
+/// What the next byte written to the zxnDMA port is.
+#[derive(Debug, Clone, Copy)]
+enum DmaF {
+    AL, AH, LenL, LenH, BL, BH, ATiming, BTiming, Presc, Skip,
+    ExtA, ExtB, Flags, Xy(u8), RowLen(u8), Rows(u8), StrideA(u8), StrideB(u8), Transp, Fill,
+}
+
+/// The zxnDMA's registers. Address modes: 0 = down, 1 = up, 2 = fixed.
+/// `wa` / `wb`: the working addresses (24 bits), loaded by $CF.
+#[derive(Debug, Clone, Default)]
+struct Dma {
+    pend: std::collections::VecDeque<DmaF>,
+    a_addr: u16, b_addr: u16, len: u16, a_to_b: bool,
+    a_mode: u8, b_mode: u8, a_io: bool, b_io: bool,
+    presc: u8, restart: bool,
+    wa: u32, wb: u32,
+    ext_a: u8, ext_b: u8, flags: u8, xy: [u8; 3],
+    row_len: u16, rows: u16, stride_a: u16, stride_b: u16, transp: u8, fill: u8,
 }
 
 /// A virtual SD card for the esxDOS API (`RST $08` + function byte).
@@ -182,8 +207,8 @@ impl Cpu {
             patterns: vec![0; 16384], pattern_ptr: 0, sprite_attr: [[0; 5]; 128],
             palettes: [[0; 256]; 8], pal_idx: 0,
             pages: std::collections::HashMap::new(), slot0: 0xFF, slot1: 0xFF, slot2: 10, l2_port: 0,
-            dma_buf: Vec::new(), dma_transfers: 0, nr44_second: false,
-            dac: Vec::new(), smp: None, int_fresh: false, dma_mask_next: false, dma_read: std::collections::VecDeque::new(),
+            dma: Dma::default(), zxnddma: false, ddma_transfers: 0, dma_transfers: 0, nr44_second: false,
+            dac: Vec::new(), smp: None, int_fresh: false, dma_read: std::collections::VecDeque::new(),
             iff: false, ei_delay: false, int_pending: false,
             ay: [[0; 16]; 3], ay_chip: 0, ay_reg: 0,
             t_states: 0, marks: Vec::new(), dma_bytes: 0, line_t: 0,
@@ -459,67 +484,262 @@ impl Cpu {
             _ => {}
         }
     }
-    /// zxnDMA: understands the memory-to-memory program the runtime sends
-    /// (WR6 disable, WR0 with address+length, WR1, WR2, WR4, WR5, load, enable).
+    /// zxnDMA, port $6B: the register groups WR0-WR6 byte by byte, and (with
+    /// `zxnddma`) the zxnDDMA commands of core 3.03 (zxnddma.gde, 2.2-2.6).
     fn dma_write(&mut self, v: u8) {
-        if self.dma_mask_next {
-            self.dma_mask_next = false;
+        if let Some(f) = self.dma.pend.pop_front() {
+            self.dma_follow(f, v);
             return;
         }
-        // parse by position (data bytes may equal command codes such as $87)
-        if self.dma_buf.is_empty() {
-            match v {
-                0xBB => self.dma_mask_next = true,
-                0xA7 => {
-                    // read sequence: the port A address (the only mask used)
-                    let a = self.smp.map_or(0, |(start, _, pos, ..)| start.wrapping_add(pos));
-                    self.dma_read.clear();
-                    self.dma_read.extend([a as u8, (a >> 8) as u8]);
+        let d = &mut self.dma;
+        if v & 0x80 == 0 {
+            if v & 3 != 0 {
+                // WR0
+                d.a_to_b = v & 4 != 0;
+                for (bit, f) in [(3, DmaF::AL), (4, DmaF::AH), (5, DmaF::LenL), (6, DmaF::LenH)] {
+                    if v >> bit & 1 != 0 {
+                        d.pend.push_back(f);
+                    }
                 }
-                0x83 => {
-                    self.smp = None;
-                    self.dma_buf.push(v);
+            } else {
+                // WR1 (bit 2 = 1) / WR2
+                let port_a = v & 4 != 0;
+                let mode = match (v >> 4) & 3 { 0 => 0, 1 => 1, _ => 2 };
+                if port_a {
+                    d.a_mode = mode;
+                    d.a_io = v & 8 != 0;
+                } else {
+                    d.b_mode = mode;
+                    d.b_io = v & 8 != 0;
                 }
-                _ => {}
+                if v & 0x40 != 0 {
+                    d.pend.push_back(if port_a { DmaF::ATiming } else { DmaF::BTiming });
+                }
             }
             return;
         }
-        if self.dma_buf.len() == 1 && v == 0x83 {
-            return;
+        match v & 3 {
+            0 => {
+                // WR3
+                if v & 8 != 0 {
+                    d.pend.push_back(DmaF::Skip);
+                }
+                if v & 16 != 0 {
+                    d.pend.push_back(DmaF::Skip);
+                }
+                if v & 0x40 != 0 {
+                    self.dma_enable();
+                }
+            }
+            1 => {
+                // WR4
+                if v & 4 != 0 {
+                    d.pend.push_back(DmaF::BL);
+                }
+                if v & 8 != 0 {
+                    d.pend.push_back(DmaF::BH);
+                }
+            }
+            2 => {
+                if v & 0xC7 == 0x82 {
+                    d.restart = v & 0x20 != 0; // WR5
+                }
+            }
+            _ => self.dma_command(v),
         }
-        self.dma_buf.push(v);
-        let n = self.dma_buf.len();
-        if n < 16 || (n == 16 && self.dma_buf[8] == 0x68) {
-            return;
+    }
+
+    fn dma_command(&mut self, v: u8) {
+        let dd = self.zxnddma;
+        let d = &mut self.dma;
+        match v {
+            0xC3 => {
+                self.smp = None;
+                let (pend, keep) = (std::mem::take(&mut d.pend), d.clone());
+                *d = Dma {
+                    a_addr: keep.a_addr, b_addr: keep.b_addr, len: keep.len, a_to_b: keep.a_to_b,
+                    a_mode: keep.a_mode, b_mode: keep.b_mode, a_io: keep.a_io, b_io: keep.b_io,
+                    wa: keep.wa, wb: keep.wb, ..Dma::default()
+                };
+                d.pend = pend;
+            }
+            0xCF => {
+                d.wa = (d.ext_a as u32) << 16 | d.a_addr as u32;
+                d.wb = (d.ext_b as u32) << 16 | d.b_addr as u32;
+            }
+            0x87 => self.dma_enable(),
+            0x83 => self.smp = None,
+            0xBB => d.pend.push_back(DmaF::Skip),
+            0xA7 => {
+                // read sequence: the port A address (the only mask used)
+                let a = self.smp.map_or(d.wa as u16, |(start, _, pos, ..)| start.wrapping_add(pos));
+                self.dma_read.clear();
+                self.dma_read.extend([a as u8, (a >> 8) as u8]);
+            }
+            0xD7 if dd => d.pend.push_back(DmaF::ExtA),
+            0xDB if dd => d.pend.push_back(DmaF::ExtB),
+            0xDF if dd => d.pend.push_back(DmaF::Flags),
+            0xE3 if dd => d.pend.extend([DmaF::RowLen(0), DmaF::RowLen(1)]),
+            0xE7 if dd => d.pend.extend([DmaF::Rows(0), DmaF::Rows(1)]),
+            0xEB if dd => d.pend.extend([DmaF::StrideA(0), DmaF::StrideA(1)]),
+            0xEF if dd => d.pend.extend([DmaF::StrideB(0), DmaF::StrideB(1)]),
+            0xF3 if dd => d.pend.push_back(DmaF::Transp),
+            0xF7 if dd => d.pend.push_back(DmaF::Fill),
+            _ => {}
         }
-        let b = std::mem::take(&mut self.dma_buf);
-        if n == 17 {
-            // memory -> I/O port (the DAC), burst mode with a prescaler
-            if b[1] == 0x7D && b[8] == 0x68 && b[16] == 0x87 && u16::from_le_bytes([b[12], b[13]]) & 0xFF == 0xDF {
-                let presc = b[10].max(1);
-                let next = self.t_states + self.dma_byte_t(presc);
-                self.smp = Some((u16::from_le_bytes([b[2], b[3]]), u16::from_le_bytes([b[4], b[5]]), 0, presc, b[14] & 0x20 != 0, next));
+    }
+
+    fn dma_follow(&mut self, f: DmaF, v: u8) {
+        let d = &mut self.dma;
+        let lo = |w: &mut u16, i: u8| *w = if i == 0 { (*w & 0xFF00) | v as u16 } else { (*w & 0xFF) | (v as u16) << 8 };
+        match f {
+            DmaF::AL => lo(&mut d.a_addr, 0),
+            DmaF::AH => lo(&mut d.a_addr, 1),
+            DmaF::LenL => lo(&mut d.len, 0),
+            DmaF::LenH => lo(&mut d.len, 1),
+            DmaF::BL => lo(&mut d.b_addr, 0),
+            DmaF::BH => lo(&mut d.b_addr, 1),
+            DmaF::ATiming => {
+                if v & 0x20 != 0 {
+                    d.pend.push_front(DmaF::Skip);
+                }
+            }
+            DmaF::BTiming => {
+                if v & 0x20 != 0 {
+                    d.pend.push_front(DmaF::Presc);
+                }
+            }
+            DmaF::Presc => d.presc = v,
+            DmaF::Skip => {}
+            DmaF::ExtA => d.ext_a = v,
+            DmaF::ExtB => d.ext_b = v,
+            DmaF::Flags => {
+                d.flags = v;
+                if v & 0x10 != 0 {
+                    d.pend.extend([DmaF::Xy(0), DmaF::Xy(1), DmaF::Xy(2)]);
+                }
+            }
+            DmaF::Xy(i) => {
+                d.xy[i as usize] = v;
+                if i == 2 {
+                    // Layer 2 X,Y: the port B address from the bank and the mode
+                    let bank = self.nextreg[if d.flags & 0x20 != 0 { 0x13 } else { 0x12 }] as u32;
+                    let base = 0x40000 + bank * 0x4000;
+                    let (x, y) = (d.xy[0] as u32, d.xy[2] as u32);
+                    let a = if (self.nextreg[0x70] >> 4) & 3 == 0 {
+                        base + y * 256 + x
+                    } else {
+                        base + ((d.xy[1] as u32 & 1) << 8 | x) * 256 + y
+                    };
+                    d.b_addr = a as u16;
+                    d.ext_b = (a >> 16) as u8;
+                    d.stride_b = 256;
+                }
+            }
+            DmaF::RowLen(i) => lo(&mut d.row_len, i),
+            DmaF::Rows(i) => lo(&mut d.rows, i),
+            DmaF::StrideA(i) => lo(&mut d.stride_a, i),
+            DmaF::StrideB(i) => lo(&mut d.stride_b, i),
+            DmaF::Transp => d.transp = v,
+            DmaF::Fill => d.fill = v,
+        }
+    }
+
+    /// A byte of the 2 MB SRAM (22-bit physical address, bit 21 dropped).
+    fn phys_page(p: u32) -> Option<(u8, usize)> {
+        let p = p & 0x1F_FFFF;
+        (p >= 0x40000).then(|| (((p - 0x40000) >> 13) as u8, (p & 0x1FFF) as usize))
+    }
+    fn phys_rd(&self, p: u32) -> u8 {
+        match Self::phys_page(p) {
+            Some((pg @ (0 | 1 | 4 | 5 | 10 | 11), o)) => self.mem[Self::fixed_base(pg) + o],
+            Some((pg, o)) => self.pages.get(&pg).map_or(0, |m| m[o]),
+            None => 0,
+        }
+    }
+    fn phys_wr(&mut self, p: u32, v: u8) {
+        match Self::phys_page(p) {
+            Some((pg @ (0 | 1 | 4 | 5 | 10 | 11), o)) => self.mem[Self::fixed_base(pg) + o] = v,
+            Some((pg, o)) => self.pages.entry(pg).or_insert_with(|| vec![0; 8192])[o] = v,
+            None => {}
+        }
+    }
+    /// Where the pages of banks 5, 2 and 0 are in `mem`.
+    fn fixed_base(pg: u8) -> usize {
+        match pg {
+            10 | 11 => 0x4000 + (pg as usize - 10) * 0x2000,
+            4 | 5 => 0x8000 + (pg as usize - 4) * 0x2000,
+            _ => 0xC000 + pg as usize * 0x2000,
+        }
+    }
+
+    /// WR6 $87: a sample to the DAC (burst, prescaler), or a memory-to-memory
+    /// transfer done at once (the CPU waits).
+    fn dma_enable(&mut self) {
+        let d = self.dma.clone();
+        if d.b_io && !d.a_io && d.presc != 0 && d.a_to_b {
+            if d.wb & 0xFF == 0xDF {
+                let next = self.t_states + self.dma_byte_t(d.presc);
+                self.smp = Some((d.wa as u16, d.len, 0, d.presc, d.restart, next));
             }
             return;
         }
-        if b[1] != 0x7D || b[15] != 0x87 {
+        if d.a_io || d.b_io {
             return;
         }
-        let src = u16::from_le_bytes([b[2], b[3]]);
-        let len = u16::from_le_bytes([b[4], b[5]]);
-        let a_fixed = (b[6] >> 4) & 3 == 2;
-        let dst = u16::from_le_bytes([b[11], b[12]]);
-        // address mode 0 = decrementing, 1 = incrementing
-        let a_down = (b[6] >> 4) & 3 == 0;
-        let b_down = (b[8] >> 4) & 3 == 0;
-        let at = |start: u16, i: u16, down: bool| if down { start.wrapping_sub(i) } else { start.wrapping_add(i) };
-        self.dma_bytes += len as u64;
-        for i in 0..len {
-            let s = if a_fixed { src } else { at(src, i, a_down) };
-            let v = self.rd(s);
-            self.wr(at(dst, i, b_down), v);
+        let phys = self.zxnddma && d.flags & 1 != 0;
+        let two_d = self.zxnddma && d.flags & 2 != 0;
+        let transp = (self.zxnddma && d.flags & 4 != 0).then_some(d.transp);
+        let fill = (self.zxnddma && d.flags & 8 != 0).then_some(d.fill);
+        let (mut s, mut t, sm, tm, ss, ts) = if d.a_to_b {
+            (d.wa, d.wb, d.a_mode, d.b_mode, d.stride_a, d.stride_b)
+        } else {
+            (d.wb, d.wa, d.b_mode, d.a_mode, d.stride_b, d.stride_a)
+        };
+        let (rows, row_len) = if two_d { (d.rows.max(1) as u32, d.row_len.max(1) as u32) } else { (1, d.len.max(1) as u32) };
+        let wrap = |a: u32| if phys { a & 0xFF_FFFF } else { (a & 0xFFFF) | (a & 0xFF_0000) };
+        let step = |a: u32, m: u8| -> u32 {
+            match m {
+                0 if phys => a.wrapping_sub(1) & 0xFF_FFFF,
+                1 if phys => (a + 1) & 0xFF_FFFF,
+                0 => (a & 0xFF_0000) | (a as u16).wrapping_sub(1) as u32,
+                1 => (a & 0xFF_0000) | (a as u16).wrapping_add(1) as u32,
+                _ => a,
+            }
+        };
+        for _ in 0..rows {
+            let (mut a, mut b) = (s, t);
+            for _ in 0..row_len {
+                let v = match fill {
+                    Some(f) => f,
+                    None if phys => self.phys_rd(a),
+                    None => self.rd(a as u16),
+                };
+                if transp != Some(v) {
+                    if phys {
+                        self.phys_wr(b, v);
+                    } else {
+                        self.wr(b as u16, v);
+                    }
+                }
+                a = step(a, sm);
+                b = step(b, tm);
+            }
+            if two_d {
+                s = wrap(s.wrapping_add(ss as u32));
+                t = wrap(t.wrapping_add(ts as u32));
+            } else {
+                (s, t) = (a, b);
+            }
         }
+        let (s, t) = if d.a_to_b { (s, t) } else { (t, s) };
+        self.dma.wa = s;
+        self.dma.wb = t;
+        self.dma_bytes += (rows * row_len) as u64;
         self.dma_transfers += 1;
+        if phys || two_d {
+            self.ddma_transfers += 1;
+        }
     }
 
     /// T-states per byte of a prescaled DMA transfer (875 kHz / prescaler).

@@ -9,7 +9,7 @@ on the Next or in an emulator. There is no interpreter, no virtual machine and
 no garbage collector: what you write becomes Z80N instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.8.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.9.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -1140,12 +1140,19 @@ const LOGO_H = image_height(logo)
   marked in the `.nex` file as needing a 2 MB Next, and `lz80nc` prints a
   note. No option is needed, with `--sjasmplus` either.
 * `draw_image` copies the picture into Layer 2 (the buffer being drawn),
-  clipped at every edge. In 256 × 192 the zxnDMA copies the rows that are at
-  least 32 pixels wide: a full screen takes less than a frame at 28 MHz.
+  clipped at every edge. In 256 × 192, on a Next with core 3.03 or later
+  (System/Next 26.11), the **zxnDDMA** (the DMA's blitter mode) draws it:
+  one transfer for every 8K of the picture, transparent and mirrored pictures
+  too. On older cores the zxnDMA copies the rows that are at least 32 pixels
+  wide: a full screen takes less than a frame at 28 MHz. The first
+  `draw_image` finds out which one the Next has; nothing has to be set.
 * Transparent PNG pixels (alpha < 128) are **skipped**, so the screen shows
-  through, like with sprites. The DMA cannot skip pixels, so such a picture is
-  copied by the CPU with the Z80N `LDIRX` instruction, which leaves those
-  pixels out: about 5 times slower than the DMA.
+  through, like with sprites. The zxnDDMA leaves them out by itself. The
+  older zxnDMA cannot skip pixels, so there such a picture is copied by the
+  CPU with the Z80N `LDIRX` instruction, which leaves those pixels out: about
+  5 times slower than the DMA.
+* Emulators: CSpect 4.5.1 has the zxnDDMA; JNext 1.5 emulates core 3.02, so
+  the program draws without it there (correctly, but slower).
 * `image_width` and `image_height` are constants.
 
 **Tiles from one picture.** `draw_image_part(img, x, y, sx, sy, w, h)`
@@ -1616,7 +1623,8 @@ care. These rules help when every cycle counts:
 5. **Prefer `fixed` to emulated floating point.** `fixed + fixed` is a single
    16-bit addition.
 6. **Use the hardware**: `layer2_clear`, `layer2_copy`, `dma_copy` and
-   `dma_fill` use the DMA, `hline` and `draw_image` from 32 pixels too; sprites and the copper cost no CPU time.
+   `dma_fill` use the DMA, `hline` and `draw_image` from 32 pixels too (`draw_image` with the zxnDDMA blitter
+   on core 3.03); sprites and the copper cost no CPU time.
 7. **Avoid long strings in inner loops.** Every string assignment copies the
    text.
 8. **Check the generated code.** `lz80nc -S` writes the `.asm` file with the

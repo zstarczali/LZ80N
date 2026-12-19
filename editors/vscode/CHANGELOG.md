@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.0
+
+* Follows LZ80N 1.9.0: the optional `flip` argument of `draw_image` / `draw_image_part` and the
+  `FLIP_X` / `FLIP_Y` constants in highlighting, completion and hover help.
+
 ## 1.8.0
 
 * Follows LZ80N 1.8.0: the hover help of `sprite_load` describes the number of a sprite asset

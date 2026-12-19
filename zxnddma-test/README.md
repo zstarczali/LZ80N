@@ -29,7 +29,7 @@ Készült: 2026-12-18. Egy felhasználó levelének (`blit_image` rutin,
   - **CSpect 4.5.1.0** (<https://mdf200.itch.io/cspect>, Downloads,
     `CSpect4_5_1_0.zip`): a levélíró szerint benne van a 3.03-as firmware.
 
-## 2. Ami már kész (nincs commitolva, `development` ág)
+## 2. Ami már kész (commit 157cb80, az 1.9.0-ban)
 
 - `draw_image(img, x, y [, flip])`, `draw_image_part(..., [flip])`,
   `FLIP_X` = 1, `FLIP_Y` = 2. Minden Layer 2 módban, a Nexen futó
@@ -41,7 +41,7 @@ Készült: 2026-12-18. Egy felhasználó levelének (`blit_image` rutin,
 - Új példa: `examples/flip.lz80n`. Frissült: kézikönyvek + PDF, `spec.md`,
   README, CHANGELOG (Unreleased), VS Code leírások.
 
-## 3. Holnapi teszt Windows alatt (CSpect)
+## 3. Teszt Windows alatt (CSpect)
 
 Ebben a mappában (`zxnddma-test/`):
 
@@ -66,7 +66,47 @@ Ha a .NET futtatókörnyezet hiányzik, a CSpect szól. Feljegyzendő:
    egy második emulátoron is ellenőrződik.
 3. Képernyőkép mindegyikről.
 
-## 4. Terv: zxnDDMA-s `draw_image`
+### Eredmények (2026-12-19, Windows 11)
+
+A gépen eredetileg CSpect 3.1.0.0 volt: ebben **nincs** zxnDDMA, az 1-es
+program csak kék-zöld csíkokat rajzol. A 4.5.1.0-ra cserélve (ugyanoda,
+`D:\Development\CSpect`) mind a négy működik
+(`CSpect.exe -zxnext -w3 <fájl>`, kb. 7 mp után):
+
+| Program | CSpect 3.1.0.0 | CSpect 4.5.1.0 |
+|---|---|---|
+| `1_blitimage_eredeti.nex` | csíkos szemét (nincs zxnDDMA) | **helyes, 50 FPS** (a felső határ) |
+| `2_draw_image_ldirx.nex` | helyes, 10 FPS | helyes, **13 FPS** (mint JNextben) |
+| `3_draw_image_flip.nex` | 10 FPS | 13 FPS; a csillag tükrözve (a pötty a jobb csúcson) |
+| `4_flip_pelda.nex` | működik | működik |
+
+Következtetés: a **CSpect 4.5.1 alkalmas a zxnDDMA tesztelésére**, és a
+levélíró zxnDDMA-s jelenete legalább 50/13 ≈ 3,8-szor gyorsabb, mint az
+`LDIRX`-es út. A `LDIRX`/`LDDRX` egy második emulátoron is helyes. (A
+2-es/3-as tükrözését a mozgó jelenet miatt képernyőképről nem lehetett
+pixelre összevetni.)
+
+A zxnDDMA leírása (`zxnddma.gde`) a 24.11-es SD-kártyán nincs rajta; a
+teljes szövege: <https://github.com/bleughb/specnext>,
+`docs/reference/zxnDDMA_guide.txt`.
+
+## 4. zxnDDMA-s `draw_image` — kész (1.9.0)
+
+Elkészült, a lenti terv szerint (`compiler/src/runtime.rs`: `rt_img_dd`,
+`rt_dd_probe`; `docs/spec.md`). Ellenőrzés:
+
+- `cargo test`: `run_draw_image_zxnddma` ugyanazokat a képeket rajzolja a
+  tesztemulátoron zxnDDMA-val és nélküle, és minden pixelt összevet; a
+  tesztemulátor most regiszterenként dekódolja a DMA-t, zxnDDMA-val.
+- `dd_check.lz80n` / `dd_check.nex` (ebben a mappában): CSpect 4.5.1-en
+  „ZXNDDMA FOUND”, a két kép ellenőrzőösszege azonos (62837), 10 kör:
+  **15 képkocka zxnDDMA-val, 25 nélküle**.
+- `5_flip_zxnddma.nex`: az `examples/flip.lz80n` az új runtime-mal, helyes.
+- Nincs még kipróbálva: valódi Next 3.03-as core-ral, és régi core-on
+  (JNext) a próba „nincs” ága — ez utóbbit csak a tesztemulátor nézi.
+
+### Az eredeti terv
+
 
 - Induláskor (vagy az első rajzoláskor): **van-e zxnDDMA?** Az eredmény egy
   bájtban marad.

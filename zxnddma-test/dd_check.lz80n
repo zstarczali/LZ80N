@@ -1,0 +1,64 @@
+-- dd_check.lz80n -- draw_image with the zxnDDMA (core 3.03) and without it
+--
+-- The same pictures (whole, parts, mirrored, clipped, with and without
+-- TRANSPARENT pixels) are drawn twice: with the zxnDDMA, if the core has it,
+-- then by the CPU / zxnDMA (as on core 3.02). The two screens are compared
+-- by a checksum of every pixel, and both drawings are timed (in frames, for
+-- 10 rounds).
+
+asset landscape = image("../examples/assets/landscape.png")
+asset badge = image("../examples/assets/badge.png")
+asset ships = image("../examples/assets/ships.png")
+
+cpu_speed(MHZ_28)
+layer2_visible(true)
+
+function scene()
+    draw_image(landscape, -9, 0)
+    for f = 0, 3 do
+        draw_image(badge, -20 + f * 70, -10 + f * 50, f)
+        draw_image(badge, 200 - f * 8, 150 + f * 3, f)
+        draw_image_part(ships, f * 60, 100, 0, 0, 60, 16, f)
+        draw_image_part(landscape, 10 + f * 50, 120, 30 * f, 20, 45, 40, f)
+    end
+end
+
+function checksum() -> word
+    word h = 0
+    for y = 0, 191 do
+        for x = 0, 255 do
+            h = h * 3 + point(x, y)
+        end
+    end
+    return h
+end
+
+function timed() -> word
+    word t = frames()
+    for i = 1, 10 do scene() end
+    return frames() - t
+end
+
+byte have = 0
+layer2_clear(0)
+word t_dd = timed()
+asm
+    ld a,(rt_dd_have)
+    ld (g_have),a
+end
+word h_dd = checksum()
+
+asm
+    ld a,1                  ; act as if there were no zxnDDMA
+    ld (rt_dd_have),a
+end
+layer2_clear(0)
+word t_cpu = timed()
+word h_cpu = checksum()
+
+at(0, 0)
+if have == 2 then print("ZXNDDMA FOUND") else print("NO ZXNDDMA") end
+print("ZXNDDMA:", t_dd, "FRAMES", h_dd)
+print("CPU:    ", t_cpu, "FRAMES", h_cpu)
+if h_dd == h_cpu then print("SAME PICTURE") else print("DIFFERENT!") end
+while true do vsync() end
