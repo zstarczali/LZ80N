@@ -9,7 +9,7 @@ on the Next or in an emulator. There is no interpreter, no virtual machine and
 no garbage collector: what you write becomes Z80N instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.9.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.10.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 Special thanks to **Oscar Braindead** for the idea of mirrored pictures and of drawing them with the zxnDDMA.
@@ -1924,10 +1924,18 @@ changed, or that a block or a bracket is not closed.
 sizes, folders first; ENTER or a double click opens one, a letter jumps to
 the names starting with it, `<type a name>` asks for a name.
 
-**Help -> Language manual** shows this manual, without the parts about the
-PC: left / right go to the chapters, ENTER on a line of the contents opens
-its chapter, F finds a text, N finds it again. EXTEND H opens it at the
-word under the cursor.
+**Help -> Language manual** opens the language help: a reference with a page
+for each subject (types, strings, drawing, sound, files, error messages,
+recipes ...), where every function, keyword and constant has its description,
+parameters and a small program, then the chapters of this manual. Left /
+right go to the previous / next topic, ENTER opens what the line names (a
+line of the contents, a word under "See also"), DELETE goes back, C shows
+the contents, I the index of all words, F finds a text in all topics and N
+finds it again. EXTEND H opens the help of the word under the cursor. The topics
+are files on the SD card (`lib/help/`); only the one on the screen is in
+memory. The menu opens the help where you left it.
+With the mouse: the bar at the top (Back, Contents, Index, Find, Previous,
+Next, Close), a second click on a line opens it, the right button goes back.
 
 ### 25.2 The stages
 

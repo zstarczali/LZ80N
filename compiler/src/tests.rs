@@ -168,6 +168,38 @@ fn expect(name: &str, src: &str, want: &str) {
     }
 }
 
+/// The programs of the language help (docs/help): all of them compile, and
+/// those with `-->` comments print what these say.
+#[test]
+fn help_examples() {
+    let mut bad = vec![];
+    for (page, n, src) in crate::helpfiles::examples() {
+        let name = format!("{page}, program {n}");
+        let want = crate::helpfiles::example_output(&src);
+        let r = std::panic::catch_unwind(|| match &want {
+            Some(_) => run_with("help", &src, |c| c.esx = Some(crate::emu::EsxFs::with_files(&[]))).unwrap().0,
+            None => {
+                build_opts("help", &src, false);
+                String::new()
+            }
+        });
+        match (r, want) {
+            (Err(e), _) => {
+                let m = e.downcast_ref::<String>().map(|s| s.chars().take(300).collect::<String>()).unwrap_or_default();
+                bad.push(format!("{name}: {m}"));
+            }
+            (Ok(got), Some(want)) => {
+                let got: Vec<&str> = got.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+                if got.join("\n") != want {
+                    bad.push(format!("{name}: printed {got:?}, not {want:?}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(bad.is_empty(), "{} bad examples:\n{}", bad.len(), bad.join("\n"));
+}
+
 #[test]
 fn spec_variables_and_loops() {
     assembles(
@@ -6721,6 +6753,95 @@ fn selfhost_ide_mouse() {
     assert!(ide_row(&cpu, 0).contains("LZ80N IDE"));
 }
 
+/// The right button never touches the text by itself: its menu leaves the
+/// screen and the file as they were when it is closed; over the manual it
+/// goes back (no menu: that would work on the text behind it), and the
+/// manual's bar is there in place of the menus.
+#[test]
+fn selfhost_ide_right_button() {
+    let mut text = String::new();
+    for i in 0..60 {
+        text += &format!("function f{i}(byte a) -> byte    -- number {i}\n    return a + {i}\nend\n");
+    }
+    let help: Vec<(String, String)> = crate::ide_help().into_iter().map(|(n, t)| (format!("lib/help/{n}"), t)).collect();
+    let mut files: Vec<(&str, &[u8])> = help.iter().map(|(n, t)| (n.as_str(), t.as_bytes())).collect();
+    files.extend([("p.lz80n", text.as_bytes()), ("ide.ses", &b"p.lz80n\n0\n0\n0\n0\n"[..]), ("ide.on", b"")]);
+    let (mut cpu, _) = ide_cpu(&files);
+    let frames = |cpu: &mut crate::emu::Cpu, n: u32| {
+        let f = cpu.frame_count;
+        while cpu.frame_count < f + n {
+            cpu.tick().unwrap();
+        }
+    };
+    let press = |cpu: &mut crate::emu::Cpu, keys: &[(usize, u8)]| {
+        for &(r, b) in keys {
+            cpu.keys[r] &= !(1 << b);
+        }
+        frames(cpu, 3);
+        cpu.keys = [0x1F; 8];
+        frames(cpu, 12);
+    };
+    let (mut px, mut py) = (160i32, 128i32);
+    // button: 1 left, 2 right
+    let mut click = |cpu: &mut crate::emu::Cpu, col: i32, row: i32, button: u8| {
+        let (x, y) = (col * 4 + 1, row * 8 + 3);
+        while px != x || py != y {
+            let (dx, dy) = ((x - px).clamp(-100, 100), (y - py).clamp(-100, 100));
+            cpu.mouse[0] = cpu.mouse[0].wrapping_add(dx as u8);
+            cpu.mouse[1] = cpu.mouse[1].wrapping_sub(dy as u8);
+            px += dx;
+            py += dy;
+            frames(cpu, 1);
+        }
+        cpu.mouse[2] = if button == 1 { 0xFD } else { 0xFE };
+        frames(cpu, 2);
+        cpu.mouse[2] = 0xFF;
+        frames(cpu, 30);
+    };
+    let rows = |cpu: &crate::emu::Cpu| (0..31).map(|r| ide_row(cpu, r)).collect::<Vec<_>>();
+    frames(&mut cpu, 60);
+    let before = rows(&cpu);
+    assert!(before[1].contains("function f0"), "{before:?}");
+    // the menu at several places, closed with BREAK, a click beside it, and
+    // opened twice
+    for (col, row) in [(20, 3), (70, 12), (2, 29), (40, 20)] {
+        click(&mut cpu, col, row, 2);
+        assert!(rows(&cpu).iter().any(|r| r.contains("Undo")), "no menu at {col}, {row}");
+        press(&mut cpu, &[(0, 0), (7, 0)]);
+        assert_eq!(rows(&cpu), before, "after BREAK at {col}, {row}");
+        click(&mut cpu, col, row, 2);
+        click(&mut cpu, 30, 15, 2);
+        click(&mut cpu, 78, 1, 1);
+        assert_eq!(rows(&cpu), before, "after a click at {col}, {row}");
+    }
+    // the manual: the bar, ENTER by double click, Back, the right button
+    click(&mut cpu, 29, 0, 1);
+    click(&mut cpu, 29, 2, 1);
+    frames(&mut cpu, 60);
+    assert!(ide_row(&cpu, 0).contains("Back") && ide_row(&cpu, 1).contains("LANGUAGE HELP"), "{:?}", rows(&cpu));
+    for back in [1u8, 2] {
+        let link = (1..30).find(|&r| ide_row(&cpu, r) == " Types").expect("no topic");
+        click(&mut cpu, 5, link as i32, 1);
+        click(&mut cpu, 5, link as i32, 1);
+        frames(&mut cpu, 60);
+        assert!((1..31).all(|r| ide_row(&cpu, r) != " Operators"), "not opened");
+        if back == 1 { click(&mut cpu, 2, 0, 1) } else { click(&mut cpu, 20, 10, 2) }
+        frames(&mut cpu, 60);
+        let at = (1..31).find(|&r| ide_attr(&cpu, r, 0) == 36).expect("no cursor line");
+        assert_eq!((ide_row(&cpu, at).as_str(), ide_row(&cpu, at + 2).as_str()), (" Types", " Operators"), "back with button {back}");
+    }
+    let contents = rows(&cpu);
+    // (nothing to go back to: it stays)
+    click(&mut cpu, 20, 10, 2);
+    assert_eq!(rows(&cpu), contents);
+    // Index, then Back; Close: the text is as it was
+    click(&mut cpu, 18, 0, 1);
+    frames(&mut cpu, 60);
+    assert!(ide_row(&cpu, 1).contains("INDEX"), "{}", ide_row(&cpu, 1));
+    click(&mut cpu, 47, 0, 1);
+    assert_eq!(rows(&cpu), before);
+}
+
 /// The splash screen at the start (the logo, the version from
 /// version.txt), closed by a key.
 #[test]
@@ -6895,30 +7016,53 @@ fn selfhost_ide_browser() {
 /// a text, ENTER on a line of the contents opens the chapter.
 #[test]
 fn selfhost_ide_manual() {
-    let help = crate::help_text(&crate::helptext::for_the_next(include_str!("../../docs/manual-en.md")));
+    let help: Vec<(String, String)> = crate::ide_help().into_iter().map(|(n, t)| (format!("lib/help/{n}"), t)).collect();
     let run = |keys: &[u8]| {
-        let (mut cpu, end) = ide_cpu(&[("lib/help.txt", help.as_bytes()), ("ide.key", keys)]);
-        while cpu.pc != end {
-            cpu.tick().unwrap();
-        }
-        cpu
+        let files: Vec<(&str, &[u8])> = help.iter().map(|(n, t)| (n.as_str(), t.as_bytes())).collect();
+        ide_run(&files, keys)
+    };
+    const LAST: usize = 30;
+    // the cursor line: its row and text
+    let cursor = |cpu: &crate::emu::Cpu| {
+        let r = (1..=LAST).find(|&r| ide_attr(cpu, r, 0) == 36).expect("no cursor line");
+        (r, ide_row(cpu, r))
     };
     // `upper` under the cursor, EXT H
     let mut k = b"s = upper".to_vec();
     k.push(0x80 | b'h');
     let cpu = run(&k);
-    let rows: Vec<String> = (1..31).map(|r| ide_row(&cpu, r)).collect();
-    let cur = (1..31).find(|&r| ide_attr(&cpu, r, 0) == 36).expect("no cursor line");
-    assert!(rows[cur - 1].contains("upper("), "{}", rows[cur - 1]);
-    assert!(ide_row(&cpu, 31).contains("Manual"), "{}", ide_row(&cpu, 31));
+    let (at, text) = cursor(&cpu);
+    assert!(text.contains("upper(s)"), "{text}");
+    assert!(ide_row(&cpu, LAST + 1).contains("Manual"), "{}", ide_row(&cpu, LAST + 1));
+    // See also: ENTER on `asc` opens it, DELETE comes back
+    let rows: Vec<String> = (1..=LAST).map(|r| ide_row(&cpu, r)).collect();
+    let asc = (at..rows.len()).find(|&r| rows[r].trim_start().starts_with("asc(s, i)")).expect("no See also line");
+    k.extend(vec![2u8; asc + 1 - at]);
+    k.push(13);
+    let (_, text) = cursor(&run(&k));
+    assert!(text.trim_start().starts_with("asc(s, i)") && text.contains("byte"), "{text}");
+    k.push(8);
+    let (_, text) = cursor(&run(&k));
+    assert_eq!(text, rows[asc]);
+    // a word the help does not have
+    let mut k = b"nothing".to_vec();
+    k.push(0x80 | b'h');
+    let cpu = run(&k);
+    assert!(ide_row(&cpu, LAST + 1).contains("no help for nothing"), "{}", ide_row(&cpu, LAST + 1));
+    assert!(ide_row(&cpu, 1).contains("nothing"), "the text stays: {}", ide_row(&cpu, 1));
     // Help -> Language manual, find the contents line "9. Strings", ENTER
-    let mut k = vec![7u8, 4, 4, 4, 4, 2, 13, b'f'];
+    let menu = [7u8, 4, 4, 4, 4, 2, 13];
+    let cpu = run(&menu);
+    assert!(ide_row(&cpu, 1).contains("LANGUAGE HELP"), "{}", ide_row(&cpu, 1));
+    assert!(ide_row(&cpu, 0).contains("Back"), "{}", ide_row(&cpu, 0));
+    let mut k = menu.to_vec();
+    k.push(b'f');
     k.extend(b"9. Strings\r");
     k.push(13);
     let cpu = run(&k);
     assert!(ide_row(&cpu, 1).starts_with(" 9. Strings"), "{}", ide_row(&cpu, 1));
     assert_eq!(ide_attr(&cpu, 1, 40), 36, "the cursor line");
-    assert!(!(1..31).any(|r| ide_row(&cpu, r).contains("**") || ide_row(&cpu, r).contains('`')), "Markdown marks on the screen");
+    assert!(!(1..=LAST).any(|r| ide_row(&cpu, r).contains("**") || ide_row(&cpu, r).contains('`')), "Markdown marks on the screen");
     // right: the next chapter; BREAK: back to the text
     let mut k2 = k.clone();
     k2.extend([4u8]);
@@ -6928,6 +7072,29 @@ fn selfhost_ide_manual() {
     k2.push(10);
     let cpu = run(&k2);
     assert_eq!(ide_row(&cpu, 1), "   1");
+    // closed and opened again: at the same place
+    let mut k3 = k.clone();
+    k3.extend([2u8, 2, 2]);
+    let (_, place) = cursor(&run(&k3));
+    k3.push(10);
+    k3.extend(menu);
+    let (_, text) = cursor(&run(&k3));
+    assert_eq!(text, place);
+    // I: the index; find in it looks through the other topics too
+    let mut k3 = menu.to_vec();
+    k3.push(b'i');
+    assert!(ide_row(&run(&k3), 1).contains("INDEX"));
+    let mut k3 = menu.to_vec();
+    k3.push(b'f');
+    k3.extend(b"a ball that bounces\r");
+    let (_, text) = cursor(&run(&k3));
+    assert!(text.contains("A ball that bounces"), "{text}");
+    // not anywhere
+    let mut k3 = menu.to_vec();
+    k3.push(b'f');
+    k3.extend(b"qqqq\r");
+    let cpu = run(&k3);
+    assert!(ide_row(&cpu, LAST + 1).contains("not found: qqqq"), "{}", ide_row(&cpu, LAST + 1));
 }
 
 /// The IDE with files and an ide.key script, until the script's end.

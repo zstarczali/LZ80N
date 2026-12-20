@@ -8,6 +8,7 @@ mod ast;
 mod codegen;
 mod diag;
 mod font;
+mod helpfiles;
 mod helptext;
 mod include;
 mod lexer;
@@ -286,6 +287,11 @@ pub fn token_records(src: &str) -> Vec<u8> {
 /// A program built for the SD card: (file name, NEX, symbols).
 pub type Built = (String, Vec<u8>, std::collections::HashMap<String, i64>);
 
+/// The files of the IDE's language help (`lib/help/`).
+fn ide_help() -> Vec<(String, String)> {
+    helpfiles::help_files(&helptext::for_the_next(include_str!("../../docs/manual-en.md")))
+}
+
 /// Write everything the self-hosted compiler needs on the Next into `dir`:
 /// the support files, the sources, `chain.on` (each stage starts the next)
 /// and lexer.nex, codegen.nex, asm.nex built from the sources.
@@ -306,9 +312,10 @@ pub fn export_selfhost(dir: &Path) -> Result<Vec<Built>, String> {
         write(&format!("src/{name}"), src.as_bytes())?;
     }
     write("chain.on", b"1")?;
-    // the language manuals for the IDE's help (plain ASCII: the font has no
-    // accented letters)
-    write("lib/help.txt", help_text(&helptext::for_the_next(include_str!("../../docs/manual-en.md"))).as_bytes())?;
+    // the language help of the IDE, a file for each topic
+    for (name, text) in ide_help() {
+        write(&format!("lib/help/{name}"), text.as_bytes())?;
+    }
     // the IDE shows it (Help -> About, the splash screen)
     write("lib/version.txt", format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes())?;
     let mut built = vec![];
@@ -346,7 +353,6 @@ stages one by one. Supported language: see selfhost/README.md.\r\n",
     Ok(built)
 }
 
-pub use helptext::help_text;
 
 /// `--sjasmplus auto`: $SJASMPLUS, next to lz80nc, tools/sjasmplus, the PATH.
 fn find_sjasmplus(explicit: PathBuf) -> PathBuf {

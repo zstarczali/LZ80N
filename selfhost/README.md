@@ -272,11 +272,16 @@ resident buffer. The clipboard holds up to 32 KB.
   one, a letter jumps to the names starting with it, `<type a name>` asks
   for a name. It reads folders with the file module's new `file_opendir`
   and `file_readdir` (esxDOS F_OPENDIR / F_READDIR).
-* Help -> Language manual: the LZ80N manual (`lib/help.txt`, written by the
-  export from `docs/manual-en.md` without the parts about the PC, laid out
-  for 80 columns in ASCII letters) in the text area: left / right go to the chapters, ENTER
-  on a line of the contents opens its chapter, F finds a text, N again.
-  EXT H opens it at the word under the cursor.
+* Help -> Language manual: the language help in the text area. The export
+  writes it to `lib/help/` (`compiler/src/helpfiles.rs`), laid out for 80
+  columns in ASCII letters, a file for each topic, and only the topic on the
+  screen is in memory (at most 24 KB and 600 lines). `00.txt` is the
+  contents, then come the reference (`docs/help/*.md`) and the chapters of
+  `docs/manual-en.md` without the parts about the PC; `99.txt` is the index
+  of all words, `words.txt` says in which topic and line a word is
+  described. Left / right: the previous / next topic, ENTER opens what the
+  line names, DELETE goes back, C contents, I index, F finds a text in all
+  topics, N again. EXT H opens the help of the word under the cursor.
 * A splash screen at the start: a box with the logo and the version
   (`lib/version.txt`, which the export writes); Help -> About shows it again.
 * Menus, the help and the build output are drawn over the text row by row
@@ -330,7 +335,7 @@ resident buffer. The clipboard holds up to 32 KB.
   button's menu, line numbers, the menu bar;
   `selfhost_ide_splash`: the splash screen (a box over the editor), the
   menu highlight; `selfhost_ide_browser`: the file browser;
-  `selfhost_ide_manual`: the manual, EXT H; `selfhost_ide_scroll`: scrolling gives the same screen
+  `selfhost_ide_manual`: the language help, EXT H; `selfhost_ide_scroll`: scrolling gives the same screen
   as drawing it from scratch; `selfhost_ide_undo`: undo and redo, the
   modified mark, `.bak`; `selfhost_ide_files`: tabs, the save question, the
   session of several files, the recent files; `selfhost_ide_find`: find,
