@@ -8,7 +8,7 @@ fordítja, és `.nex` fájlba csomagolja, amely közvetlenül fut a Nexten vagy
 emulátorban. Nincs interpreter, nincs virtuális gép és nincs szemétgyűjtő: amit
 leírsz, az Z80N utasításokká válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.9.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.10.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -1952,10 +1952,18 @@ A **File -> Open** fájlböngésző: egy mappa almappáit és programfájljait
 a mappákkal; az ENTER vagy a dupla kattintás megnyitja, egy betű az azzal
 kezdődő nevekre ugrik, a `<type a name>` nevet kér.
 
-A **Help -> Language manual** a kézikönyv angol változatát mutatja, a PC-s
-használatról szóló részek nélkül: balra / jobbra a fejezetek között lép, a
-tartalomjegyzék egy során az ENTER megnyitja a fejezetet, az F szöveget
-keres, az N újra keresi. Az EXTEND H a kurzor alatti szónál nyitja meg.
+A **Help -> Language manual** a nyelvi súgót nyitja meg (angolul): témánként
+egy oldal (típusok, szövegek, rajzolás, hang, fájlok, hibaüzenetek, receptek
+...), ahol minden függvénynek, kulcsszónak és konstansnak van leírása,
+paraméterlistája és egy kis példaprogramja, utánuk a kézikönyv fejezetei. A
+balra / jobbra az előző / következő témára lép, az ENTER megnyitja, amit a sor
+megnevez (a tartalom egy sorát, a „See also” alatti szót), a DELETE
+visszalép, a C a tartalmat, az I az összes szó mutatóját mutatja, az F minden
+témában keres, az N újra keresi. Az EXTEND H a kurzor alatti szó súgóját
+nyitja meg. A témák fájlok az SD-kártyán (`lib/help/`), a memóriában mindig
+csak az éppen látható van. A menüből ott nyílik meg újra, ahol bezártad.
+Egérrel: a felső sáv (Back, Contents, Index, Find, Previous, Next, Close),
+egy sorra másodszor kattintva megnyílik, a jobb gomb visszalép.
 
 ### 25.2 A fordítás lépései
 
