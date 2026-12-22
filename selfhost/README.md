@@ -92,7 +92,7 @@ and a Layer 2 program such as `life` about 13 s (at first 34 s).
 output), reads `tokens.bin` and writes `out.asm` for `asm.lz80n`. The runtime
 comes from SD card files, the texts of `compiler/src/runtime.rs`, `font.rs`
 and `prelude.rs`: `rt_start.asm`, `rt_lib.asm`, `rt_long.asm`,
-`rt_banked.asm`, `rt_font.asm`, `rt_images.asm`, `rt_l2copy.asm`,
+`rt_banked.asm`, `rt_font.asm`, `rt_ddma.asm`, `rt_images.asm`, `rt_l2copy.asm`,
 `rt_samples.asm`,
 `rt_notes.asm`, `lib_*.lz80n` (the tests and `--export-selfhost` make
 them).

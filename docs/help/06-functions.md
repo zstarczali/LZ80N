@@ -77,7 +77,7 @@ quick_wait()
 print("done")               --> done
 ```
 
-* The compiler keeps nothing in the registers between statements: use `AF BC DE HL IX IY` freely.
+* The compiler keeps nothing in the registers across the block: use `AF BC DE HL IX IY` freely. A function you call from it may change all of them.
 * Keep the stack balanced, and do not change the interrupt mode.
 * A global variable `score` is the label `g_score`, the parameter `n` of the function `f` is `p_f_n`.
 * Labels: local ones (`.loop`) or names used nowhere else.

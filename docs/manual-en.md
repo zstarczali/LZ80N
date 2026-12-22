@@ -9,7 +9,7 @@ on the Next or in an emulator. There is no interpreter, no virtual machine and
 no garbage collector: what you write becomes Z80N instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.10.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 2.0.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 Special thanks to **Oscar Braindead** for the idea of mirrored pictures and of drawing them with the zxnDDMA.
@@ -950,14 +950,14 @@ through.
 | Call | Description |
 |------|-------------|
 | `layer2_visible(on)` | show / hide Layer 2 |
-| `layer2_clear(c)` | fill the screen with colour `c` (zxnDMA, very fast) |
+| `layer2_clear(c)` | fill the screen with colour `c` (zxnDMA or zxnDDMA, very fast) |
 | `plot(x, y, c)` | draw a pixel |
 | `point(x, y)` → byte | read a pixel |
 | `hline(x, y, len, c)` | horizontal line |
 | `vline(x, y, len, c)` | vertical line |
 | `line(x0, y0, x1, y1, c)` | line between two points |
 | `rect(x, y, w, h, c)` | rectangle outline |
-| `fill_rect(x, y, w, h, c)` | filled rectangle |
+| `fill_rect(x, y, w, h, c)` | filled rectangle (zxnDDMA on core 3.03) |
 | `rgb(r, g, b)` → byte | build a colour: r, g 0–7, b 0–3 |
 | `circle(x, y, r, c)` | circle outline |
 | `fill_circle(x, y, r, c)` | filled circle |
@@ -984,6 +984,20 @@ end
 line(0, 0, 255, 191, rgb(7, 7, 3))
 fill_rect(100, 80, 56, 32, rgb(7, 0, 0))
 ```
+
+**Fast fills.** On a Next with core 3.03 or later (System/Next 26.11)
+`layer2_clear` and `fill_rect` use the zxnDDMA blitter, in 256 × 192 and
+320 × 256. The program finds out by itself whether the Next has it; on older
+cores `layer2_clear` uses the zxnDMA and `fill_rect` the zxnDMA or the CPU.
+Measured in CSpect 4.5.1 at 28 MHz, in frames:
+
+| | 1.10.0 | 2.0.0, older core | 2.0.0, core 3.03 |
+|---|---:|---:|---:|
+| 100 × `layer2_clear` | 44 | 44 | 18 |
+| 500 × `fill_rect`, 100 × 100 | 138 | 134 | 22 |
+| 10 000 × `fill_rect`, 7 × 7 | 98 | 32 | 32 |
+| 50 × `fill_triangle` | 64 | 28 | 28 |
+| 3000 tiles of 16 × 16 with `draw_image_part` | 82 (core 3.03: 24) | 44 | 24 |
 
 **Double buffering without flicker:** when drawing a frame takes longer than
 one frame, draw into the hidden buffer, then swap:
@@ -1595,8 +1609,10 @@ end
 
 * The lines between `asm` and `end` are copied into the output unchanged
   (SjASMPlus syntax).
-* The compiler keeps no values in registers between statements, so an
-  `asm` block may use `AF BC DE HL IX IY` and the shadow registers.
+* The compiler keeps no values in registers across an `asm` block, so it
+  may use `AF BC DE HL IX IY` and the shadow registers.
+* If the block calls a compiled function, that may change every register,
+  since version 2.0.0 `IY` too. Interrupt handlers save what they use.
 * It must keep `SP` and the stack balanced, and must not change the
   interrupt mode or the `I` register.
 * Use local labels (`.loop`) or unique names.
@@ -1621,16 +1637,34 @@ care. These rules help when every cycle counts:
 3. **Division by a variable is the most expensive basic operation** (a
    16-step loop). Avoid it in inner loops.
 4. **`for` loops with step ±1** are the fastest loops. An empty iteration
-   with a `word` counter takes 59 clock cycles.
+   with a `word` counter takes 43 clock cycles.
 5. **Prefer `fixed` to emulated floating point.** `fixed + fixed` is a single
    16-bit addition.
 6. **Use the hardware**: `layer2_clear`, `layer2_copy`, `dma_copy` and
-   `dma_fill` use the DMA, `hline` and `draw_image` from 32 pixels too (`draw_image` with the zxnDDMA blitter
-   on core 3.03); sprites and the copper cost no CPU time.
+   `dma_fill` use the DMA, `hline` and `draw_image` from 32 pixels too; on core 3.03
+   `layer2_clear`, `fill_rect` and `draw_image` use the zxnDDMA blitter; sprites and the copper cost no CPU time.
 7. **Avoid long strings in inner loops.** Every string assignment copies the
    text.
 8. **Check the generated code.** `lz80nc -S` writes the `.asm` file with the
    source lines as comments.
+9. **Read neighbouring elements together.** When statements that follow each
+   other use elements of an array near each other, the compiler works out one
+   address and reaches them all from it (`(IY+d)`), where that is faster:
+
+   ```lua
+   for y = 1, 22 do
+       for x = 1, 32 do
+           byte n = cells[y - 1][x - 1] + cells[y - 1][x] + cells[y - 1][x + 1]
+           n += cells[y][x - 1] + cells[y][x + 1]
+       end
+   end
+   ```
+
+   `y - 1` counts as near when `y` is the variable of a `for` loop with
+   constant bounds and the loop does not change it. A function call, a loop
+   or an `asm` block between the statements ends the run. The neighbour count
+   of `life.lz80n` takes half the time this way. `-O0` turns it off, and the
+   compiler on the Next does not do it.
 
 ### Benchmarks
 

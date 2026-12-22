@@ -8,7 +8,7 @@ fordítja, és `.nex` fájlba csomagolja, amely közvetlenül fut a Nexten vagy
 emulátorban. Nincs interpreter, nincs virtuális gép és nincs szemétgyűjtő: amit
 leírsz, az Z80N utasításokká válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.10.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait a 2.0.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -959,14 +959,14 @@ rétegeket.
 | Hívás | Leírás |
 |-------|--------|
 | `layer2_visible(on)` | a Layer 2 megjelenítése / elrejtése |
-| `layer2_clear(c)` | a képernyő kitöltése `c` színnel (zxnDMA, nagyon gyors) |
+| `layer2_clear(c)` | a képernyő kitöltése `c` színnel (zxnDMA vagy zxnDDMA, nagyon gyors) |
 | `plot(x, y, c)` | pixel rajzolása |
 | `point(x, y)` → byte | pixel kiolvasása |
 | `hline(x, y, len, c)` | vízszintes vonal |
 | `vline(x, y, len, c)` | függőleges vonal |
 | `line(x0, y0, x1, y1, c)` | szakasz két pont között |
 | `rect(x, y, w, h, c)` | téglalap körvonala |
-| `fill_rect(x, y, w, h, c)` | kitöltött téglalap |
+| `fill_rect(x, y, w, h, c)` | kitöltött téglalap (3.03-as core-on zxnDDMA) |
 | `rgb(r, g, b)` → byte | szín összeállítása: r, g 0–7, b 0–3 |
 | `circle(x, y, r, c)` | kör körvonala |
 | `fill_circle(x, y, r, c)` | kitöltött kör |
@@ -994,6 +994,20 @@ end
 line(0, 0, 255, 191, rgb(7, 7, 3))
 fill_rect(100, 80, 56, 32, rgb(7, 0, 0))
 ```
+
+**Gyors kitöltés.** 3.03-as vagy újabb core-on (System/Next 26.11) a
+`layer2_clear` és a `fill_rect` a zxnDDMA blittert használja, 256 × 192-ben és
+320 × 256-ban. A program magától kideríti, hogy a gépben megvan-e; régebbi
+core-on a `layer2_clear` a zxnDMA-val, a `fill_rect` a zxnDMA-val vagy a
+CPU-val dolgozik. CSpect 4.5.1-ben, 28 MHz-en mérve, képkockában:
+
+| | 1.10.0 | 2.0.0, régebbi core | 2.0.0, 3.03-as core |
+|---|---:|---:|---:|
+| 100 × `layer2_clear` | 44 | 44 | 18 |
+| 500 × `fill_rect`, 100 × 100 | 138 | 134 | 22 |
+| 10 000 × `fill_rect`, 7 × 7 | 98 | 32 | 32 |
+| 50 × `fill_triangle` | 64 | 28 | 28 |
+| 3000 db 16 × 16-os tile, `draw_image_part` | 82 (3.03-as core: 24) | 44 | 24 |
 
 **Villogásmentes dupla pufferelés:** ha egy kép megrajzolása egy képkockánál
 tovább tart, rajzolj a rejtett pufferbe, majd cserélj:
@@ -1612,9 +1626,12 @@ end
 
 * Az `asm` és `end` közötti sorok változatlanul kerülnek a kimenetbe
   (SjASMPlus szintaxis).
-* A fordító az utasítások között nem tart értéket regiszterben, így egy
-  `asm` blokk szabadon használhatja az `AF BC DE HL IX IY` regisztereket és az
+* A fordító az `asm` blokkon át nem tart értéket regiszterben, így a blokk
+  szabadon használhatja az `AF BC DE HL IX IY` regisztereket és az
   árnyékregisztereket.
+* Ha a blokk lefordított függvényt hív, az bármelyik regisztert
+  megváltoztathatja, a 2.0.0-s verziótól az `IY`-t is. A megszakításkezelők
+  elmentik, amit használnak.
 * Az `SP`-t és a verem egyensúlyát meg kell őriznie, és nem változtathatja
   meg a megszakítási módot és az `I` regisztert.
 * Használj lokális címkéket (`.loop`) vagy egyedi neveket.
@@ -1640,17 +1657,36 @@ is gyors. Ezek a szabályok akkor segítenek, ha minden ciklus számít:
 3. **A változóval való osztás a legdrágább alapművelet** (16 lépéses ciklus).
    Belső ciklusban kerüld.
 4. **A ±1 lépésközű `for` ciklus a leggyorsabb ciklus.** Egy üres kör `word`
-   számlálóval 59 órajelciklus.
+   számlálóval 43 órajelciklus.
 5. **Lebegőpontos utánzat helyett `fixed`.** A `fixed + fixed` egyetlen 16
    bites összeadás.
 6. **Használd a hardvert**: a `layer2_clear`, `layer2_copy`, `dma_copy` és
-   `dma_fill` DMA-t használ, 32 pixeltől a `hline` és a `draw_image` is (a `draw_image` 3.03-as core-on a
-   zxnDDMA blitterrel); a sprite-ok és a copper nem visznek
+   `dma_fill` DMA-t használ, 32 pixeltől a `hline` és a `draw_image` is; 3.03-as
+   core-on a `layer2_clear`, a `fill_rect` és a `draw_image` a zxnDDMA
+   blitterrel dolgozik; a sprite-ok és a copper nem visznek
    processzoridőt.
 7. **Belső ciklusban kerüld a hosszú stringeket.** Minden stringértékadás
    másolja a szöveget.
 8. **Nézd meg a generált kódot.** Az `lz80nc -S` megírja az `.asm` fájlt,
    benne megjegyzésként a forrássorokkal.
+9. **A szomszédos elemeket együtt olvasd.** Ha egymás utáni utasítások egy
+   tömb egymáshoz közeli elemeit használják, a fordító egyetlen címet számol
+   ki, és mindet onnan éri el (`(IY+d)`), ahol ez gyorsabb:
+
+   ```lua
+   for y = 1, 22 do
+       for x = 1, 32 do
+           byte n = cells[y - 1][x - 1] + cells[y - 1][x] + cells[y - 1][x + 1]
+           n += cells[y][x - 1] + cells[y][x + 1]
+       end
+   end
+   ```
+
+   Az `y - 1` akkor számít közelinek, ha `y` konstans határú `for` ciklus
+   változója, és a ciklus nem módosítja. Az utasítások közötti függvényhívás,
+   ciklus vagy `asm` blokk lezárja a sorozatot. A `life.lz80n`
+   szomszédszámlálása így feleannyi ideig tart. A `-O0` kikapcsolja, a Nexten
+   futó fordító pedig nem végzi el.
 
 ### Sebességmérés
 

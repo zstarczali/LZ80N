@@ -58,6 +58,8 @@ rt_esx:
     ld (rt_esx_mmu2),a
     pop bc
     nextreg $52,10
+    push iy
+    ld iy,$5C3A             ; the ROM's system variables, for NextZXOS
     ld a,(rt_esx_a)
     rst $08
 rt_esx_fn:
@@ -66,6 +68,7 @@ rt_esx_fn:
     ld a,(rt_esx_mmu2)
     nextreg $52,a
     pop af
+    pop iy
     ret
 rt_esx_a:    db 0
 rt_esx_mmu2: db 10
@@ -1712,40 +1715,6 @@ rt_vline:
     pop af
     ret
 
-; A = colour: fill the whole Layer 2 screen (6 pages, DMA)
-rt_l2_clear:
-    ld c,a
-    ld a,(rt_l2mode)
-    cp 2
-    ld a,c
-    jr nz,.full
-    and 15                  ; 640x256: the colour in both nibbles
-    ld c,a
-    add a,a
-    add a,a
-    add a,a
-    add a,a
-    or c
-.full:
-    ld (rt_dma_value),a
-    ld a,(rt_l2np)
-    ld b,a
-    ld a,(rt_l2base)
-.p:
-    nextreg $50,a
-    ld (rt_l2page),a
-    push af
-    push bc
-    ld a,(rt_dma_value)
-    ld de,0
-    ld bc,8192
-    call rt_dma_fill
-    pop bc
-    pop af
-    inc a
-    djnz .p
-    ret
-
 ; ---- zxnDMA (port $6B), memory to memory, continuous mode ----
 ; HL = source, DE = destination, BC = length (0 = nothing)
 rt_dma_copy:
@@ -2036,6 +2005,200 @@ rt_note_period:
 
 "#;
 
+/// `layer2_clear` and the zxnDDMA (used by `fill_rect` and the pictures too):
+/// only in the programs that need them.
+pub const DDMA: &str = r#"
+; A = colour: fill the whole Layer 2 screen (6 pages, DMA)
+rt_l2_clear:
+    ld c,a
+    ld a,(rt_l2mode)
+    cp 2
+    ld a,c
+    jr nz,.full
+    and 15                  ; 640x256: the colour in both nibbles
+    ld c,a
+    add a,a
+    add a,a
+    add a,a
+    add a,a
+    or c
+.full:
+    ld (rt_dma_value),a
+    ld (rt_dd_fval),a
+    call rt_dd_ok
+    jr z,.dd                ; core 3.03: more than twice as fast
+    ld a,(rt_l2np)
+    ld b,a
+    ld a,(rt_l2base)
+.p:
+    nextreg $50,a
+    ld (rt_l2page),a
+    push af
+    push bc
+    ld a,(rt_dma_value)
+    ld de,0
+    ld bc,8192
+    call rt_dma_fill
+    pop bc
+    pop af
+    inc a
+    djnz .p
+    ret
+.dd:                        ; page by page: interrupts can come in between
+    ld a,(rt_l2np)
+    ld b,a
+    ld a,(rt_l2base)
+.dp:
+    push af
+    push bc
+    ld de,0
+    ld bc,8192
+    ld l,1
+    call rt_dd_fill
+    pop bc
+    pop af
+    inc a
+    djnz .dp
+    ret
+
+; ---- zxnDDMA (core 3.03): is it there, fills ----
+; A = 8K page -> A = physical address bits 23-16, C = bits 15-13 (bits 12-0 = 0)
+rt_dd_page:
+    rrca
+    rrca
+    rrca
+    ld c,a
+    and $1F
+    add a,4                 ; + $40000
+    ld b,a
+    ld a,c
+    and $E0
+    ld c,a
+    ld a,b
+    ret
+
+; Z = the zxnDDMA can draw: the core has it, and no sample is playing on the
+; DMA. The first call finds out whether it is there (rt_dd_probe).
+rt_dd_ok:
+    ld a,(rt_smp_on)
+    or a
+    jr nz,.no
+    ld a,(rt_dd_have)
+    or a
+    call z,rt_dd_probe
+    cp 2
+    ret
+.no:
+    or 1
+    ret
+
+; Is the zxnDDMA there? (zxnddma.gde, 3.4: zxnddma_compare.asm) On a core
+; without it the command bytes are dropped and the bytes after them are
+; register writes, so its data bytes are below $80 and eight $83 follow.
+; Then one byte is copied from $0B0000 to $0B0001, 8K page 56 (in every
+; Next): with the zxnDDMA, in physical mode. A plain DMA copies CPU $0000 to
+; $0001, the ROM in slot 0, where the write is lost. Page 56's two bytes are
+; put back. A = rt_dd_have: 1 = no, 2 = yes.
+rt_dd_probe:
+    ld a,i                  ; P/V = interrupts on
+    push af
+    di
+    nextreg $50,56
+    ld hl,($0000)
+    push hl
+    ld hl,$005A             ; the marker at $0B0000, 0 at $0B0001
+    ld ($0000),hl
+    nextreg $50,$FF         ; ROM in slot 0
+    ld hl,rt_dd_probe_prog
+    ld bc,(rt_dd_probe_len << 8) | $6B
+    otir
+    nextreg $50,56
+    ld a,($0001)
+    pop hl
+    ld ($0000),hl
+    nextreg $50,$FF
+    ld hl,rt_l2page
+    ld (hl),$FF             ; slot 0 holds the ROM now
+    cp $5A
+    ld a,1
+    jr nz,.set
+    inc a
+.set:
+    ld (rt_dd_have),a
+    pop af
+    jp po,.di
+    ei
+.di:
+    ld a,(rt_dd_have)
+    ret
+
+rt_dd_probe_prog:
+    db $83,$C3              ; WR6: disable, reset
+    db $D7,$0B              ; port A bits 23-16
+    db $DB,$0B              ; port B bits 23-16
+    db $DF,%00000001        ; physical addresses
+    db $83,$83,$83,$83      ; (a plain DMA: finish what these bytes began)
+    db $83,$83,$83,$83
+    db %01111101            ; WR0: A->B, port A address + length follow
+    dw $0000,1
+    db %00010100            ; WR1: memory, up
+    db %00010000            ; WR2: memory, up
+    db %10101101            ; WR4: continuous, port B address follows
+    dw $0001
+    db %10000010            ; WR5: stop at the end
+    db $CF,$87              ; load, enable
+    db $C3                  ; reset: physical mode off
+rt_dd_probe_len equ $ - rt_dd_probe_prog
+
+rt_dd_have:  db 0           ; 0 = not looked yet, 1 = no zxnDDMA, 2 = there
+
+; zxnDDMA fill (only when rt_dd_ok said Z): L rows (1..255) of BC bytes, 256
+; bytes apart, from offset DE of the 8K page A (physical, no MMU slot
+; needed; the rectangle may run on into the next pages), with rt_dd_fval
+rt_dd_fill:
+    ld (rt_dd_flen),bc
+    ld h,0
+    ld (rt_dd_frows),hl
+    call rt_dd_page
+    ld (rt_dd_fdh),a
+    ld a,d
+    or c
+    ld d,a
+    ld (rt_dd_fdst),de
+    ld hl,rt_dd_fprog
+    ld bc,(rt_dd_fprog_len << 8) | $6B
+    otir
+    ret
+
+rt_dd_fprog:
+    db $83,$C3              ; WR6: disable, reset
+    db $DB                  ; port B (destination) bits 23-16
+rt_dd_fdh:
+    db 0
+    db $DF,%00001011        ; mode: physical, 2D, fill
+    db $F7                  ; the value
+rt_dd_fval:
+    db 0
+    db $E3                  ; row length
+rt_dd_flen:
+    dw 0
+    db $E7                  ; number of rows
+rt_dd_frows:
+    dw 0
+    db $EF                  ; destination stride
+    dw 256
+    db %00000101            ; WR0: A->B
+    db %01010100,%00000010  ; WR1: memory, up, 2 cycles
+    db %01010000,%00000010  ; WR2: memory, up, 2 cycles
+    db %10101101            ; WR4: continuous, port B address follows
+rt_dd_fdst:
+    dw 0
+    db %10000010            ; WR5: stop at the end
+    db $CF,$87              ; load, enable (the CPU waits)
+    db $C3                  ; reset: physical, 2D, fill off again
+rt_dd_fprog_len equ $ - rt_dd_fprog
+"#;
+
 /// Layer 2 pictures (`asset name = image("file.png")`, `draw_image`,
 /// `draw_image_part`).
 pub const IMAGES: &str = r#"
@@ -2265,6 +2428,13 @@ rt_img_go:
 .rows:
     call rt_dd_ok
     jp z,rt_img_dd          ; core 3.03: the zxnDDMA draws it
+    ld a,(rt_img_flip)
+    or a
+    jr nz,.row
+    ld a,(rt_img_cw)        ; 1..256 (0 = 256)
+    dec a
+    cp 31
+    jp c,rt_img_narrow      ; under 32 pixels, not mirrored
 .row:
     ld a,(rt_img_dy)
     ld d,a
@@ -2339,6 +2509,173 @@ rt_img_adv:
     add hl,de
     ld (rt_img_ptr),hl
     ret
+
+; Pictures narrower than 32 pixels, not mirrored: the rows that lie in one
+; page of the picture and one page of the screen are copied in one loop,
+; with a row of unrolled LDI (LDIX: leaves out the TRANSPARENT pixels).
+rt_img_narrow:
+    ld a,(rt_img_cw)        ; 1..31
+    ld e,a
+    ld a,(rt_img_mask)
+    or a
+    ld hl,rt_img_ldi+62
+    jr z,.tab
+    ld hl,rt_img_ldix+62
+.tab:
+    ld d,0
+    or a
+    sbc hl,de
+    sbc hl,de               ; the last E of the 31 copies
+    ld (rt_img_njp+1),hl
+    ld hl,(rt_img_stride)
+    or a
+    sbc hl,de
+    ld (rt_img_nsrc+2),hl
+    ld hl,256
+    or a
+    sbc hl,de
+    ld (rt_img_ndst+2),hl
+.chunk:
+    ld a,(rt_img_dy)        ; rows left in the screen page
+    and 31
+    ld b,a
+    ld a,32
+    sub b
+    ld b,a
+    ld a,(rt_img_ch)        ; ... in what is to be drawn
+    cp b
+    jr nc,.n1
+    ld b,a
+.n1:
+    ld hl,rt_img_rip        ; ... in the picture's page
+    ld a,(rt_img_rpp)
+    sub (hl)
+    cp b
+    jr nc,.n2
+    ld b,a
+.n2:
+    ld a,b
+    ld (rt_img_nrows),a
+    ld a,(rt_img_dy)
+    ld d,a
+    ld a,(rt_img_dx)
+    ld e,a
+    call rt_l2_map          ; keeps BC
+    ex de,hl
+    ld a,(rt_img_page)
+    ld (rt_farpage),a
+    nextreg $51,a
+    ld hl,(rt_img_ptr)
+    ld a,$E3                ; the transparent colour, for LDIX
+rt_img_nrow:
+    ld c,$FF                ; so that the copies leave B alone
+rt_img_njp:
+    jp rt_img_ldi
+rt_img_nnext:
+rt_img_nsrc:
+    add hl,0                ; patched: stride - width
+rt_img_ndst:
+    add de,0                ; patched: 256 - width
+    dec b
+    jp nz,rt_img_nrow
+    ld (rt_img_ptr),hl
+    ld a,(rt_img_nrows)
+    ld b,a
+    ld hl,rt_img_dy
+    add a,(hl)
+    ld (hl),a
+    ld a,(rt_img_ch)
+    sub b
+    jp z,.end
+    ld (rt_img_ch),a
+    ld hl,rt_img_rip
+    ld a,(hl)
+    add a,b
+    ld (hl),a
+    ld hl,rt_img_rpp
+    cp (hl)
+    jp nz,rt_img_narrow.chunk
+    xor a                   ; the next page of the picture, from its top
+    ld (rt_img_rip),a
+    ld hl,rt_img_page
+    inc (hl)
+    ld hl,(rt_img_sx)
+    ld de,$2000
+    add hl,de
+    ld (rt_img_ptr),hl
+    jp rt_img_narrow.chunk
+.end:
+    ld a,$FF
+    ld (rt_farpage),a
+    nextreg $51,a           ; ROM back in slot 1
+    ret
+rt_img_nrows: db 0
+rt_img_ldi:
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    ldi
+    jp rt_img_nnext
+rt_img_ldix:
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    ldix
+    jp rt_img_nnext
 
 ; ---- zxnDDMA (core 3.03): one 2D transfer per 8K page of the picture ----
 ; Physical addresses: 8K page n is at $40000 + n * $2000. A row of the
@@ -2447,96 +2784,6 @@ rt_img_dd:
     dec (hl)
     call rt_img_adv
     jp .chunk
-
-; A = 8K page -> A = physical address bits 23-16, C = bits 15-13 (bits 12-0 = 0)
-rt_dd_page:
-    rrca
-    rrca
-    rrca
-    ld c,a
-    and $1F
-    add a,4                 ; + $40000
-    ld b,a
-    ld a,c
-    and $E0
-    ld c,a
-    ld a,b
-    ret
-
-; Z = the zxnDDMA can draw: the core has it, and no sample is playing on the
-; DMA. The first call finds out whether it is there (rt_dd_probe).
-rt_dd_ok:
-    ld a,(rt_smp_on)
-    or a
-    jr nz,.no
-    ld a,(rt_dd_have)
-    or a
-    call z,rt_dd_probe
-    cp 2
-    ret
-.no:
-    or 1
-    ret
-
-; Is the zxnDDMA there? (zxnddma.gde, 3.4: zxnddma_compare.asm) On a core
-; without it the command bytes are dropped and the bytes after them are
-; register writes, so its data bytes are below $80 and eight $83 follow.
-; Then one byte is copied from $0B0000 to $0B0001, 8K page 56 (in every
-; Next): with the zxnDDMA, in physical mode. A plain DMA copies CPU $0000 to
-; $0001, the ROM in slot 0, where the write is lost. Page 56's two bytes are
-; put back. A = rt_dd_have: 1 = no, 2 = yes.
-rt_dd_probe:
-    ld a,i                  ; P/V = interrupts on
-    push af
-    di
-    nextreg $50,56
-    ld hl,($0000)
-    push hl
-    ld hl,$005A             ; the marker at $0B0000, 0 at $0B0001
-    ld ($0000),hl
-    nextreg $50,$FF         ; ROM in slot 0
-    ld hl,rt_dd_probe_prog
-    ld bc,(rt_dd_probe_len << 8) | $6B
-    otir
-    nextreg $50,56
-    ld a,($0001)
-    pop hl
-    ld ($0000),hl
-    nextreg $50,$FF
-    ld hl,rt_l2page
-    ld (hl),$FF             ; slot 0 holds the ROM now
-    cp $5A
-    ld a,1
-    jr nz,.set
-    inc a
-.set:
-    ld (rt_dd_have),a
-    pop af
-    jp po,.di
-    ei
-.di:
-    ld a,(rt_dd_have)
-    ret
-
-rt_dd_probe_prog:
-    db $83,$C3              ; WR6: disable, reset
-    db $D7,$0B              ; port A bits 23-16
-    db $DB,$0B              ; port B bits 23-16
-    db $DF,%00000001        ; physical addresses
-    db $83,$83,$83,$83      ; (a plain DMA: finish what these bytes began)
-    db $83,$83,$83,$83
-    db %01111101            ; WR0: A->B, port A address + length follow
-    dw $0000,1
-    db %00010100            ; WR1: memory, up
-    db %00010000            ; WR2: memory, up
-    db %10101101            ; WR4: continuous, port B address follows
-    dw $0001
-    db %10000010            ; WR5: stop at the end
-    db $CF,$87              ; load, enable
-    db $C3                  ; reset: physical mode off
-rt_dd_probe_len equ $ - rt_dd_probe_prog
-
-rt_dd_have:  db 0           ; 0 = not looked yet, 1 = no zxnDDMA, 2 = there
 
 rt_dd_prog:
     db $83,$C3              ; WR6: disable, reset

@@ -735,7 +735,9 @@ impl Cpu {
         let (s, t) = if d.a_to_b { (s, t) } else { (t, s) };
         self.dma.wa = s;
         self.dma.wb = t;
-        self.dma_bytes += (rows * row_len) as u64;
+        // a fill only writes: 2 T-states a byte, a copy 4 (as in CSpect 4.5.1)
+        let bytes = (rows * row_len) as u64;
+        self.dma_bytes += if fill.is_some() { bytes.div_ceil(2) } else { bytes };
         self.dma_transfers += 1;
         if phys || two_d {
             self.ddma_transfers += 1;
@@ -1167,9 +1169,26 @@ impl Cpu {
         let (b0, b1) = (self.rd(pc), self.rd(pc.wrapping_add(1)));
         let (bc0, b_reg0, dma0) = (self.bc(), self.b, self.dma_bytes);
         self.step_inner()?;
-        let t = Self::cycles(b0, b1, pc, self.pc, bc0.wrapping_sub(self.bc()), b_reg0.wrapping_sub(self.b));
+        let (bc, b) = (bc0.wrapping_sub(self.bc()), b_reg0.wrapping_sub(self.b));
+        let t = if matches!(b0, 0xDD | 0xFD) {
+            Self::index_cycles(b1, self.rd(pc.wrapping_add(2)), self.rd(pc.wrapping_add(3)), pc, self.pc)
+        } else {
+            Self::cycles(b0, b1, pc, self.pc, bc, b)
+        };
         self.t_states += t as u64 + (self.dma_bytes - dma0) * 4;
         Ok(())
+    }
+
+    /// T-states of an IX / IY instruction: `op` after the DD / FD prefix.
+    fn index_cycles(op: u8, b2: u8, b3: u8, pc: u16, next: u16) -> u32 {
+        let (x, y, z) = (op >> 6, (op >> 3) & 7, op & 7);
+        match (x, y, z) {
+            _ if op == 0xCB => if b3 >> 6 == 1 { 20 } else { 23 },
+            (0, 6, 6) => 19,
+            (0, 6, 4 | 5) => 23,
+            _ if (x == 1 && (y == 6 || z == 6) && op != 0x76) || (x == 2 && z == 6) => 19,
+            _ => 4 + Self::cycles(op, b2, pc.wrapping_add(1), next, 0, 0),
+        }
     }
 
     /// T-states of the instruction at `pc` (opcode bytes b0 b1) that moved
