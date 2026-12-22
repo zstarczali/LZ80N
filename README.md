@@ -7,7 +7,7 @@
 <p align="center"><em>The simplicity of Lua. The power of Z80N.</em></p>
 
 <p align="center">
-  <a href="https://github.com/zstarczali/LZ80N"><img alt="version: 1.10.0" src="https://img.shields.io/badge/version-1.10.0-brightgreen"></a>
+  <a href="https://github.com/zstarczali/LZ80N"><img alt="version: 2.0.0" src="https://img.shields.io/badge/version-2.0.0-brightgreen"></a>
   <a href="https://github.com/zstarczali/LZ80N/actions/workflows/ci.yml"><img alt="build" src="https://img.shields.io/github/actions/workflow/status/zstarczali/LZ80N/ci.yml?label=build"></a>
   <a href="https://github.com/zstarczali/LZ80N/blob/main/LICENSE"><img alt="license" src="https://img.shields.io/github/license/zstarczali/LZ80N?color=blue"></a>
 </p>
@@ -31,22 +31,22 @@
   <a href="docs/manual-en.md"><img alt="manual: English" src="https://img.shields.io/badge/manual-English-0a7bbb"></a>
   <a href="docs/manual-hu.md"><img alt="kézikönyv: Magyar" src="https://img.shields.io/badge/k%C3%A9zik%C3%B6nyv-Magyar-0a7bbb"></a>
   <a href="docs/spec.md"><img alt="spec: 1.0" src="https://img.shields.io/badge/spec-1.0-0a7bbb"></a>
-  <a href="examples/"><img alt="examples: 26 programs" src="https://img.shields.io/badge/examples-26%20programs-2ea44f"></a>
+  <a href="examples/"><img alt="examples: 27 programs" src="https://img.shields.io/badge/examples-27%20programs-2ea44f"></a>
   <a href="benchmarks/"><img alt="benchmark: LZ80N vs NextBASIC" src="https://img.shields.io/badge/benchmark-LZ80N%20vs%20NextBASIC-2ea44f"></a>
 </p>
 
 A statically typed, Lua-inspired language that compiles to native Z80N
 machine code for the ZX Spectrum Next. No VM, no garbage collector.
 
-Status: **1.10.0** — a complete command-line compiler, and the same compiler
+Status: **2.0.0** — a complete command-line compiler, and the same compiler
 with an IDE on the ZX Spectrum Next itself ([selfhost](selfhost/README.md)): typed variables,
 multi-dimensional arrays with initialisers, strings, `fixed` point math,
 structs and classes, hardware sprites, Layer 2 graphics (lines, circles,
 ellipses, triangles, PNG pictures), palettes, AY sound and music, ProTracker 3 modules,
-DAC samples, zxnDMA,
+DAC samples, zxnDMA and the zxnDDMA blitter of core 3.03 (pictures and fills),
 copper and raster interrupts, tilemap text, inline `asm`, data and code
 banking for programs beyond the 31 KB program area (all the memory of a 2 MB
-Next), a peephole optimizer,
+Next), a peephole optimizer, one address for neighbouring array elements,
 files on the SD card, a built-in Z80N assembler,
 and a test suite that runs the compiled `.nex` files in a built-in Z80N
 emulator. See the [changelog](CHANGELOG.md).

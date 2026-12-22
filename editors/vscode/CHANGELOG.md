@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0
+
+* Follows LZ80N 2.0.0 (faster programs, no new words in the language): the hover help of
+  `layer2_clear` and `fill_rect` tells about the zxnDDMA blitter of core 3.03.
+
 ## 1.9.0
 
 * Follows LZ80N 1.9.0: the optional `flip` argument of `draw_image` / `draw_image_part` and the

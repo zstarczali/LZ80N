@@ -8,7 +8,9 @@
 //!   by saving the caller's frame on the stack around each call that can
 //!   come back to the caller (same cycle of the call graph); other calls
 //!   cost nothing extra (see `expand_recursion`).
-//! * No value is kept in a register across statements, so inline `asm`
+//! * Inside a run of statements without calls and inline `asm`, IY can hold
+//!   the address of an array element or object used several times (`Near`).
+//! * No other value is kept in a register across statements, so inline `asm`
 //!   blocks may clobber every register except `SP` (and `I`/interrupt mode).
 
 use std::collections::{HashMap, HashSet};
@@ -147,7 +149,7 @@ pub struct Output {
 
 pub fn compile(prog: &Program, opts: &Options) -> Result<Output, Vec<Diag>> {
     let build = |outline: bool| -> Result<String, Vec<Diag>> {
-        let mut g = Gen { outline, ..Gen::default() };
+        let mut g = Gen { outline, no_near: !opts.optimize, ..Gen::default() };
         g.run(prog, opts);
         if !g.errors.is_empty() {
             return Err(g.errors);
@@ -164,8 +166,44 @@ pub fn compile(prog: &Program, opts: &Options) -> Result<Output, Vec<Diag>> {
     Ok(Output { asm: build(true)? })
 }
 
+/// Where a storage expression is: `root` (a label, or `(label)` for an object
+/// passed by reference) + the variables times their element sizes + `off`.
+#[derive(Debug, Clone, PartialEq)]
+struct Near {
+    root: String,
+    /// (label, name, scale), sorted by label
+    terms: Vec<(String, String, i64)>,
+    off: i64,
+}
+
+impl Near {
+    fn same_base(&self, o: &Near) -> bool {
+        self.root == o.root && self.terms == o.terms
+    }
+}
+
+/// A use of a storage expression: how it is written, where it is, its size,
+/// and how often it runs (2 = always, 1 = perhaps). `gain`: T-states that IY
+/// saves on it.
+struct NearUse {
+    e: Expr,
+    at: Near,
+    size: i64,
+    weight: i64,
+    gain: i64,
+}
+
 #[derive(Default)]
 struct Gen {
+    /// -O0: IY is not used for elements near each other
+    no_near: bool,
+    /// what IY points at in the current run of statements
+    iy: Option<Near>,
+    /// some code uses IY: the interrupt routine saves it
+    uses_iy: bool,
+    /// values of `for` variables with constant bounds that the body does not
+    /// change: label -> (lowest, highest)
+    loop_ranges: HashMap<String, (i64, i64)>,
     /// move big statements of the main program into hidden functions
     outline: bool,
     outlined: u32,
@@ -1703,6 +1741,9 @@ impl Gen {
         if shadow {
             isr.push_str("    exx\n    push bc\n    push de\n    push hl\n    exx\n    ex af,af'\n    push af\n    ex af,af'\n");
         }
+        if self.uses_iy {
+            isr.push_str("    push iy\n");
+        }
         // slot 1 (far data, pictures) may be remapped by the handler
         let slot1 = !self.far_pages.is_empty();
         if slot1 {
@@ -1775,6 +1816,9 @@ impl Gen {
         if slot1 {
             isr.push_str("    pop af\n    ld (rt_farpage),a\n    nextreg $51,a\n");
         }
+        if self.uses_iy {
+            isr.push_str("    pop iy\n");
+        }
         if shadow {
             isr.push_str("    ex af,af'\n    pop af\n    ex af,af'\n    exx\n    pop hl\n    pop de\n    pop bc\n    exx\n");
         }
@@ -1791,12 +1835,294 @@ impl Gen {
     }
 
     fn block_noscope(&mut self, body: &[Stmt]) -> R<()> {
-        for s in body {
+        let mut iy_end = 0;
+        for (i, s) in body.iter().enumerate() {
+            // (`iy_end`: the end of the run this block set IY up for)
+            if iy_end > 0 && i == iy_end {
+                self.iy = None;
+                iy_end = 0;
+            }
+            if self.iy.is_none() {
+                iy_end = self.start_near(body, i).unwrap_or(0);
+            }
             if let Err(d) = self.stmt(s) {
                 self.errors.push(d);
             }
         }
+        if iy_end > 0 {
+            self.iy = None;
+        }
         Ok(())
+    }
+
+    // ------------------------------------------- elements near each other
+    /// `cells[y - 1][x + 1]`, `ps[i].x`, `self.x`: the address as a constant
+    /// distance from a base that depends on variables only. None: another
+    /// form, or an index that could wrap around (`i - 1` with i = 0): a
+    /// constant is only taken out of `v + c` when the range of v is known.
+    fn near(&self, e: &Expr) -> Option<Near> {
+        match &e.kind {
+            ExprKind::Name(n) => match self.lookup(n)? {
+                Sym::Var { label, by_ref, .. } => {
+                    let root = if by_ref { format!("({label})") } else { label };
+                    Some(Near { root, terms: vec![], off: 0 })
+                }
+                _ => None,
+            },
+            ExprKind::Field(b, f) => {
+                let mut at = self.near(b)?;
+                at.off += self.field(b, f, e.pos).ok()?.1.offset as i64;
+                Some(at)
+            }
+            ExprKind::Index(b, i) => {
+                if Self::is_hw(e, "memory") || Self::is_hw(e, "nextreg") || Self::is_hw(e, "port") {
+                    return None;
+                }
+                let mut at = self.near(b)?;
+                let o = self.obj_of(b).ok()?;
+                let len = o.len?;
+                let esz = (self.lay_size(o.lay) * o.inner()) as i64;
+                if let Some(k) = self.const_eval(i) {
+                    at.off += k * esz;
+                    return (0..len as i64).contains(&k).then_some(at);
+                }
+                let (var, c) = match &i.kind {
+                    ExprKind::Name(_) => (&**i, 0),
+                    ExprKind::Binary(BinOp::Add, l, r) => match (self.const_eval(l), self.const_eval(r)) {
+                        (None, Some(c)) => (&**l, c),
+                        (Some(c), None) => (&**r, c),
+                        _ => return None,
+                    },
+                    ExprKind::Binary(BinOp::Sub, l, r) => (&**l, -self.const_eval(r)?),
+                    _ => return None,
+                };
+                let ExprKind::Name(name) = &var.kind else { return None };
+                let ty = self.natural(var).ok()??;
+                if !matches!(ty, Ty::Byte | Ty::SByte | Ty::Word | Ty::SWord) {
+                    return None;
+                }
+                let label = self.static_addr(var).ok()??;
+                if c != 0 {
+                    let (lo, hi) = *self.loop_ranges.get(&label)?;
+                    let max = if ty.size() == 1 { 255 } else { 65535 };
+                    if ty.signed() || lo + c < 0 || hi + c > max {
+                        return None;
+                    }
+                }
+                // an interrupt handler could change a global between two uses
+                if label.starts_with("g_") && !self.irqs.is_empty() {
+                    return None;
+                }
+                at.off += c * esz;
+                match at.terms.iter_mut().find(|t| t.0 == label) {
+                    Some(t) => t.2 += esz,
+                    None => {
+                        at.terms.push((label, name.clone(), esz));
+                        at.terms.sort();
+                    }
+                }
+                Some(at)
+            }
+            _ => None,
+        }
+    }
+
+    /// `near` for a value of one or two bytes that has no fixed address.
+    fn near_value(&self, e: &Expr) -> Option<(Near, Ty)> {
+        if !matches!(e.kind, ExprKind::Index(..) | ExprKind::Field(..)) {
+            return None;
+        }
+        let at = self.near(e)?;
+        if at.terms.is_empty() && !at.root.starts_with('(') {
+            return None;
+        }
+        match self.obj_of(e).ok()? {
+            Obj { lay: Lay::Prim(t), len: None, .. } if t.size() <= 2 => Some((at, t)),
+            _ => None,
+        }
+    }
+
+    /// Distance from IY and type of a value that IY reaches now.
+    fn iy_at(&self, e: &Expr) -> Option<(i64, Ty)> {
+        let base = self.iy.as_ref()?;
+        let (at, ty) = self.near_value(e)?;
+        let d = at.off - base.off;
+        (at.same_base(base) && d >= -128 && d + ty.size() as i64 <= 128).then_some((d, ty))
+    }
+
+    /// Statement `i` starts a run (up to the returned end) in which several
+    /// values are near each other: IY = the address of one of them.
+    fn start_near(&mut self, body: &[Stmt], i: usize) -> Option<usize> {
+        const LONGEST: usize = 40;
+        if self.no_near || !self.near_safe(&body[i]) {
+            return None;
+        }
+        let mut first = vec![];
+        self.near_uses(&body[i], 2, &mut first);
+        let mut best: Option<(i64, usize, Expr, Near)> = None;
+        let mut seen: Vec<Near> = vec![];
+        for u in first {
+            if u.weight < 2 || seen.iter().any(|s| s.same_base(&u.at)) {
+                continue;
+            }
+            seen.push(u.at.clone());
+            let mut uses = vec![];
+            let mut end = i;
+            for (j, s) in body.iter().enumerate().skip(i).take(LONGEST) {
+                if !self.near_safe(s) || u.at.terms.iter().any(|t| sets_var(s, &t.1)) {
+                    break;
+                }
+                let before = uses.len();
+                self.near_uses(s, 2, &mut uses);
+                let mut k = before;
+                while k < uses.len() {
+                    if uses[k].at.same_base(&u.at) {
+                        k += 1;
+                    } else {
+                        uses.remove(k);
+                    }
+                }
+                if uses.len() > before {
+                    end = j + 1;
+                }
+            }
+            // the one that saves the most, its address and push hl / pop iy paid
+            let net = |a: &NearUse| -> i64 {
+                let fits = |b: &&NearUse| (-128..=128 - b.size).contains(&(b.at.off - a.at.off));
+                uses.iter().filter(fits).map(|b| b.gain * b.weight / 2).sum::<i64>() - self.address_cost(&a.e) - 25
+            };
+            let Some((w, a)) = uses.iter().map(|a| (net(a), a)).max_by_key(|x| x.0) else { continue };
+            if w >= 20 && best.as_ref().is_none_or(|b| w > b.0) {
+                best = Some((w, end, a.e.clone(), a.at.clone()));
+            }
+        }
+        let (_, end, e, at) = best?;
+        self.place_hl(&e).ok()?;
+        self.e("push hl");
+        self.e("pop iy");
+        self.uses_iy = true;
+        self.iy = Some(at);
+        Some(end)
+    }
+
+    /// About how many T-states `place` takes for a `near` expression.
+    fn address_cost(&self, e: &Expr) -> i64 {
+        match &e.kind {
+            ExprKind::Name(n) => if matches!(self.lookup(n), Some(Sym::Var { by_ref: true, .. })) { 16 } else { 0 },
+            ExprKind::Field(b, f) => {
+                let off = self.field(b, f, e.pos).map_or(0, |f| f.1.offset as i64);
+                self.address_cost(b) + if off <= 3 { off * 6 } else { 16 }
+            }
+            ExprKind::Index(b, i) => {
+                let base = self.address_cost(b);
+                if self.const_eval(i).is_some() {
+                    return base + 16;
+                }
+                let bytes = self.obj_of(b).is_ok_and(|o| self.lay_size(o.lay) * o.inner() == 1);
+                let simple = matches!(i.kind, ExprKind::Name(_));
+                base + match (base == 0, bytes, simple) {
+                    (true, true, true) => 31,
+                    (true, true, false) => 35,
+                    (true, false, true) => 52,
+                    (true, false, false) => 56,
+                    (false, true, true) => 21,
+                    (false, true, false) => 62,
+                    (false, false, true) => 43,
+                    (false, false, false) => 80,
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    /// Can IY keep its value over the statement? No calls (but casts and
+    /// min / max / abs), loops, inline assembly or writes to `memory[]`.
+    fn near_safe(&self, s: &Stmt) -> bool {
+        let ok = |e: &Expr| {
+            let mut ok = true;
+            each_expr(e, &mut |x| match &x.kind {
+                ExprKind::Call(n, _) => ok &= Ty::from_name(n).is_some() || matches!(n.as_str(), "min" | "max" | "abs"),
+                ExprKind::MethodCall(..) | ExprKind::List(_) => ok = false,
+                _ => {}
+            });
+            ok
+        };
+        match &s.kind {
+            StmtKind::VarDecl { array: None, init, .. } => init.as_ref().is_none_or(ok),
+            StmtKind::Assign { target, value, .. } => !Self::is_hw(target, "memory") && ok(target) && ok(value),
+            StmtKind::If { arms, otherwise } => {
+                arms.iter().all(|(c, b)| ok(c) && b.iter().all(|s| self.near_safe(s)))
+                    && otherwise.iter().flatten().all(|s| self.near_safe(s))
+            }
+            StmtKind::Return(e) => e.as_ref().is_none_or(ok),
+            StmtKind::Break => true,
+            _ => false,
+        }
+    }
+
+    fn near_uses(&self, s: &Stmt, w: i64, out: &mut Vec<NearUse>) {
+        match &s.kind {
+            StmtKind::VarDecl { init: Some(e), .. } => self.near_uses_in(e, w, out),
+            StmtKind::Assign { target, op, value } => {
+                let from = out.len();
+                self.near_uses_in(value, w, out);
+                let updated = match &value.kind {
+                    ExprKind::Binary(_, l, _) | ExprKind::Unary(_, l) if op.is_none() => same_expr(l, target),
+                    _ => op.is_some(),
+                };
+                if updated {
+                    // `ps[i].x += ps[i].dx`: without IY the address is
+                    // worked out once for all of it (`update_in_place`)
+                    if let (ExprKind::Field(tb, _), ExprKind::Field(vb, _), Some(u)) = (&target.kind, &value.kind, out.get_mut(from)) {
+                        if same_expr(tb, vb) {
+                            u.gain = 12;
+                        }
+                    }
+                    if op.is_none() {
+                        let mine = out.split_off(from);
+                        out.extend(mine.into_iter().filter(|u| !same_expr(&u.e, target)));
+                    }
+                    if let Some((at, ty)) = self.near_value(target) {
+                        let gain = self.address_cost(target) - if ty.size() == 1 { 24 } else { 53 };
+                        out.push(NearUse { e: target.clone(), at, size: ty.size() as i64, weight: w, gain });
+                        return;
+                    }
+                }
+                self.near_uses_in(target, w, out);
+            }
+            StmtKind::If { arms, otherwise } => {
+                for (k, (c, b)) in arms.iter().enumerate() {
+                    self.near_uses_in(c, if k == 0 { w } else { 1 }, out);
+                    b.iter().for_each(|s| self.near_uses(s, 1, out));
+                }
+                otherwise.iter().flatten().for_each(|s| self.near_uses(s, 1, out));
+            }
+            StmtKind::Return(Some(e)) => self.near_uses_in(e, w, out),
+            _ => {}
+        }
+    }
+
+    fn near_uses_in(&self, e: &Expr, w: i64, out: &mut Vec<NearUse>) {
+        if let Some((at, ty)) = self.near_value(e) {
+            // (HL): 7 or 24 T-states, (IY+d): 19 or 38
+            let gain = self.address_cost(e) - if ty.size() == 1 { 12 } else { 14 };
+            out.push(NearUse { e: e.clone(), at, size: ty.size() as i64, weight: w, gain });
+            return;
+        }
+        match &e.kind {
+            ExprKind::Index(b, i) => {
+                self.near_uses_in(b, w, out);
+                self.near_uses_in(i, w, out);
+            }
+            ExprKind::Field(b, _) => self.near_uses_in(b, w, out),
+            ExprKind::Unary(_, x) => self.near_uses_in(x, w, out),
+            ExprKind::Binary(op, l, r) => {
+                self.near_uses_in(l, w, out);
+                self.near_uses_in(r, if op.is_logic() { 1 } else { w }, out);
+            }
+            ExprKind::Call(_, args) => args.iter().for_each(|a| self.near_uses_in(a, w, out)),
+            _ => {}
+        }
     }
 
     /// Does a statement leave itself other than by finishing (a `break` of
@@ -2154,9 +2480,15 @@ impl Gen {
             self.e(&format!("ld ({end_lbl}),{r}"));
         }
         self.label(&top);
+        if let (Some(a), Some(b)) = (self.const_eval(start), self.const_eval(end)) {
+            if !body.iter().any(|s| may_change(s, var)) {
+                self.loop_ranges.insert(ivar.clone(), (a.min(b), a.max(b)));
+            }
+        }
         self.loop_exits.push(exit.clone());
         let r = self.block(body);
         self.loop_exits.pop();
+        self.loop_ranges.remove(&ivar);
         r?;
         if mag == 1 {
             // step +-1: advance, then loop while i != end + step
@@ -2369,6 +2701,10 @@ impl Gen {
         if !storage {
             return Ok(false);
         }
+        if let Some((d, _)) = self.iy_at(src) {
+            self.e(&format!("ld a,{}", iy(d + high as i64)));
+            return Ok(true);
+        }
         match self.place(src)? {
             Place::Static(addr) => self.e(&format!("ld a,({addr}{})", if high { "+1" } else { "" })),
             Place::Dyn => {
@@ -2533,6 +2869,15 @@ impl Gen {
         let Obj { lay: Lay::Prim(ty), len: None, .. } = self.obj_of(e)? else {
             return Err(Diag::new(e.pos, "not a simple value"));
         };
+        if let Some((d, ty)) = self.iy_at(e) {
+            if ty.size() == 1 {
+                self.e(&format!("ld a,{}", iy(d)));
+            } else {
+                self.e(&format!("ld l,{}", iy(d)));
+                self.e(&format!("ld h,{}", iy(d + 1)));
+            }
+            return Ok(ty);
+        }
         if self.far_root(e).is_some() {
             self.far_element(e)?;
             self.e("ld a,(hl)");
@@ -2612,6 +2957,25 @@ impl Gen {
                 if let Some(a) = self.static_addr(target)? {
                     self.gen_expr(value, ty)?;
                     self.store(&a, ty);
+                    return Ok(());
+                }
+                if let Some((d, _)) = self.iy_at(target) {
+                    let cv = if matches!(ty, Ty::Byte | Ty::SByte | Ty::Word | Ty::SWord) { self.const_eval(value).filter(|&v| ty.literal_fits(v)) } else { None };
+                    if let Some(v) = cv {
+                        let v = mask(v, ty);
+                        self.e(&format!("ld {},{}", iy(d), v & 0xFF));
+                        if ty.size() == 2 {
+                            self.e(&format!("ld {},{}", iy(d + 1), v >> 8));
+                        }
+                        return Ok(());
+                    }
+                    self.gen_expr(value, ty)?;
+                    if ty.size() == 1 {
+                        self.e(&format!("ld {},a", iy(d)));
+                    } else {
+                        self.e(&format!("ld {},l", iy(d)));
+                        self.e(&format!("ld {},h", iy(d + 1)));
+                    }
                     return Ok(());
                 }
                 if self.update_in_place(target, value, ty)? {
@@ -4039,7 +4403,7 @@ impl Gen {
 
     /// True if loading `e` cannot clobber B/C/D/E.
     fn is_simple(&self, e: &Expr) -> bool {
-        if self.const_eval(e).is_some() {
+        if self.const_eval(e).is_some() || self.iy_at(e).is_some() {
             return true;
         }
         matches!(e.kind, ExprKind::Name(_) | ExprKind::Index(..) | ExprKind::Field(..))
@@ -4104,6 +4468,27 @@ impl Gen {
         }
         if matches!(op, BinOp::Div | BinOp::Mod) && self.const_eval(r) == Some(0) {
             return Err(Diag::new(pos, "division by zero"));
+        }
+        // a byte that IY reaches is an operand as it is
+        if ty.size() == 1 && matches!(op, BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor) {
+            let byte = |g: &Gen, e: &Expr| g.iy_at(e).filter(|(_, t)| matches!(t, Ty::Byte | Ty::SByte)).map(|(d, _)| d);
+            let (other, d) = match (byte(self, l), byte(self, r)) {
+                (_, Some(d)) => (l, Some(d)),
+                (Some(d), None) if op != BinOp::Sub && self.const_eval(r).is_none() => (r, Some(d)),
+                _ => (l, None),
+            };
+            if let Some(d) = d {
+                self.gen_expr(other, ty)?;
+                let ins = match op {
+                    BinOp::Add => "add a,",
+                    BinOp::Sub => "sub ",
+                    BinOp::And => "and ",
+                    BinOp::Or => "or ",
+                    _ => "xor ",
+                };
+                self.e(&format!("{ins}{}", iy(d)));
+                return Ok(());
+            }
         }
         let rhs = self.gen_operands(l, r, ty, ty)?;
         if ty.size() == 1 {
@@ -4657,6 +5042,11 @@ impl Gen {
                 };
                 if v < max {
                     let op = if op == BinOp::Gt { BinOp::Ge } else { BinOp::Lt };
+                    if v == 0 && !ty.signed() {
+                        // unsigned x > 0 is x ~= 0 (no subtraction)
+                        let op = if op == BinOp::Ge { BinOp::Ne } else { BinOp::Eq };
+                        return Ok((op, r.clone()));
+                    }
                     return Ok((op, Expr { kind: ExprKind::Int(v + 1), pos: r.pos }));
                 }
             }
@@ -5736,6 +6126,10 @@ impl Gen {
                 let _ = writeln!(out, "    db {}", row.join(","));
             }
         }
+        // (named by the code: `layer2_clear`, `fill_rect`, inline assembly)
+        if !self.images.is_empty() || [&code, &code_pages].iter().any(|c| c.contains("rt_l2_clear") || c.contains("rt_dd_")) {
+            out.push_str(runtime::DDMA);
+        }
         if self.uses_recursion {
             out.push_str(runtime::RECURSION);
         }
@@ -6010,6 +6404,83 @@ fn insn_size(op: &str, args: &str) -> usize {
         size += 1;
     }
     size
+}
+
+/// `(iy+d)`
+fn iy(d: i64) -> String {
+    format!("(iy{d:+})")
+}
+
+fn each_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    f(e);
+    match &e.kind {
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+            each_expr(a, f);
+            each_expr(b, f);
+        }
+        ExprKind::Field(x, _) | ExprKind::Unary(_, x) => each_expr(x, f),
+        ExprKind::Call(_, args) | ExprKind::List(args) => args.iter().for_each(|a| each_expr(a, f)),
+        ExprKind::MethodCall(x, _, args) => {
+            each_expr(x, f);
+            args.iter().for_each(|a| each_expr(a, f));
+        }
+        _ => {}
+    }
+}
+
+/// Every statement in `s` (itself too) and every expression in them.
+fn each_stmt(s: &Stmt, sf: &mut dyn FnMut(&Stmt), ef: &mut dyn FnMut(&Expr)) {
+    sf(s);
+    match &s.kind {
+        StmtKind::VarDecl { array, init, .. } => array.iter().chain(init).for_each(|e| each_expr(e, ef)),
+        StmtKind::Assign { target, value, .. } => {
+            each_expr(target, ef);
+            each_expr(value, ef);
+        }
+        StmtKind::If { arms, otherwise } => {
+            for (c, b) in arms {
+                each_expr(c, ef);
+                b.iter().for_each(|s| each_stmt(s, sf, ef));
+            }
+            otherwise.iter().flatten().for_each(|s| each_stmt(s, sf, ef));
+        }
+        StmtKind::While { cond, body } => {
+            each_expr(cond, ef);
+            body.iter().for_each(|s| each_stmt(s, sf, ef));
+        }
+        StmtKind::For { start, end, step, body, .. } => {
+            [start, end].into_iter().chain(step).for_each(|e| each_expr(e, ef));
+            body.iter().for_each(|s| each_stmt(s, sf, ef));
+        }
+        StmtKind::Return(Some(e)) | StmtKind::Expr(e) => each_expr(e, ef),
+        StmtKind::Far(d, _) => each_stmt(d, sf, ef),
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Asm(_) | StmtKind::Asset { .. } => {}
+    }
+}
+
+/// Is there an assignment to (or a declaration of) the variable in `s`?
+fn sets_var(s: &Stmt, var: &str) -> bool {
+    let mut hit = false;
+    each_stmt(
+        s,
+        &mut |s| match &s.kind {
+            StmtKind::Assign { target: Expr { kind: ExprKind::Name(n), .. }, .. } | StmtKind::VarDecl { name: n, .. } => hit |= n == var,
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    hit
+}
+
+/// ... or anything else that could change it: inline assembly, `addr(var)`?
+fn may_change(s: &Stmt, var: &str) -> bool {
+    let (mut asm, mut addr) = (false, false);
+    each_stmt(s, &mut |s| asm |= matches!(s.kind, StmtKind::Asm(_)), &mut |e| {
+        if let ExprKind::Call(n, args) = &e.kind {
+            addr |= n == "addr" && args.iter().any(|a| matches!(&a.kind, ExprKind::Name(v) if v == var));
+        }
+    });
+    asm || addr || sets_var(s, var)
 }
 
 fn contains_call(e: &Expr) -> bool {

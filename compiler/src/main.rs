@@ -163,6 +163,34 @@ pub const SELFHOST_SOURCES: &[(&str, &str)] = &[
     ("ide.lz80n", include_str!("../../selfhost/ide.lz80n")),
 ];
 
+/// A module with its `asm` blocks (written as `asm` ... `end` on lines of
+/// their own) without comments and indentation, line by line: the
+/// self-hosted compiler keeps their text in a pool of 60000 bytes, which the
+/// program shares.
+fn compact_asm(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut in_asm = false;
+    for l in src.lines() {
+        let t = l.trim();
+        if in_asm && t == "end" {
+            in_asm = false;
+        }
+        if in_asm {
+            // (a `;` in quotes: the line stays as it is)
+            let code = if l.contains(['"', '\'']) && !t.starts_with(';') { l } else { l.split(';').next().unwrap_or("") };
+            if code.starts_with(' ') && !code.trim().is_empty() {
+                out.push(' ');
+            }
+            out.push_str(code.trim());
+        } else {
+            out.push_str(l);
+            in_asm = t == "asm";
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// The files the self-hosted compiler reads from the SD card besides the
 /// program: the runtime texts and the modules (in `lib/`), and `expand.on`
 /// (the lexer expands includes and modules).
@@ -180,18 +208,19 @@ pub fn selfhost_support_files() -> Vec<(String, Vec<u8>)> {
         ("lib/rt_font.asm".into(), font.into_bytes()),
         ("lib/rt_long.asm".into(), runtime::long().into_bytes()),
         ("lib/rt_banked.asm".into(), runtime::BANKED.as_bytes().to_vec()),
+        ("lib/rt_ddma.asm".into(), runtime::DDMA.as_bytes().to_vec()),
         ("lib/rt_images.asm".into(), runtime::IMAGES.as_bytes().to_vec()),
         ("lib/rt_l2copy.asm".into(), runtime::L2COPY.as_bytes().to_vec()),
         ("lib/rt_samples.asm".into(), runtime::SAMPLES.as_bytes().to_vec()),
         ("lib/rt_notes.asm".into(), codegen::notes_asm().into_bytes()),
         ("lib/rt_trig.asm".into(), codegen::trig_asm().into_bytes()),
         ("lib/rt_music.asm".into(), runtime::MUSIC.as_bytes().to_vec()),
-        ("lib/lib_file.lz80n".into(), prelude::FILE.as_bytes().to_vec()),
-        ("lib/lib_layer2.lz80n".into(), prelude::LAYER2.as_bytes().to_vec()),
-        ("lib/lib_palette.lz80n".into(), prelude::PALETTE.as_bytes().to_vec()),
-        ("lib/lib_copper.lz80n".into(), prelude::COPPER.as_bytes().to_vec()),
-        ("lib/lib_sprites.lz80n".into(), prelude::SPRITES.as_bytes().to_vec()),
-        ("lib/lib_sound.lz80n".into(), prelude::SOUND.as_bytes().to_vec()),
+        ("lib/lib_file.lz80n".into(), compact_asm(prelude::FILE).into_bytes()),
+        ("lib/lib_layer2.lz80n".into(), compact_asm(prelude::LAYER2).into_bytes()),
+        ("lib/lib_palette.lz80n".into(), compact_asm(prelude::PALETTE).into_bytes()),
+        ("lib/lib_copper.lz80n".into(), compact_asm(prelude::COPPER).into_bytes()),
+        ("lib/lib_sprites.lz80n".into(), compact_asm(prelude::SPRITES).into_bytes()),
+        ("lib/lib_sound.lz80n".into(), compact_asm(prelude::SOUND).into_bytes()),
         ("lib/lib_consts.lz80n".into(), {
             let mut c = String::from("-- the built-in constants (compiler/src/codegen.rs)\n");
             for (n, v) in codegen::builtin_consts() {

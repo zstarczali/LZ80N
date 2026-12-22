@@ -1,5 +1,47 @@
 # Changelog
 
+## 2.0.0 — 2026-12-22
+
+Faster programs, with no change in the source: `life.lz80n` runs 2.7 times as
+fast as with 1.10.0.
+
+**Speed** (frames in CSpect 4.5.1 at 28 MHz, before -> after)
+
+* `layer2_clear` and `fill_rect` use the zxnDDMA of core 3.03: 100 clears
+  44 -> 18 frames, 500 rectangles of 100 x 100 138 -> 22. In 256 x 192 and
+  320 x 256; older cores keep the zxnDMA / CPU code.
+* Small `fill_rect`s (under 32 pixels wide, 256 x 192) are about 3 times
+  faster on every core: 10000 of 7 x 7 98 -> 32 frames.
+* Array elements near each other (`cells[y - 1][x - 1]`, `cells[y][x + 1]`,
+  ...) are reached through IY, with one address for all of them, where that
+  is faster: the neighbour count of `life.lz80n` takes half the time (100
+  generations 195 -> 97 frames; with the drawing 895 -> 333). `y - 1` counts
+  when y is a `for` variable with constant bounds that the loop does not
+  change. Not with `-O0`, and not in the compiler on the Next.
+* `fill_triangle` is 2.3 times faster (its row loop is in assembly).
+* Pictures under 32 pixels wide (tiles) without mirroring are drawn 1.9
+  times faster on cores without the zxnDDMA: 3000 of 16 x 16 82 -> 44 frames.
+* `for` loops do not load the loop variable again at the top of every
+  round: an empty `word` loop takes 43 T-states a round, not 59.
+* `x > 0` with an unsigned word is a test for zero, without a subtraction.
+* `layer2_clear` and the zxnDDMA code are only in programs that use them.
+
+**Fixed**
+
+* The test emulator counted the IX / IY instructions as 4 T-states, so the
+  timings of code that uses them were too good.
+
+**For inline assembly**
+
+* Compiled functions may change IY now, so an `asm` block must not expect it
+  to survive a call of one. Interrupts save it. An `asm` block may still use
+  every register but SP.
+
+**Compiler on the Next**
+
+* The modules' inline assembly is stored without comments and indentation:
+  more of the 60000 bytes for names and texts is left for the program.
+
 ## 1.10.0 — 2026-12-20
 
 * Fixed: in the IDE the right button over the manual, the file list or the

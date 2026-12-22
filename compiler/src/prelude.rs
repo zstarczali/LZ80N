@@ -150,10 +150,252 @@ function vline(word x, byte y, word len, byte c)
     end
 end
 
+-- Clipped once, then: the zxnDDMA (core 3.03; in 320x256 the columns are
+-- its rows), or unrolled writes under 32 pixels, or an hline per row
+word fr_at                  -- zxnDDMA: row (256x192) / column (320x256)
+word fr_n                   -- how many of them
+word fr_len                 -- bytes in each
+byte fr_low                 -- low byte of the address
+
 function fill_rect(word x, byte y, word w, word h, byte c)
+    asm
+            ld hl,(rt_l2wid)        ; w = min(w, width - x)
+            ld de,(p_fill_rect_x)
+            or a
+            sbc hl,de
+            ret c
+            ret z
+            ld bc,(p_fill_rect_w)
+            ld a,b
+            or c
+            ret z
+            sbc hl,bc
+            jr nc,.wok
+            add hl,bc
+            ld (p_fill_rect_w),hl
+.wok:
+            ld a,(p_fill_rect_y)    ; h = min(h, rows down to the edge)
+            ld c,a
+            ld a,(rt_l2hmax)
+            sub c
+            ret c
+            ld c,a                  ; C = rows - 1
+            ld hl,(p_fill_rect_h)
+            ld a,h
+            or l
+            ret z
+            dec hl
+            ld a,h
+            or a
+            jr nz,.hclip
+            ld a,c
+            cp l
+            jr nc,.hok
+.hclip:
+            ld h,0
+            ld l,c
+.hok:
+            inc hl
+            ld (p_fill_rect_h),hl   ; 1..256
+            ld a,(rt_l2mode)
+            cp 2
+            jp z,.lines             ; 640x256: two pixels in a byte
+            or a
+            jr nz,.big
+            or h
+            jr nz,.big
+            ld de,(p_fill_rect_w)
+            ld a,d
+            or a
+            jr nz,.big
+            ld a,e
+            cp 32
+            jr nc,.big
+            add a,4                 ; small: the zxnDDMA takes about 1000
+            ld d,a                  ; T-states to set up
+            ld e,l
+            mul d,e
+            ld a,d
+            or a
+            jr nz,.big
+            ld a,e
+            cp 100
+            jp c,.small
+.big:
+            call rt_dd_ok
+            jr z,.dd
+            ld a,(rt_l2mode)
+            or a
+            jp nz,.lines
+            ld hl,(p_fill_rect_w)
+            ld a,h
+            or a
+            jp nz,.lines
+            ld a,l
+            cp 32
+            jp nc,.lines
+            jp .small
+.dd:
+            ld a,(p_fill_rect_c)
+            ld (rt_dd_fval),a
+            ld hl,(p_fill_rect_x)
+            ld a,(p_fill_rect_y)
+            ld e,a
+            ld d,0
+            ld bc,(p_fill_rect_w)
+            ld a,(rt_l2mode)
+            or a
+            jr nz,.cols
+            ex de,hl                ; 256x192: HL = row, E = column
+            ld (g_fr_len),bc
+            ld bc,(p_fill_rect_h)
+            ld (g_fr_n),bc
+            jr .set
+.cols:
+            ld (g_fr_n),bc          ; 320x256: HL = column, E = row
+            ld bc,(p_fill_rect_h)
+            ld (g_fr_len),bc
+.set:
+            ld (g_fr_at),hl
+            ld a,e
+            ld (g_fr_low),a
+.chunk:                             ; at most 32 rows: interrupts can come
+            ld hl,(g_fr_n)          ; in between
+            ld de,32
+            or a
+            sbc hl,de
+            jr nc,.full
+            add hl,de
+            ex de,hl
+            ld hl,0
+.full:
+            ld (g_fr_n),hl
+            ld hl,(g_fr_at)
+            push hl
+            ld a,e
+            add hl,a
+            ld (g_fr_at),hl
+            pop hl
+            ld a,l                  ; at / 32: the page, at % 32: its row
+            and 31
+            ld d,a
+            ld a,l
+            and $E0
+            or h
+            rlca
+            rlca
+            rlca
+            ld hl,rt_l2base
+            add a,(hl)
+            ld l,e                  ; L = rows
+            ld bc,(g_fr_len)
+            push af
+            ld a,(g_fr_low)
+            ld e,a
+            pop af
+            call rt_dd_fill
+            ld hl,(g_fr_n)
+            ld a,h
+            or l
+            jr nz,.chunk
+            ret
+.small:                             ; 256x192, under 32 pixels wide
+            ld a,(p_fill_rect_w)
+            ld b,a
+            ld a,31
+            sub b
+            add a,a
+            ld (.jump+1),a          ; skip 31 - w of the writes
+            ld a,(p_fill_rect_x)
+            ld e,a
+            ld a,(p_fill_rect_y)
+            ld d,a
+            ld a,(p_fill_rect_h)
+            ld c,a                  ; C = rows
+.page:
+            call rt_l2_map
+            ld a,(p_fill_rect_c)
+.row:
+            ld l,e
+.jump:
+            jr .px
+.px:
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            ld (hl),a
+            inc l
+            dec c
+            ret z
+            inc h
+            bit 5,h
+            jp z,.row
+            ld a,d                  ; the next 8K page
+            and $E0
+            add a,32
+            ld d,a
+            jp .page
+.lines:
+    end
     while h > 0 do
         hline(x, y, w, c)
-        if y == 255 then return end
         y += 1
         h -= 1
     end
@@ -952,42 +1194,137 @@ end
 
 -- two triangle edges stepped row by row: x = a + (b - a) * t / n, rounded
 -- towards a, without a multiplication or division per row
-sword tr_a[2]
-sword tr_m[2]
-word tr_q[2]
+sword tr_cx[2]              -- x on the current row
+sword tr_q[2]               -- whole pixels per row
+sword tr_inc[2]             -- one pixel more when the remainder is full
 word tr_r[2]
 word tr_acc[2]
 word tr_n[2]
-bool tr_neg[2]
 
 function tr_edge(byte k, sword a, sword b, sword t, sword n)
-    tr_a[k] = a
-    tr_m[k] = 0
+    tr_cx[k] = a
     tr_q[k] = 0
+    tr_inc[k] = 0
     tr_r[k] = 0
     tr_acc[k] = 0
     tr_n[k] = word(n)
-    tr_neg[k] = b < a
     if n == 0 then return end
     word d = word(abs(b - a))
-    tr_q[k] = d / word(n)
+    sword q = sword(d / word(n))
+    sword m = 0
     tr_r[k] = d % word(n)
-    long p = long(d) * long(t)
-    tr_m[k] = sword(p / long(n))
-    tr_acc[k] = word(p % long(n))
+    if t ~= 0 then
+        long p = long(d) * long(t)
+        m = sword(p / long(n))
+        tr_acc[k] = word(p % long(n))
+    end
+    if b < a then
+        tr_cx[k] = a - m
+        tr_q[k] = -q
+        tr_inc[k] = -1
+    else
+        tr_cx[k] = a + m
+        tr_q[k] = q
+        tr_inc[k] = 1
+    end
 end
 
-function tr_x(byte k) -> sword
-    if tr_neg[k] then return tr_a[k] - tr_m[k] end
-    return tr_a[k] + tr_m[k]
-end
-
-function tr_step(byte k)
-    tr_m[k] += sword(tr_q[k])
-    tr_acc[k] += tr_r[k]
-    if tr_acc[k] >= tr_n[k] and tr_n[k] ~= 0 then
-        tr_acc[k] -= tr_n[k]
-        tr_m[k] += 1
+-- n rows from row y (on the screen) between the two edges
+function tr_rows(byte y, word n, byte c)
+    asm
+.row:
+            ld hl,(g_tr_cx)
+            ld de,(g_tr_cx+2)
+            or a
+            sbc hl,de               ; signed: which one is on the left?
+            ld a,h
+            jp po,.nov
+            xor $80
+.nov:
+            add hl,de
+            rla
+            jr c,.order
+            ex de,hl
+.order:
+            bit 7,d                 ; HL = left, DE = right
+            jr nz,.skip             ; right < 0
+            bit 7,h
+            jr z,.left
+            ld hl,0
+.left:
+            push hl
+            ld hl,(rt_l2wid)
+            dec hl
+            or a
+            sbc hl,de
+            jr nc,.right
+            add hl,de
+            ex de,hl                ; right = the edge of the screen
+.right:
+            pop hl
+            ex de,hl
+            or a
+            sbc hl,de
+            jr c,.skip              ; left is off the screen
+            inc hl
+            ld b,h
+            ld c,l                  ; BC = length
+            ex de,hl                ; HL = left
+            ld a,(p_tr_rows_y)
+            ld d,a
+            ld a,(p_tr_rows_c)
+            call rt_hline
+.skip:
+            ld hl,(g_tr_cx)
+            ld de,(g_tr_q)
+            add hl,de
+            ex de,hl                ; DE = x + q
+            ld hl,(g_tr_acc)
+            ld bc,(g_tr_r)
+            add hl,bc
+            ld bc,(g_tr_n)
+            or a
+            sbc hl,bc               ; a whole pixel more?
+            jr nc,.up0
+            add hl,bc
+            jr .set0
+.up0:
+            ex de,hl
+            ld bc,(g_tr_inc)
+            add hl,bc
+            ex de,hl
+.set0:
+            ld (g_tr_acc),hl
+            ld (g_tr_cx),de
+            ld hl,(g_tr_cx+2)
+            ld de,(g_tr_q+2)
+            add hl,de
+            ex de,hl                ; DE = x + q
+            ld hl,(g_tr_acc+2)
+            ld bc,(g_tr_r+2)
+            add hl,bc
+            ld bc,(g_tr_n+2)
+            or a
+            sbc hl,bc               ; a whole pixel more?
+            jr nc,.up1
+            add hl,bc
+            jr .set1
+.up1:
+            ex de,hl
+            ld bc,(g_tr_inc+2)
+            add hl,bc
+            ex de,hl
+.set1:
+            ld (g_tr_acc+2),hl
+            ld (g_tr_cx+2),de
+            ld hl,p_tr_rows_y
+            inc (hl)
+            ld hl,(p_tr_rows_n)
+            dec hl
+            ld (p_tr_rows_n),hl
+            ld a,h
+            or l
+            jp nz,.row
     end
 end
 
@@ -1010,25 +1347,15 @@ function fill_triangle(sword x0, sword y0, sword x1, sword y1, sword x2, sword y
     sword yb = min(y2, sword(layer2_height()) - 1)
     if ya > yb then return end
     tr_edge(0, x0, x2, ya - y0, y2 - y0)
-    bool top_half = ya < y1
-    if top_half then
+    if ya < y1 then
         tr_edge(1, x0, x1, ya - y0, y1 - y0)
-    else
-        tr_edge(1, x1, x2, ya - y1, y2 - y1)
+        sword last = min(yb, y1 - 1)
+        tr_rows(byte(ya), word(last - ya + 1), c)
+        if y1 > yb then return end
+        ya = y1
     end
-    sword y = ya
-    while y <= yb do
-        if top_half and y == y1 then
-            tr_edge(1, x1, x2, 0, y2 - y1)
-            top_half = false
-        end
-        sword xa = tr_x(0)
-        sword xb = tr_x(1)
-        if xa <= xb then l2_span(xa, xb, y, c) else l2_span(xb, xa, y, c) end
-        tr_step(0)
-        tr_step(1)
-        y += 1
-    end
+    tr_edge(1, x1, x2, ya - y1, y2 - y1)
+    tr_rows(byte(ya), word(yb - ya + 1), c)
 end
 "#;
 

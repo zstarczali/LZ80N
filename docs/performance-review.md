@@ -298,6 +298,30 @@ egyik sem lassabb. A legkisebb nyereség a 2 pixeles, a kép szélén átlógó
 vonal (1,01–1,02×). A többi `micro.lz80n` mérés változatlan (±460 T: egy
 megszakítás a mérési ablak szélén).
 
+## 8. Eredmények (2026-12-22): kitöltések, háromszög, csempék, ciklusok
+
+CSpect 4.5.1, 28 MHz, képkocka (régi: 1.10.0). A DDMA oszlop a 3.03-as mag,
+a másik ugyanott, de kikapcsolt zxnDDMA-val:
+
+| Mérés | régi | új, zxnDDMA nélkül | új, zxnDDMA |
+|---|---:|---:|---:|
+| `layer2_clear` ×100 | 44 | 44 | 18 |
+| `fill_rect` 100×100 ×500 | 138 | 134 | 22 |
+| `fill_rect` 7×7 ×10 000 | 98 | 32 | 32 |
+| `fill_triangle` (#16) ×50 | 64 | 28 | 28 |
+| `draw_image_part` 16×16 ×3000 | 82 (zxnDDMA: 24) | 44 | 24 |
+| üres `for`, 10 000 kör ×50 | 52 | 38 | 38 |
+
+* A zxnDDMA kitöltése bájtonként kb. 2 T, a zxnDMA másolása kb. 5 T. A
+  kitöltés legfeljebb 8K-s darabokban megy, hogy a megszakítások beférjenek.
+* A `rt_l2_clear` és a zxnDDMA-kód külön modul (`runtime::DDMA`, 281 bájt).
+* **Szomszédos tömbelemek IY-nal** (`start_near`): `life`, 100 generáció
+  számítása 195 -> 97 képkocka, rajzolással együtt 895 -> 333.
+  A `ps[i].x += ps[i].dx` mintán (#4) nem nyer (456 T a 460 T helyett), mert
+  ott a cím már eddig is egyszer számolódott; a becslés ezért kihagyja.
+* A tesztemulátor a DD / FD előtagú utasításokat 4 T-nek számolta, ez javítva
+  (a korábbi mérések IX-es része, pl. `Sprite.update`, ezért túl jó volt).
+
 ## 5. Ami már jó
 
 * Konstanssal való osztás és maradék szorzással (`udiv_magic`), kettő-hatvány

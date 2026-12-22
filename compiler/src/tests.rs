@@ -3926,6 +3926,94 @@ print(bad)
     expect("r_ellipses_on_screen", &src, "0\n");
 }
 
+/// `fill_rect` (unrolled writes, the zxnDDMA, an hline per row) draws what
+/// plain hlines draw, in every mode, clipped and across 8K pages, with and
+/// without the zxnDDMA.
+#[test]
+fn run_fill_rect_matches_hlines() {
+    let body = |mode: &str, w: u32, h: u32| {
+        let mut src = format!(
+            r#"
+word bad = 0
+word drawn = 0
+function check(word x, byte y, word w, word h, byte c)
+    fill_rect(x, y, w, h, c)
+    word rows = h
+    byte yy = y
+    while rows ~= 0 do
+        if x < 1000 then hline(x, yy, w, 1) end
+        rows -= 1
+        if yy == 255 then break end
+        yy += 1
+    end
+    -- all of it was drawn over: what is left of c was outside
+    for py = max(sword(y) - 2, 0), min(sword(y) + sword(min(h, 300)) + 1, {h} - 1) do
+        for px = max(sword(x) - 2, 0), min(sword(x) + sword(min(w, 700)) + 1, {w} - 1) do
+            if point(word(px), byte(py)) == c then bad += 1 end
+        end
+    end
+    layer2_clear(0)
+    fill_rect(x, y, w, h, c)
+    -- and every pixel inside has the colour
+    rows = 0
+    while rows < h and word(y) + rows < {h} do
+        word i = 0
+        while i < w and x + i < {w} do
+            if point(x + i, y + byte(rows)) ~= c then bad += 1 end
+            drawn += 1
+            i += 1
+        end
+        rows += 1
+    end
+    layer2_clear(0)
+end
+layer2_visible(true)
+layer2_mode({mode})
+layer2_clear(0)
+"#
+        );
+        for (x, y, rw, rh) in [
+            (0, 0, 1, 1), (8, 16, 7, 7), (3, 30, 31, 5), (5, 28, 32, 9), (100, 20, 20, 50),
+            (w - 3, 60, 9, 40), (w - 1, h - 1, 5, 5), (w - 40, h - 35, 100, 300), (w, 5, 4, 4),
+            (30, h - 2, 8, 7), (33, 7, 0, 5), (33, 7, 5, 0), (0, 95, w, 3), (20, 200, 6, 60),
+        ] {
+            src += &format!("check({x}, {y}, {rw}, {rh}, 6)\n");
+        }
+        src += "print(bad, drawn > 1000)\n";
+        src
+    };
+    for (mode, w, h) in [("L2_256", 256, 192), ("L2_320", 320, 256), ("L2_640", 640, 256)] {
+        let src = body(mode, w, h);
+        for dd in [false, true] {
+            let (out, cpu) = run_with("r_fill_rect", &src, |c| c.zxnddma = dd).unwrap();
+            assert_eq!(out, "0 true\n", "{mode}, zxnDDMA: {dd}");
+            assert_eq!(cpu.ddma_transfers > 0, dd, "{mode}");
+        }
+    }
+}
+
+/// `layer2_clear` with the zxnDDMA fills every byte of the buffer, no more.
+#[test]
+fn run_layer2_clear_zxnddma() {
+    for (mode, pages) in [("L2_256", 6u8), ("L2_320", 10), ("L2_640", 10)] {
+        let src = format!("layer2_visible(true)\nlayer2_mode({mode})\nlayer2_clear(5)\nprint(1)\n");
+        let (_, cpu) = run_with("r_clear_dd", &src, |c| {
+            c.zxnddma = true;
+            for p in 15..27 {
+                c.pages.insert(p, vec![9; 8192]);
+            }
+        })
+        .unwrap();
+        assert_eq!(cpu.ddma_transfers, 1 + pages as u32, "the probe and one per page");
+        let want = if mode == "L2_640" { 0x55 } else { 5 };
+        for p in 16..16 + pages {
+            assert!(cpu.pages[&p].iter().all(|&b| b == want), "{mode} page {p}");
+        }
+        assert!(cpu.pages[&15].iter().all(|&b| b == 9), "{mode}: before the screen");
+        assert!(cpu.pages[&(16 + pages)].iter().all(|&b| b == 9), "{mode}: after the screen");
+    }
+}
+
 #[test]
 fn run_vline_matches_plots() {
     let src = r#"
@@ -5301,6 +5389,216 @@ fn selfhost_compiles_parser_and_assembler() {
     let got = run_asm_files(&asm, files);
     assert!(got.get("asm.err").is_none(), "{}", String::from_utf8_lossy(&got["asm.err"]));
     assert!(got["t.nex"] == want, "hello: NEX differs");
+}
+
+/// Values near each other through IY: random statements on arrays, struct
+/// arrays and objects give the same results as with -O0 (every address on
+/// its own), also while an interrupt handler uses IY.
+#[test]
+fn run_near_elements_match_o0() {
+    struct Rng(u32);
+    impl Rng {
+        fn n(&mut self, n: u32) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 17;
+            self.0 ^= self.0 << 5;
+            self.0 % n
+        }
+    }
+    // y 2..5, x 2..6 in loops; `v`: a byte 0..3 the statements may change
+    fn idx(r: &mut Rng, v: &str) -> String {
+        match r.n(6) {
+            0 | 1 => v.into(),
+            2 => format!("{v} + {}", r.n(3)),
+            3 => format!("{} + {v}", r.n(3)),
+            4 => format!("{v} - {}", r.n(3)),
+            _ => ["1", "v", "3"][r.n(3) as usize].into(),
+        }
+    }
+    fn place(r: &mut Rng) -> (String, &'static str) {
+        let i = idx(r, "x");
+        match r.n(11) {
+            0..=2 => (format!("g[{}][{i}]", idx(r, "y")), "byte"),
+            3 | 4 => (format!("h[{}][{i}]", idx(r, "y")), "word"),
+            5 => (format!("ps[{i}].a"), "byte"),
+            6 => (format!("ps[{i}].b"), "sbyte"),
+            7 => (format!("ps[{i}].c"), "word"),
+            8 => (format!("ps[{i}].d"), "sword"),
+            9 => (format!("ps[{i}].t[{}]", ["1", "v"][r.n(2) as usize]), "byte"),
+            _ => (["self.n", "self.t[2]", "self.t[v]"][r.n(3) as usize].into(), "byte"),
+        }
+    }
+    fn expr(r: &mut Rng, ty: &str, depth: u32) -> String {
+        if depth == 0 || r.n(4) == 0 {
+            return match r.n(8) {
+                0 => format!("{}", r.n(100)),
+                1 => format!("{ty}(b)"),
+                _ => format!("{ty}({})", place(r).0),
+            };
+        }
+        let (a, b) = (expr(r, ty, depth - 1), expr(r, ty, depth - 1));
+        match r.n(8) {
+            0 => format!("{ty}(({a}) >> {})", 1 + r.n(3)),
+            1 => format!("{ty}(({a}) * {})", 2 + r.n(9)),
+            2 => format!("{ty}(min({a}, {ty}(b)))"),
+            k => format!("{ty}(({a}) {} ({b}))", ["+", "-", "&", "|", "+"][k as usize - 3]),
+        }
+    }
+    fn stmt(r: &mut Rng, depth: u32) -> String {
+        match r.n(if depth == 0 { 7 } else { 10 }) {
+            0 => "b = byte(b * 5 + 1)\n".into(),
+            1 => "v = b & 3\n".into(),
+            2 => {
+                let (p, t) = place(r);
+                format!("{p} = {t}({})\n", 1 + r.n(100))
+            }
+            3 => {
+                let (p, t) = place(r);
+                format!("{p} += {}\n", expr(r, t, 1))
+            }
+            4..=6 => {
+                let (p, t) = place(r);
+                format!("{p} = {}\n", expr(r, t, 2))
+            }
+            7 => "touch(self)\n".into(),
+            _ => {
+                let c = format!("{} {} {}", expr(r, "word", 1), ["<", ">", "==", "~="][r.n(4) as usize], expr(r, "word", 1));
+                let c = if r.n(2) == 0 { format!("{c} and {} > 20", place(r).0) } else { c };
+                let (s, t, u) = (stmt(r, depth - 1), stmt(r, depth - 1), stmt(r, depth - 1));
+                format!("if {c} then\n{s}{t}else\n{u}end\n")
+            }
+        }
+    }
+    let program = |seed: u32| {
+        let mut r = Rng(seed * 7919 + 1);
+        let mut src = String::from(
+            "struct T
+    byte a
+    sbyte b
+    word c
+    sword d
+    byte t[4]
+end
+class O
+    byte n
+    byte t[5]
+end
+byte g[9][10]
+word h[9][11]
+T ps[10]
+O obj
+byte other[4][5]
+word ticks = 0
+interrupt frame
+    for y = 1, 2 do
+        for x = 1, 3 do
+            other[y][x] = other[y - 1][x] + other[y + 1][x] + other[y][x - 1] + other[y][x + 1] + 1
+        end
+    end
+    ticks += 1
+end
+function touch(O o)
+    for i = 1, 3 do
+        o.t[i] = o.t[i - 1] + o.t[i + 1] + o.t[i] + o.n
+    end
+end
+word sum = 0
+function check()
+    for y = 0, 8 do
+        for x = 0, 9 do sum = sum * 3 + g[y][x] + h[y][x] end
+    end
+    for i = 0, 9 do
+        sum = sum * 3 + ps[i].a + word(ps[i].b) + ps[i].c + word(ps[i].d)
+        for k = 0, 3 do sum = sum * 3 + ps[i].t[k] end
+    end
+    for k = 0, 4 do sum = sum * 3 + obj.t[k] + obj.n end
+    print(sum)
+end
+for y = 0, 8 do
+    for x = 0, 9 do
+        g[y][x] = byte(y * 17 + x * 5)
+        h[y][x] = word(y) * 1717 + x * 91
+        ps[x].c = word(x) * 777
+        ps[x].b = sbyte(byte(x * 29))
+    end
+end
+",
+        );
+        for f in 0..12 {
+            src += &format!("function f{f}(O self_)\n    byte b = {}\n    byte v = {}\n    for y = 2, 5 do\n        for x = 2, 6 do\n", r.n(200), r.n(4));
+            for _ in 0..3 + r.n(6) {
+                src += &stmt(&mut r, 2).replace("self", "self_");
+            }
+            src += &format!("        end\n    end\nend\nf{f}(obj)\ncheck()\n");
+        }
+        src + "print(ticks > 0)\n"
+    };
+    let results: Vec<usize> = std::thread::scope(|s| {
+        let work: Vec<_> = (0..8u32)
+            .map(|k| {
+                s.spawn(move || {
+                    let mut uses = 0;
+                    for seed in k * 5..k * 5 + 5 {
+                        let src = program(seed);
+                        let run = |opt: bool| {
+                            let asm = crate::compile_opts(&src, "t.nex", opt, &PathBuf::from("."), false)
+                                .unwrap_or_else(|e| panic!("{}\n{src}", e[0]));
+                            (run_asm(&asm), asm.matches("pop iy\n").count())
+                        };
+                        let ((plain, n0), (near, n1)) = (run(false), run(true));
+                        assert_eq!(near, plain, "seed {seed}:\n{src}");
+                        assert_eq!(n0, 1, "-O0: only in rt_esx");
+                        uses += n1 - 2;
+                    }
+                    uses
+                })
+            })
+            .collect();
+        work.into_iter().map(|w| w.join().unwrap()).collect()
+    });
+    assert!(results.iter().sum::<usize>() > 300, "IY is used: {results:?}");
+}
+
+/// An index that wraps around (a byte 0 - 1, 255 + 1) is not taken as near.
+#[test]
+fn run_near_elements_wrap() {
+    let src = r#"
+struct P
+    byte a
+    byte b
+    byte c
+end
+P ps[256]
+function f(byte i) -> byte
+    byte s = ps[i - 1].a + ps[i].a + ps[i + 1].a + ps[i - 1].b + ps[i + 1].b
+    return s
+end
+ps[255].a = 1
+ps[0].a = 2
+ps[1].a = 4
+ps[254].a = 8
+ps[255].b = 16
+ps[1].b = 32
+ps[0].b = 64
+print(f(0), f(255), f(1))
+"#;
+    let o0 = {
+        let asm = crate::compile_opts(src, "t.nex", false, &PathBuf::from("."), false).unwrap();
+        run_asm(&asm)
+    };
+    expect("r_near_wrap", src, &o0);
+}
+
+/// The modules are found by words anywhere in the source, comments too: the
+/// self-hosted code generator splits them ("l|ayer2_clear"), or it would not
+/// fit when it compiles itself.
+#[test]
+fn selfhost_codegen_needs_no_layer2_module() {
+    for (name, src) in crate::SELFHOST_SOURCES {
+        if ["codegen.lz80n", "parser_core.lz80n", "asset_info.lz80n", "buildlog.lz80n"].contains(name) {
+            assert!(!crate::prelude::uses_layer2(src), "{name} names something of the Layer 2 module");
+        }
+    }
 }
 
 /// Bootstrap: the code generator compiled by lz80nc (stage 1) compiles its

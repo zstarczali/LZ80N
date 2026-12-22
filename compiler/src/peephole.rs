@@ -16,9 +16,76 @@ pub fn optimize(code: &str) -> String {
             break;
         }
     }
-    let mut out = lines.join("\n");
+    let mut out = rotate_loads(lines).join("\n");
     out.push('\n');
     out
+}
+
+/// `L: ld r,(l_x)` at the top of a loop, where every jump to L comes from
+/// below and still has the value just stored in (l_x) in r: the load goes in
+/// front of L, so only the first round makes it.
+fn rotate_loads(mut lines: Vec<String>) -> Vec<String> {
+    use std::collections::HashMap;
+    // the lines (outside labels) that name a compiler label
+    let mut refs: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, l) in lines.iter().enumerate() {
+        if is_label(l) || is_comment(l) {
+            continue;
+        }
+        for w in l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if w.starts_with("__L") {
+                refs.entry(w.to_string()).or_default().push(i);
+            }
+        }
+    }
+    let mut in_asm = false;
+    for i in 0..lines.len() {
+        match lines[i].trim() {
+            "; asm begin" => in_asm = true,
+            "; asm end" => in_asm = false,
+            _ => {}
+        }
+        if in_asm || !is_label(&lines[i]) {
+            continue;
+        }
+        let Some(from) = refs.get(lines[i].trim_end().trim_end_matches(':')) else { continue };
+        // the first instruction after the label (`; asm begin` is a barrier)
+        let mut k = i + 1;
+        while k < lines.len() && is_comment(&lines[k]) && lines[k].trim() != "; asm begin" {
+            k += 1;
+        }
+        let Some(load) = lines.get(k).and_then(|l| ins(l)) else { continue };
+        let (reg, var) = if let Some(v) = load.strip_prefix("ld a,(l_") {
+            ("a", v)
+        } else if let Some(v) = load.strip_prefix("ld hl,(l_") {
+            ("hl", v)
+        } else {
+            continue;
+        };
+        let store = format!("ld (l_{var},{reg}");
+        let holds = |&j: &usize| {
+            if j <= k || !ins(&lines[j]).is_some_and(|x| x.starts_with("jp ")) {
+                return false;
+            }
+            for l in lines[k + 1..j].iter().rev() {
+                let Some(x) = ins(l) else { return false };
+                if x == store {
+                    return true;
+                }
+                // the loop end's compare, which leaves r alone
+                let keeps = x.starts_with("jp nz,") || x.starts_with("cp ") || (reg == "hl" && (x == "ld a,l" || x == "ld a,h"));
+                if !keeps {
+                    return false;
+                }
+            }
+            false
+        };
+        if from.iter().all(holds) {
+            // lines after k keep their numbers
+            lines[i..=k].rotate_right(1);
+        }
+    }
+    lines
 }
 
 /// Remove compiler-generated `__Lnn:` labels that nothing refers to.
@@ -304,6 +371,21 @@ __L3:
     ret
 ";
         assert_eq!(optimize(src), "    jp z,__L3\n    inc a\n__L3:\n    ret\n");
+    }
+
+    #[test]
+    fn loop_loads() {
+        // the first round loads, the others still have the value
+        let src = "    ld (l_i),hl\n    ld hl,9\n    ld (l_end),hl\n__L1:\n    ; c\n    ld hl,(l_i)\n    inc hl\n    ld (l_i),hl\n    ld a,l\n    cp 5\n    jp nz,__L1\n    ret\n";
+        let want = src.replace("__L1:\n    ; c\n    ld hl,(l_i)\n", "    ld hl,(l_i)\n__L1:\n    ; c\n");
+        assert_eq!(optimize(src), want);
+        // HL is changed after the store, or the label is reached from above
+        for src in [
+            "__L1:\n    ld hl,(l_i)\n    ld (l_i),hl\n    dec hl\n    jp nz,__L1\n    ret\n",
+            "    jp z,__L1\n    inc a\n__L1:\n    ld a,(l_i)\n    inc a\n    ld (l_i),a\n    cp 5\n    jp nz,__L1\n    ret\n",
+        ] {
+            assert_eq!(optimize(src), src);
+        }
     }
 
     #[test]

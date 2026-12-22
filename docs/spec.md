@@ -391,14 +391,14 @@ Y8 in attr 4).
 | Call | |
 |------|---|
 | `layer2_visible(on)` | port `$123B` bit 1 |
-| `layer2_clear(c)` | fill the screen (6 × 8K pages, zxnDMA) |
+| `layer2_clear(c)` | fill the screen (6 × 8K pages, zxnDMA; zxnDDMA on core 3.03) |
 | `layer2_copy(sx, sy, w, h, dx, dy)` | copy a screen rectangle inside the drawn buffer (zxnDMA from 32 bytes a line); coordinates sword, size word; clipped, may overlap; 640×256 with an odd sx, dx or w: pixel by pixel |
 | `layer2_flip()` | double buffering: show the buffer drawn so far, draw into the other (NextReg `$12` / `$13` banks) |
 | `plot(x, y, c)` / `point(x, y)` → byte | write / read one pixel; rows ≥ 192 ignored |
 | `hline(x, y, len, c)` | horizontal line, `LDIR`, clipped at x = 255 |
 | `vline(x, y, len, c)` | vertical line |
 | `line(x0, y0, x1, y1, c)` | Bresenham line |
-| `rect(x, y, w, h, c)` / `fill_rect(x, y, w, h, c)` | outline / filled rectangle |
+| `rect(x, y, w, h, c)` / `fill_rect(x, y, w, h, c)` | outline / filled rectangle (filled: zxnDDMA on core 3.03 in 256×192 and 320×256, else zxnDMA / CPU) |
 | `rgb(r, g, b)` → byte | r, g 0–7, b 0–3 → RRRGGGBB |
 
 `plot`, `point`, `hline`, `layer2_clear`, `layer2_copy` are assembly built-ins; the rest
@@ -435,7 +435,9 @@ every frame (`examples/palette.lz80n`).
 
 Transfers run in continuous mode and the CPU waits until they finish.
 Addresses are CPU (logical) addresses, so the current MMU mapping
-applies. `len = 0` does nothing. `layer2_clear` uses `dma_fill` per 8K page.
+applies. `len = 0` does nothing. `layer2_clear` uses `dma_fill` per 8K page, or on core 3.03
+(`runtime::DDMA`, `rt_dd_ok`) zxnDDMA fills with physical addresses, as `fill_rect` does; no
+transfer is longer than 8K, so interrupts are not held up.
 `layer2_copy` (`runtime::L2COPY`, included when called) maps the source page
 into slot 1 and the destination page into slot 0, line by line; when the
 destination is to the right on the same lines, both DMA ports decrement.
@@ -497,6 +499,7 @@ end
   block may clobber `AF BC DE HL IX IY` and the shadow registers.
   It must preserve `SP`, must leave the stack balanced, and must not
   change the interrupt mode or `I`.
+* A call of a compiled function may change every register, IX and IY too.
 * Labels should be sjasmplus local labels (`.loop`) or unique names.
 
 ## Interrupts
@@ -584,6 +587,16 @@ Z80N instructions currently selected by the backend: `MUL D,E` (8×8→16,
 A peephole pass (`compiler/src/peephole.rs`, disable with `-O0`) runs over
 the generated code: redundant reloads after stores, jumps to a label
 that directly follows, dead code after `jp`/`ret`, unused labels, `add a,1` → `inc a`.
+A load of a local at the top of a loop moves in front of the loop when every
+jump back still has the value in the register.
+
+Values near each other (elements of one array around the same index, fields
+of one object) are reached as `(IY+d)` with one address worked out for a run
+of statements, when an estimate of the T-states says that it pays (`Near` and
+`start_near` in `codegen.rs`; not with `-O0`). In the run there are no calls,
+loops, `asm` or writes to `memory[]`, and no assignment to the index
+variables. A constant is taken out of `v + c` only if it cannot wrap around:
+v is a `for` variable with constant bounds that the body does not change.
 Finally `jp`/`jp z|nz|c|nc` are relaxed to `jr` when the target is
 provably within range (size upper bounds; never across inline `asm`).
 This favours size (a taken `jr` is 2 T-states slower than `jp`); a speed

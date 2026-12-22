@@ -35,13 +35,13 @@ shows on the Next are the reference.
 
 | Task | first version | now | per item |
 |------|-------------:|----:|---------:|
-| loop | 44 ms | 21 ms | 59 T-states per iteration |
-| arith | 346 ms | 115 ms | 645 T per iteration |
-| sieve | 57 ms | 41 ms | |
+| loop | 44 ms | 15 ms | 43 T-states per iteration |
+| arith | 346 ms | 112 ms | 629 T per iteration |
+| sieve | 57 ms | 39 ms | |
 | print | 95 ms | 49 ms | ~170 T per character incl. `at` |
 | string | 121 ms | 28 ms | appended in place |
 | sqrt | 103 ms | 34 ms | 16-bit root in 8 rounds |
-| plot | 99 ms | 86 ms | 295 T per pixel incl. both loops |
+| plot | 99 ms | 82 ms | 282 T per pixel incl. both loops |
 
 ## LZ80N vs NextBASIC (CSpect)
 
@@ -65,8 +65,8 @@ CSpect runs LZ80N code about 1.4-1.7x slower than the test emulator above
 most of the NextBASIC time is in the ROM's printing, which is machine code
 too.
 
-For scale: one iteration of the LZ80N empty loop is 59 T-states, about
-2 µs at 28 MHz. An interpreter has to fetch and decode the tokens of
+For scale: one iteration of the LZ80N empty loop is 43 T-states, about
+1.5 µs at 28 MHz. An interpreter has to fetch and decode the tokens of
 `LET %i=%i+1: REPEAT UNTIL %i=10000` and look the variable up on every
 iteration, which takes far more than a handful of instructions.
 

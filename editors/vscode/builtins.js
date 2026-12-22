@@ -25,7 +25,7 @@ const FUNCTIONS = {
   cpu_speed: ['cpu_speed(s)', '`MHZ_3`, `MHZ_7`, `MHZ_14`, `MHZ_28` (the program starts at 28 MHz).', 13],
   // 14 layer 2
   layer2_visible: ['layer2_visible(on)', 'Show / hide Layer 2.', 14],
-  layer2_clear: ['layer2_clear(c)', 'Fill the screen with colour `c` (zxnDMA, very fast).', 14],
+  layer2_clear: ['layer2_clear(c)', 'Fill the screen with colour `c` (zxnDMA, on core 3.03 the zxnDDMA blitter; very fast).', 14],
   layer2_flip: ['layer2_flip()', 'Double buffering: show the image drawn so far, draw into the other buffer.', 14],
   layer2_mode: ['layer2_mode(m)', '`L2_256` (256x192, default), `L2_320` (320x256) or `L2_640` (640x256, 16 colours).', 14],
   layer2_width: ['layer2_width() -> word', 'Width of the current Layer 2 mode: 256, 320 or 640.', 14],
@@ -36,7 +36,7 @@ const FUNCTIONS = {
   vline: ['vline(x, y, len, c)', 'Vertical line.', 14],
   line: ['line(x0, y0, x1, y1, c)', 'Line between two points.', 14],
   rect: ['rect(x, y, w, h, c)', 'Rectangle outline.', 14],
-  fill_rect: ['fill_rect(x, y, w, h, c)', 'Filled rectangle.', 14],
+  fill_rect: ['fill_rect(x, y, w, h, c)', 'Filled rectangle. On core 3.03 the zxnDDMA blitter fills it (256 × 192 and 320 × 256).', 14],
   rgb: ['rgb(r, g, b) -> byte', 'Build a colour: r, g 0–7, b 0–3.', 14],
   circle: ['circle(x, y, r, c)', 'Circle outline.', 14],
   fill_circle: ['fill_circle(x, y, r, c)', 'Filled circle.', 14],

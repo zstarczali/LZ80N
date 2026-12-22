@@ -93,6 +93,7 @@ fill_rect(22 + word(hp), 12, 100 - hp, 8, 0)
 ```
 
 * The coordinates have no sign: a rectangle cannot start left of the screen or above it.
+* On core 3.03 the zxnDDMA blitter fills it, in the 256 and 320 pixel modes.
 
 See also: `layer2_clear`, `hline`
 
@@ -154,7 +155,7 @@ layer2_visible(true)
 layer2_clear(rgb(0, 1, 2))
 ```
 
-* It uses the DMA: a full 256 x 192 picture takes less than a frame. `TRANSPARENT` shows the background colour behind it.
+* It uses the DMA (on core 3.03 the faster zxnDDMA): a full 256 x 192 picture takes less than a frame. `TRANSPARENT` shows the background colour behind it.
 
 See also: `cls`, `layer2_visible`, `fill_rect`
 
