@@ -5589,14 +5589,13 @@ print(f(0), f(255), f(1))
     expect("r_near_wrap", src, &o0);
 }
 
-/// The modules are found by words anywhere in the source, comments too: the
-/// self-hosted code generator splits them ("l|ayer2_clear"), or it would not
-/// fit when it compiles itself.
+/// The self-hosted code generator must not bring in the drawing module.
+/// Its strings/comments describe generated code, not calls made by this program.
 #[test]
 fn selfhost_codegen_needs_no_layer2_module() {
     for (name, src) in crate::SELFHOST_SOURCES {
         if ["codegen.lz80n", "parser_core.lz80n", "asset_info.lz80n", "buildlog.lz80n"].contains(name) {
-            assert!(!crate::prelude::uses_layer2(src), "{name} names something of the Layer 2 module");
+            assert!(!crate::prelude::uses_layer2(&crate::prelude::references(&crate::lexer::lex(src).unwrap()).names), "{name} names something of the Layer 2 module");
         }
     }
 }
@@ -7932,4 +7931,113 @@ fn selfhost_ide_caps_lock() {
     caps2(&mut cpu, false);
     frames(&mut cpu, 5);
     assert!(!ide_row(&cpu, 31).contains("CAPS"), "{}", ide_row(&cpu, 31));
+}
+
+// Regression for #46: source descriptions must not become library dependencies.
+fn selection_build(src: &str, optimize: bool) -> crate::asm::Assembled {
+    let asm = crate::compile_opts(src, "t.nex", optimize, &PathBuf::from("."), false).unwrap();
+    crate::asm::assemble(&asm, &PathBuf::from(".")).unwrap()
+}
+
+#[test]
+fn library_selection_ignores_comments_and_longer_identifiers() {
+    for optimize in [false, true] {
+        let plain = selection_build("print(1)", optimize).nex.unwrap().1;
+        for comment in [
+            "-- rectangle palette sprite copper file_open play( layer2_mode\n",
+            "--[[ circle\n palette Sprite sound_tick layer2_mode ]]\n",
+        ] {
+            assert_eq!(plain, selection_build(&format!("{comment}print(1)"), optimize).nex.unwrap().1);
+        }
+        let plain = selection_build("word count = 1\nprint(count)", optimize).nex.unwrap().1;
+        for name in ["rnge_circle_count", "rnge_palette_count", "sprite_count", "copper_count", "rnge_file_open_count", "rnge_sound_count"] {
+            assert_eq!(plain, selection_build(&format!("word {name} = 1\nprint({name})"), optimize).nex.unwrap().1);
+        }
+    }
+}
+
+#[test]
+fn library_selection_ignores_string_contents() {
+    for optimize in [false, true] {
+        let plain = selection_build("print(\"planet\")", optimize);
+        let described = selection_build("print(\"circle\")", optimize);
+        assert_eq!(plain.symbols["__program_end"], described.symbols["__program_end"]);
+        assert!(!described.symbols.contains_key("f_circle"));
+        let text = selection_build("print(\"palette sprite copper file_open play(\")", optimize);
+        for name in ["f_palette", "g_sprite", "f_copper_begin", "f_file_open", "f_play"] {
+            assert!(!text.symbols.contains_key(name), "{name}");
+        }
+    }
+}
+
+#[test]
+fn library_selection_preserves_real_uses_of_every_module() {
+    for (source, name) in [
+        ("circle(10,10,2,7)", "f_circle"),
+        ("palette(PAL_LAYER2,0,7)", "f_palette"),
+        ("sprite[0].show(1)", "g_sprite"),
+        ("copper_begin()", "f_copper_begin"),
+        ("print(file_exists(\"x\"))", "f_file_exists"),
+        ("sound_off(0)", "f_sound_off"),
+        ("print(L2_320)", "f_circle"),
+    ] {
+        assert!(selection_build(source, true).symbols.contains_key(name), "{source}");
+    }
+}
+
+#[test]
+fn library_selection_ignores_asm_comments_and_quoted_data() {
+    let a = "asm\n ld hl,1\n call rt_print_u16\nend";
+    let b = "asm\n ld hl,1 ; rectangle palette sprite copper file_open play(\n call rt_print_u16 ; rt_l2_clear rt_dd_fill\nend";
+    assert_eq!(selection_build(a, true).nex.unwrap().1, selection_build(b, true).nex.unwrap().1);
+    let names = crate::asm::identifiers("ex af,af' ; f_circle\n db \"f_palette;g_sprite\",'x'\n call f_copper_begin\n");
+    assert!(!names.contains(&"f_circle"));
+    assert!(!names.contains(&"f_palette"));
+    assert!(!names.contains(&"g_sprite"));
+    assert!(names.contains(&"f_copper_begin"));
+    assert!(!selection_build("asm\n db \"f_circle\"\nend", true).symbols.contains_key("f_circle"));
+}
+
+#[test]
+fn library_selection_preserves_asm_symbol_references() {
+    for (source, symbol) in [
+        ("asm\n call f_circle\nend", "f_circle"),
+        ("asm\n ld hl,p_palette_colour\nend", "f_palette"),
+        ("asm\n ld hl,g_sprite\nend", "g_sprite"),
+        ("asm\n call m_Sprite_update\nend", "m_Sprite_update"),
+        ("asm\n call f_file_exists\nend", "f_file_exists"),
+        ("asm\n call rt_l2_clear\nend", "rt_l2_clear"),
+    ] {
+        assert!(selection_build(source, true).symbols.contains_key(symbol), "{source}");
+    }
+}
+
+#[test]
+fn library_selection_hires_comment_does_not_change_far_allocation() {
+    let src = "far byte data[8]\ndata[0] = 1\nprint(data[0])";
+    let commented = format!("-- layer2_mode\n{src}");
+    assert_eq!(selection_build(src, true).nex.unwrap().1, selection_build(&commented, true).nex.unwrap().1);
+}
+
+#[test]
+fn library_selection_reads_included_tokens() {
+    let dir = std::env::temp_dir().join(format!("lz80nc_selection_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("part.lz80n");
+    let build = || crate::compile_opts("include \"part.lz80n\"\nprint(1)", "t.nex", true, &dir, false).unwrap();
+    std::fs::write(&file, "-- rectangle palette sprite\n").unwrap();
+    assert!(!build().contains("f_circle:"));
+    std::fs::write(&file, "circle(10,10,2,7)\n").unwrap();
+    assert!(build().contains("f_circle:"));
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn library_selection_does_not_confuse_native_wrapper_parameters() {
+    let src = "function palette_configure(word x) -> word\n asm\n ld hl,(p_palette_configure_x)\n end\n return x\nend\nprint(palette_configure(1))";
+    let out = selection_build(src, true);
+    assert!(!out.symbols.contains_key("f_palette"));
+    assert!(out.symbols.contains_key("f_palette_configure"));
+    expect("r_selection_wrapper", src, "1\n");
 }

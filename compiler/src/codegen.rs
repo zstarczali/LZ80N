@@ -6127,7 +6127,9 @@ impl Gen {
             }
         }
         // (named by the code: `layer2_clear`, `fill_rect`, inline assembly)
-        if !self.images.is_empty() || [&code, &code_pages].iter().any(|c| c.contains("rt_l2_clear") || c.contains("rt_dd_")) {
+        if !self.images.is_empty() || [&code, &code_pages].iter().any(|c| {
+            crate::asm::identifiers(c).iter().any(|name| *name == "rt_l2_clear" || name.starts_with("rt_dd_"))
+        }) {
             out.push_str(runtime::DDMA);
         }
         if self.uses_recursion {
