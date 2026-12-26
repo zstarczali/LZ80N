@@ -62,24 +62,27 @@ pub fn compile_main(
             })
             .collect()
     };
-    let src = sources.text.as_str();
+    let references = prelude::references(&sources.tokens);
+    let names = &references.names;
     let mut prog = parser::parse(sources.tokens).map_err(|d| name_files(vec![d]))?;
     let reserved = library_name_errors(&prog);
     if !reserved.is_empty() {
         return Err(name_files(reserved));
     }
     for (used, lib_src) in [
-        (prelude::uses_sound(src), prelude::SOUND),
-        (prelude::uses_copper(src), prelude::COPPER),
-        (prelude::uses_file(src), prelude::FILE),
-        (prelude::uses_palette(src), prelude::PALETTE),
-        (prelude::uses_layer2(src), prelude::LAYER2),
-        (prelude::uses_sprites(src), prelude::SPRITES),
+        (prelude::uses_module(names, "sound"), prelude::SOUND),
+        (prelude::uses_module(names, "copper"), prelude::COPPER),
+        (prelude::uses_module(names, "file"), prelude::FILE),
+        (prelude::uses_module(names, "palette"), prelude::PALETTE),
+        (prelude::uses_layer2(names), prelude::LAYER2),
+        (prelude::uses_sprites(names), prelude::SPRITES),
     ] {
-        if used {
+        if used || !references.assembly.is_empty() {
             let toks = lexer::lex(lib_src).expect("prelude lexes");
             let lib = parser::parse(toks).expect("prelude parses");
-            prog.items.splice(0..0, lib.items);
+            if used || prelude::uses_assembly(&lib, &references.assembly) {
+                prog.items.splice(0..0, lib.items);
+            }
         }
     }
     let opts = codegen::Options {
@@ -88,7 +91,7 @@ pub fn compile_main(
         base_dir: base_dir.to_path_buf(),
         file_dirs: sources.dirs,
         bank_all,
-        l2_hires: src.contains("layer2_mode"),
+        l2_hires: names.contains("layer2_mode"),
     };
     let out = codegen::compile(&prog, &opts).map_err(name_files)?;
     Ok(out.asm)
