@@ -357,7 +357,7 @@ Converted at compile time and embedded in the program:
 ## Hardware sprites (standard module)
 
 The sprite module is written in LZ80N (`compiler/src/prelude.rs`) and is
-compiled in automatically when the program mentions `sprite`.
+compiled in automatically when the program uses one of its names.
 
 ```lua
 sprite_load(0, sheet)                 -- upload patterns 0.. (port $303B / $5B, OTIR)
@@ -391,6 +391,7 @@ Y8 in attr 4).
 | Call | |
 |------|---|
 | `layer2_visible(on)` | port `$123B` bit 1 |
+| `layer2_clip(x1, y1, x2, y2)` | visible window, corners included, in pixels (NextReg `$1C`, `$18`; X / 2 in 320×256, X / 4 in 640×256); `layer2_mode` resets it |
 | `layer2_clear(c)` | fill the screen (6 × 8K pages, zxnDMA; zxnDDMA on core 3.03) |
 | `layer2_copy(sx, sy, w, h, dx, dy)` | copy a screen rectangle inside the drawn buffer (zxnDMA from 32 bytes a line); coordinates sword, size word; clipped, may overlap; 640×256 with an odd sx, dx or w: pixel by pixel |
 | `layer2_flip()` | double buffering: show the buffer drawn so far, draw into the other (NextReg `$12` / `$13` banks) |
@@ -567,7 +568,7 @@ tearing. See `examples/raster.lz80n`.
 | `ink(c)`            | text colour 0–15 (`BLACK`..`WHITE`, `BRIGHT_BLACK`..`BRIGHT_WHITE`) |
 | `cls()`             | clear the text layer, cursor to 0,0 |
 | `key(KEY_x)` → bool | keyboard matrix read; constant key → inline `IN A,($FE)` |
-| `kempston()` → byte | `IN A,($1F)`; test bits with `JOY_RIGHT/LEFT/DOWN/UP/FIRE` |
+| `kempston([n])` → byte | n = 0 or none: `IN A,($1F)`, n = 1: `IN A,($37)` (second joystick); test bits with `JOY_RIGHT/LEFT/DOWN/UP/FIRE/FIRE2` |
 | `frames()` → word   | frame counter incremented by the IM2 handler |
 
 Built-in constants: `KEY_A`..`KEY_Z`, `KEY_0`..`KEY_9`, `KEY_SPACE`,
@@ -697,8 +698,13 @@ $FDFC..       stack (grows down)
   canonical path is included once (the main file counts). Tokens carry
   `Pos::file` (0 = main); diagnostics in other files get `Diag::file`.
   Asset paths resolve against the declaring file's directory
-  (`Options::file_dirs`). The standard library detection scans the text of
-  all files.
+  (`Options::file_dirs`). The standard modules are chosen by the
+  identifiers in the tokens of all files (`prelude::references`): comments,
+  strings, longer names, and the fields and methods of the program's classes
+  do not count. In `asm` blocks the labels of a module (`f_circle`,
+  `g_sprite`) count, unless the program declares them itself. The compiler on
+  the Next searches the text of the main file, without comments and strings,
+  for names that start with those of a module.
 
 
 ## Files (standard module)

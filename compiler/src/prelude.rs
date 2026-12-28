@@ -135,6 +135,24 @@ function layer2_visible(bool on)
     if on then port[0x123B] = 2 else port[0x123B] = 0 end
 end
 
+-- the visible window, both corners included, in pixels of the current mode
+-- (the hardware counts X in steps of 2 pixels in 320x256, 4 in 640x256)
+function layer2_clip(word x1, byte y1, word x2, byte y2)
+    if layer2_width() > 256 then
+        x1 >>= 1
+        x2 >>= 1
+    end
+    if layer2_width() > 320 then
+        x1 >>= 1
+        x2 >>= 1
+    end
+    nextreg[0x1C] = 1           -- start with X1
+    nextreg[0x18] = byte(x1)
+    nextreg[0x18] = byte(x2)
+    nextreg[0x18] = y1
+    nextreg[0x18] = y2
+end
+
 function rgb(byte r, byte g, byte b) -> byte
     return (r & 7) << 5 | (g & 7) << 2 | b & 3
 end
@@ -2151,44 +2169,102 @@ end
 #[derive(Default)]
 pub struct References {
     pub names: std::collections::HashSet<String>,
+    /// How often each of `names` occurs.
+    counts: std::collections::HashMap<String, usize>,
     pub assembly: std::collections::HashSet<String>,
 }
 
 pub fn references(tokens: &[crate::lexer::Token]) -> References {
     use crate::lexer::Tok;
     let mut refs = References::default();
+    let mut member = false;
     for token in tokens {
         match &token.tok {
-            Tok::Ident(name) => { refs.names.insert(name.clone()); }
+            // `song.volume` is a member of the program's own class
+            Tok::Ident(_) if member => {}
+            Tok::Ident(name) => *refs.counts.entry(name.clone()).or_default() += 1,
             Tok::AsmBody(body) => {
                 refs.assembly.extend(crate::asm::identifiers(body).into_iter().map(str::to_owned));
             }
             _ => {}
         }
+        member = token.tok == Tok::Dot;
     }
+    refs.names = refs.counts.keys().cloned().collect();
     refs
+}
+
+impl References {
+    /// Leave out what the program declares itself: fields and methods may
+    /// have the name of a library function (`byte volume` in a class), and
+    /// assembly may use the program's own `g_fr_n` or `f_tr_edge`, which are
+    /// internal (not reserved) names of a module too.
+    pub fn without_own(mut self, prog: &crate::ast::Program) -> References {
+        use crate::ast::Item;
+        for item in &prog.items {
+            if let Item::Struct(class) = item {
+                let members = class.fields.iter().map(|f| &f.name).chain(class.methods.iter().map(|m| &m.name));
+                for name in members {
+                    if let Some(n) = self.counts.get_mut(name) {
+                        *n -= 1;
+                        if *n == 0 {
+                            self.counts.remove(name);
+                            self.names.remove(name);
+                        }
+                    }
+                }
+            }
+        }
+        if !self.assembly.is_empty() {
+            for label in labels(prog) {
+                self.assembly.remove(&label);
+            }
+        }
+        self
+    }
 }
 
 /// Match actual module labels, including parameter storage used by native
 /// callers. A prefix guess would confuse p_palette_configure_x with p_palette_x.
-/// Derive these names from the existing module declarations, not a second ABI list.
 pub fn uses_assembly(lib: &crate::ast::Program, symbols: &std::collections::HashSet<String>) -> bool {
-    use crate::ast::{Item, StmtKind};
-    let parameters = |name: &str, function: &crate::ast::Func| {
-        function.params.iter().any(|(arg, _)| symbols.contains(&format!("p_{name}_{arg}")))
-    };
-    lib.items.iter().any(|item| match item {
-        Item::Func(function) => symbols.contains(&format!("f_{}", function.name)) || parameters(&function.name, function),
-        Item::Stmt(statement) => match &statement.kind {
-            StmtKind::VarDecl { name, is_const: false, .. } => symbols.contains(&format!("g_{name}")),
-            _ => false,
-        },
-        Item::Struct(class) => class.methods.iter().any(|method| {
-            let name = format!("{}_{}", class.name, method.name);
-            symbols.contains(&format!("m_{name}")) || symbols.contains(&format!("p_{name}_self")) || parameters(&name, method)
-        }),
-        _ => false,
-    })
+    labels(lib).iter().any(|label| symbols.contains(label))
+}
+
+/// The assembly labels of a program's functions, parameters, globals and
+/// methods, derived from its declarations (not from a second list of names).
+fn labels(prog: &crate::ast::Program) -> Vec<String> {
+    use crate::ast::{Func, Item, StmtKind};
+    fn parameters(name: &str, function: &Func, out: &mut Vec<String>) {
+        out.extend(function.params.iter().map(|(arg, _)| format!("p_{name}_{arg}")));
+    }
+    let mut out = Vec::new();
+    for item in &prog.items {
+        match item {
+            Item::Func(function) => {
+                out.push(format!("f_{}", function.name));
+                parameters(&function.name, function, &mut out);
+            }
+            Item::Stmt(statement) => {
+                let kind = match &statement.kind {
+                    StmtKind::Far(inner, _) => &inner.kind,
+                    kind => kind,
+                };
+                if let StmtKind::VarDecl { name, is_const: false, .. } = kind {
+                    out.push(format!("g_{name}"));
+                }
+            }
+            Item::Struct(class) => {
+                for method in &class.methods {
+                    let name = format!("{}_{}", class.name, method.name);
+                    out.push(format!("m_{name}"));
+                    out.push(format!("p_{name}_self"));
+                    parameters(&name, method, &mut out);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 pub fn uses_module(names: &std::collections::HashSet<String>, module: &str) -> bool {
@@ -2217,7 +2293,7 @@ pub const LIBRARY_NAMES: &[(&str, &[&str])] = &[
     (
         "Layer 2",
         &[
-            "layer2_visible", "rgb", "vline", "line", "rect", "fill_rect", "TRANSPARENT", "circle",
+            "layer2_visible", "layer2_clip", "rgb", "vline", "line", "rect", "fill_rect", "TRANSPARENT", "circle",
             "L2_256", "L2_320", "L2_640",
             "fill_circle", "ellipse", "fill_ellipse", "triangle", "fill_triangle",
         ],

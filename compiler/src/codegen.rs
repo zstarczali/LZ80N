@@ -371,7 +371,7 @@ pub(crate) fn builtin_consts() -> Vec<(String, i64)> {
             v.push((format!("KEY_{k}"), (r * 8 + b) as i64));
         }
     }
-    for (n, val) in [("JOY_RIGHT", 1), ("JOY_LEFT", 2), ("JOY_DOWN", 4), ("JOY_UP", 8), ("JOY_FIRE", 16)] {
+    for (n, val) in [("JOY_RIGHT", 1), ("JOY_LEFT", 2), ("JOY_DOWN", 4), ("JOY_UP", 8), ("JOY_FIRE", 16), ("JOY_FIRE2", 32)] {
         v.push((n.to_string(), val));
     }
     let colours = ["BLACK", "BLUE", "RED", "MAGENTA", "GREEN", "CYAN", "YELLOW", "WHITE"];
@@ -5749,8 +5749,27 @@ impl Gen {
                 return Ok(Some(Ty::Word));
             }
             "kempston" => {
-                argc(0)?;
-                self.e("in a,($1f)");
+                // joystick 1 (also without an argument): port $1F, joystick 2: $37
+                if args.len() > 1 {
+                    return Err(Diag::new(pos, format!("`kempston` expects 0 or 1 argument(s), got {}", args.len())));
+                }
+                match args.first().map(|a| (a, self.const_eval(a))) {
+                    None | Some((_, Some(0))) => self.e("in a,($1f)"),
+                    Some((_, Some(1))) => self.e("in a,($37)"),
+                    Some((a, Some(_))) => {
+                        return Err(Diag::new(a.pos, "`kempston` expects 0 (first joystick) or 1 (second)"));
+                    }
+                    Some((a, None)) => {
+                        self.gen_expr(a, Ty::Byte)?;
+                        let first = self.new_label();
+                        self.e("ld bc,$001f");
+                        self.e("or a");
+                        self.e(&format!("jr z,{first}"));
+                        self.e("ld c,$37");
+                        self.label(&first);
+                        self.e("in a,(c)");
+                    }
+                }
                 return Ok(Some(Ty::Byte));
             }
             "frames" => {

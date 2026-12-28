@@ -2918,8 +2918,21 @@ function builtin_expr(word e, byte w) -> bool
         oi("call rt_random")
         rt = TY_WORD
     elseif text_is(name, "kempston") then
-        if not want_args(e, 0) then return true end
-        oi("in a,($1f)")
+        if a == 0 then
+            oi("in a,($1f)")
+        else
+            -- (0: the first joystick, else the second)
+            if not want_args(e, 1) then return true end
+            gen(a, 1, false)
+            word j1 = new_label()
+            oi("ld a,l")
+            oi("ld bc,$001f")
+            oi("or a")
+            jp("jr z,", j1)
+            oi("ld c,$37")
+            label(j1)
+            oi("in a,(c)")
+        end
         extend_a(TY_BYTE)
         rt = TY_BYTE
     elseif text_is(name, "any_key") then

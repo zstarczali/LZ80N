@@ -41,6 +41,11 @@ pub struct Cpu {
     /// Keyboard half-rows (index = address line A8..A15), active low.
     pub keys: [u8; 8],
     pub kempston: u8,
+    /// The second joystick (port $37).
+    pub kempston2: u8,
+    /// Layer 2 clip window (NextReg $18: x1, x2, y1, y2) and its write index.
+    pub l2_clip: [u8; 4],
+    l2_clip_idx: usize,
     /// Kempston mouse: x ($FBDF), y ($FFDF), buttons and wheel ($FADF,
     /// buttons active low: bit 0 right, bit 1 left, bit 2 middle; wheel in
     /// bits 7-4).
@@ -203,7 +208,7 @@ impl Cpu {
                 n[0x50..0x58].copy_from_slice(&[0xFF, 0xFF, 10, 11, 4, 5, 0, 1]);
                 n
             }, nr_sel: 0, border: 7,
-            keys: [0x1F; 8], kempston: 0, mouse: [0, 0, 0xFF], halted: false,
+            keys: [0x1F; 8], kempston: 0, kempston2: 0, l2_clip: [0, 255, 0, 191], l2_clip_idx: 0, mouse: [0, 0, 0xFF], halted: false,
             patterns: vec![0; 16384], pattern_ptr: 0, sprite_attr: [[0; 5]; 128],
             palettes: [[0; 256]; 8], pal_idx: 0,
             pages: std::collections::HashMap::new(), slot0: 0xFF, slot1: 0xFF, slot2: 10, l2_port: 0,
@@ -405,6 +410,11 @@ impl Cpu {
             self.marks.push((v, self.t_states));
         }
         match r {
+            0x18 => {
+                self.l2_clip[self.l2_clip_idx] = v;
+                self.l2_clip_idx = (self.l2_clip_idx + 1) & 3;
+            }
+            0x1C if v & 1 != 0 => self.l2_clip_idx = 0,
             0x50 => self.slot0 = v,
             0x51 => self.slot1 = v,
             0x52 => self.slot2 = v,
@@ -773,6 +783,7 @@ impl Cpu {
             0xFFFD => self.ay[self.ay_chip][self.ay_reg],
             0x253B => self.nextreg[self.nr_sel as usize],
             p if p & 0xFF == 0x1F => self.kempston,
+            p if p & 0xFF == 0x37 => self.kempston2,
             0xFBDF => self.mouse[0],
             0xFFDF => self.mouse[1],
             0xFADF => self.mouse[2],

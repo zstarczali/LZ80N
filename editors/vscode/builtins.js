@@ -13,7 +13,7 @@ const FUNCTIONS = {
   border: ['border(c)', 'Set the background colour behind every layer (Next register $4A).', 11],
   // 12 input
   key: ['key(KEY_x) -> bool', 'Is the key held down.', 12],
-  kempston: ['kempston() -> byte', 'Kempston joystick bits (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`).', 12],
+  kempston: ['kempston([n]) -> byte', 'Kempston joystick bits (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`, `JOY_FIRE2`); `n`: 0 = first joystick (default), 1 = second.', 12],
   any_key: ['any_key() -> bool', 'Is any key held down.', 12],
   wait_key: ['wait_key()', 'Wait until all keys are released, then wait for a key press.', 12],
   // 13 time, random, cpu
@@ -25,6 +25,7 @@ const FUNCTIONS = {
   cpu_speed: ['cpu_speed(s)', '`MHZ_3`, `MHZ_7`, `MHZ_14`, `MHZ_28` (the program starts at 28 MHz).', 13],
   // 14 layer 2
   layer2_visible: ['layer2_visible(on)', 'Show / hide Layer 2.', 14],
+  layer2_clip: ['layer2_clip(x1, y1, x2, y2)', 'Show only this window of Layer 2 (corners in pixels, included); `layer2_mode` resets it.', 14],
   layer2_clear: ['layer2_clear(c)', 'Fill the screen with colour `c` (zxnDMA, on core 3.03 the zxnDDMA blitter; very fast).', 14],
   layer2_flip: ['layer2_flip()', 'Double buffering: show the image drawn so far, draw into the other buffer.', 14],
   layer2_mode: ['layer2_mode(m)', '`L2_256` (256x192, default), `L2_320` (320x256) or `L2_640` (640x256, 16 colours).', 14],
@@ -163,7 +164,7 @@ COLOURS.forEach((c, i) => {
 });
 for (const c of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') CONSTANTS['KEY_' + c] = 'Key code for `key()`.';
 for (const k of ['SPACE', 'ENTER', 'CAPS', 'SYM']) CONSTANTS['KEY_' + k] = 'Key code for `key()`.';
-for (const j of ['RIGHT', 'LEFT', 'DOWN', 'UP', 'FIRE']) CONSTANTS['JOY_' + j] = 'Kempston bit, test with `kempston() & JOY_' + j + '`.';
+for (const j of ['RIGHT', 'LEFT', 'DOWN', 'UP', 'FIRE', 'FIRE2']) CONSTANTS['JOY_' + j] = 'Kempston bit, test with `kempston() & JOY_' + j + '`.';
 [3, 7, 14, 28].forEach((m, i) => (CONSTANTS['MHZ_' + m] = `CPU speed ${m} MHz (= ${i}) for \`cpu_speed()\`.`));
 CONSTANTS.NOT_FOUND = '255, returned by `find()`.';
 CONSTANTS.FLIP_X = '1: `draw_image` / `draw_image_part` mirror the picture left-right.';

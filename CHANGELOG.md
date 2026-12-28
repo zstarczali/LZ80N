@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.1.0 — 2026-12-28
+
+**New**
+
+* `kempston(1)` reads the second joystick (port $37); `kempston()` and
+  `kempston(0)` read the first one.
+* `JOY_FIRE2` (32): the second fire button.
+* `layer2_clip(x1, y1, x2, y2)`: only this window of Layer 2 is shown. The
+  corners are in pixels in every mode. The name is reserved now, as those of
+  the other library functions: rename your own function if you have one.
+  (All three suggested by Oscar in #45.)
+
+**Fixed**
+
+* A standard module is only compiled in when the program uses one of its
+  names. A comment, a string, a longer name (`rnge_circle_count`) or a field
+  called `volume` no longer adds one, which cost up to several kilobytes.
+  By Ian Oliver (#46, #47). The compiler on the Next ignores comments,
+  strings and names that only contain a library name, too.
+
 ## 2.0.0 — 2026-12-22
 
 Faster programs, with no change in the source: `life.lz80n` runs 2.7 times as

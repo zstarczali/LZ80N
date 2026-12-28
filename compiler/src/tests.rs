@@ -8041,3 +8041,120 @@ fn library_selection_does_not_confuse_native_wrapper_parameters() {
     assert!(out.symbols.contains_key("f_palette_configure"));
     expect("r_selection_wrapper", src, "1\n");
 }
+
+/// Fields and methods may have the names of library functions.
+#[test]
+fn library_selection_ignores_members() {
+    let class = |a: &str, b: &str, c: &str| {
+        format!("class Song\n    byte {a}\n    word {b} = 5\n    function {c}()\n        self.{a} += 1\n    end\nend\nSong s\ns.{c}()\nprint(s.{a}, s.{b})\n")
+    };
+    let plain = selection_build(&class("va", "vb", "vc"), true);
+    let named = selection_build(&class("volume", "line", "play"), true);
+    assert_eq!(plain.symbols["__program_end"], named.symbols["__program_end"]);
+    // the function itself, next to a field of the same name
+    let both = format!("{}line(0, 0, 9, 9, 7)\n", class("volume", "line", "play"));
+    let both = selection_build(&both, true);
+    assert!(both.symbols.contains_key("f_line") && !both.symbols.contains_key("f_volume"));
+}
+
+/// `fr_n` and `tr_edge` are internal names of the Layer 2 module, not
+/// reserved ones: assembly that uses the program's own must not pull it in.
+#[test]
+fn library_selection_ignores_own_asm_symbols() {
+    expect("r_selection_own_global", "word fr_n = 7\nasm\n ld hl,(g_fr_n)\n inc hl\n ld (g_fr_n),hl\nend\nprint(fr_n)", "8\n");
+    let src = "function tr_edge(byte k)\n print(k)\nend\nasm\n ld a,5\n ld (p_tr_edge_k),a\n call f_tr_edge\nend";
+    expect("r_selection_own_function", src, "5\n");
+}
+
+const TWO_JOYSTICKS: &str = "byte n = 1\nprint(kempston(), kempston(0), kempston(1), kempston(n), kempston(n - 1))\nif kempston(1) & JOY_FIRE2 ~= 0 then print(\"fire 2\") end\n";
+
+#[test]
+fn run_two_joysticks() {
+    if let Some((out, _)) = run_with("r_joy2", TWO_JOYSTICKS, |cpu| {
+        cpu.kempston = 1;
+        cpu.kempston2 = 34;
+    }) {
+        assert_eq!(out, "1 1 34 34 1\nfire 2\n");
+    }
+    for bad in ["print(kempston(2))", "print(kempston(0, 1))"] {
+        assert!(crate::compile_source(bad, "t.nex").is_err(), "{bad}");
+    }
+}
+
+/// `layer2_clip` takes pixels; the hardware counts X in 1, 2 or 4 pixels.
+#[test]
+fn run_layer2_clip() {
+    for (mode, x2, want) in [("L2_256", 247, [8, 247, 16, 175]), ("L2_320", 311, [4, 155, 16, 175]), ("L2_640", 631, [2, 157, 16, 175])] {
+        // twice: the second call starts at X1 again
+        let src = format!("layer2_mode({mode})\nnextreg[0x18] = 99\nlayer2_clip(0, 0, 9, 9)\nlayer2_clip(8, 16, {x2}, 175)\nprint(1)\n");
+        if let Some((_, cpu)) = run_with(&format!("r_clip_{mode}"), &src, |_| {}) {
+            assert_eq!(cpu.l2_clip, want, "{mode}");
+        }
+    }
+}
+
+#[test]
+fn selfhost_codegen_joysticks_and_clip() {
+    let sh = SelfHost::new();
+    // (no joystick in run_asm_cpu: the ports themselves are in the assembly)
+    let asm = sh.compile(TWO_JOYSTICKS).unwrap();
+    assert!(asm.contains("ld bc,$001f") && asm.contains("ld c,$37"), "{asm}");
+    assert_eq!(run_asm_cpu(&asm).0, "0 0 0 0 0\n");
+    let src = "layer2_mode(L2_320)\nlayer2_clip(8, 16, 311, 175)\nprint(JOY_FIRE2)\n";
+    let (out, cpu) = run_asm_cpu(&sh.compile(src).unwrap());
+    assert_eq!(out, "32\n");
+    assert_eq!(cpu.l2_clip, [4, 155, 16, 175]);
+}
+
+/// The compiler on the Next: comments, strings, longer names and members do
+/// not add a module; its real uses do, across the blocks of 512 bytes too.
+#[test]
+fn selfhost_library_selection() {
+    let sh = SelfHost::new();
+    let runtime = selfhost_runtime_files();
+    // (from the tokens: the code generator leaves out unused functions)
+    let modules = |src: &str| -> Vec<&str> {
+        let mut files: HashMap<String, Vec<u8>> = runtime.iter().cloned().collect();
+        files.insert("in.lz80n".into(), src.as_bytes().to_vec());
+        let files = run_stage(&sh.lex.0, &sh.lex.1, files);
+        let tokens = &files["tokens.bin"];
+        [("sprite", "sprites_visible"), ("layer2", "layer2_visible"), ("palette", "palette_select"), ("file", "file_opendir"), ("copper", "copper_stop"), ("sound", "sound_mix")]
+            .into_iter()
+            .filter(|(_, name)| tokens.windows(name.len()).any(|w| w == name.as_bytes()))
+            .map(|m| m.0)
+            .collect()
+    };
+    for src in [
+        "-- circle palette sprite copper file_open play(\nprint(1)",
+        "--[[ circle\n palette ] \" ' sprite ]]print(1)",
+        "print(\"circle \\\" palette sprite play(\")",
+        "print('\"') -- circle \"\nprint('\\'') -- sprite",
+        "word rnge_circle_count = 1\nword my_file_x = 2\nprint(rnge_circle_count, my_file_x)",
+        "asm\n ex af,af' ; circle\n ex af,af'\n nop ; f_palette\nend\nprint(1)",
+    ] {
+        assert!(modules(src).is_empty(), "{:?}\n{src}", modules(src));
+    }
+    for (src, module) in [
+        ("fill_rect(1, 1, 5, 5, 7)", "layer2"),
+        ("fill_circle(9, 9, 5, 7)", "layer2"),
+        ("fill_ellipse(9, 9, 5, 7, 7)", "layer2"),
+        ("fill_triangle(1, 1, 5, 5, 1, 7, 7)", "layer2"),
+        ("--[[ x ]]circle(9, 9, 5, 7)", "layer2"),
+        ("print(\"-- [[\") circle(9, 9, 5, 7)", "layer2"),
+        ("print(5 - -3) circle(9, 9, 5, 7)", "layer2"),
+        ("string s = \"a\"..file_exists(\"x\")\nprint(s)", "file"),
+        ("print(PAL_ULA)", "palette"),
+        ("asm\n ex af,af'\n ex af,af'\n call f_copper_begin\nend", "copper"),
+        ("asm\n ld hl,p_palette_colour\nend", "palette"),
+        ("play(0, \"c\")", "sound"),
+    ] {
+        assert_eq!(modules(src), [module], "{src}");
+    }
+    // around the ends of the blocks: code, and the end of a comment
+    for n in (488..=516).step_by(4) {
+        let pad = " ".repeat(n);
+        assert_eq!(modules(&format!("{pad}circle(9, 9, 5, 7)")), ["layer2"], "{n}");
+        assert!(modules(&format!("print(1){pad}-- circle")).is_empty(), "{n}");
+        assert!(modules(&format!("{pad}word rnge_circle = 1")).is_empty(), "{n}");
+    }
+}

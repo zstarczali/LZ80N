@@ -58,9 +58,9 @@ cls()
 
 See also: `any_key`, `pause`
 
-### `kempston() -> byte`
+### `kempston([n]) -> byte`
 
-The state of the Kempston joystick, one bit for each direction and for fire.
+The state of a Kempston joystick, one bit for each direction and for each fire button. `n` is 0 for the first joystick, 1 for the second; without it, the first.
 
 ```lua
 byte x = 100
@@ -71,6 +71,7 @@ if j & JOY_FIRE ~= 0 then beep(0, 60, 4) end
 ```
 
 * Read it once in a frame into a variable, then test the bits.
+* The second joystick: `byte k = kempston(1)`.
 
 See also: `key`, `JOY_LEFT`
 
@@ -83,6 +84,7 @@ See also: `key`, `JOY_LEFT`
 | `JOY_DOWN` | down |
 | `JOY_UP` | up |
 | `JOY_FIRE` | fire |
+| `JOY_FIRE2` | the second fire button |
 
 ### Key codes
 
