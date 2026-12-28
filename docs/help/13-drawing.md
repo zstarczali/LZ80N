@@ -212,6 +212,22 @@ print(middle, layer2_height())      --> 128 192
 
 See also: `layer2_mode`
 
+### `layer2_clip(x1, y1, x2, y2)`
+
+Shows only a window of the picture, from the corner (`x1`, `y1`) to (`x2`, `y2`), both included.
+
+```lua
+layer2_visible(true)
+layer2_clear(rgb(0, 0, 2))
+layer2_clip(16, 16, 239, 175)      -- a frame 16 pixels wide is hidden
+```
+
+* Drawing outside the window still works, it is only not seen.
+* The corners are pixels in every mode, but X moves in steps of 2 pixels in `L2_320` and 4 in `L2_640`.
+* `layer2_mode` shows the whole picture again.
+
+See also: `layer2_visible`, `layer2_mode`
+
 ### `layer2_visible(on)`
 
 Shows or hides the picture. It is hidden when a program starts.

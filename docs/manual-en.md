@@ -9,7 +9,7 @@ on the Next or in an emulator. There is no interpreter, no virtual machine and
 no garbage collector: what you write becomes Z80N instructions.
 
 This manual describes the language and its libraries as implemented in
-version 2.0.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 2.1.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 Special thanks to **Oscar Braindead** for the idea of mirrored pictures and of drawing them with the zxnDDMA.
@@ -193,7 +193,7 @@ module, so a name never changes meaning when a program starts to use it:
 | Module | Names |
 |--------|-------|
 | sprite | `Sprite` `sprite` `sprites_visible` `sprite_collision` |
-| Layer 2 | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `TRANSPARENT` `L2_256` `L2_320` `L2_640` |
+| Layer 2 | `layer2_visible` `layer2_clip` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `TRANSPARENT` `L2_256` `L2_320` `L2_640` |
 | palette | `palette` `palette9` `palette_select` `rgb9` `PAL_ULA` `PAL_LAYER2` `PAL_SPRITES` `PAL_TEXT` `PAL_ULA_2` `PAL_LAYER2_2` `PAL_SPRITES_2` `PAL_TEXT_2` |
 | copper | `copper_begin` `copper_wait` `copper_move` `copper_start` `copper_stop` |
 | sound | `sound_reset` `sound_mix` `tone` `noise` `volume` `sound_off` `beep` `play` `play_loop` `playing` `sound_tick` |
@@ -899,7 +899,7 @@ if j & JOY_LEFT ~= 0 then x -= 1 end
 | Call | Description |
 |------|-------------|
 | `key(KEY_x)` → bool | is the key held down |
-| `kempston()` → byte | Kempston joystick bits (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`) |
+| `kempston([n])` → byte | Kempston joystick bits (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`, `JOY_FIRE2`); `n`: 0 = the first joystick (the default), 1 = the second |
 | `any_key()` → bool | is any key held down |
 | `wait_key()` | wait until all keys are released, then wait for a key press |
 
@@ -950,6 +950,7 @@ through.
 | Call | Description |
 |------|-------------|
 | `layer2_visible(on)` | show / hide Layer 2 |
+| `layer2_clip(x1, y1, x2, y2)` | show only this window of Layer 2: two corners in pixels, both included; `layer2_mode` shows everything again |
 | `layer2_clear(c)` | fill the screen with colour `c` (zxnDMA or zxnDDMA, very fast) |
 | `plot(x, y, c)` | draw a pixel |
 | `point(x, y)` → byte | read a pixel |
@@ -1776,7 +1777,7 @@ register allocation.
 | `print`, `write`, `at`, `ink`, `cls`, `border` | 11 |
 | `key`, `kempston`, `any_key`, `wait_key` | 12 |
 | `vsync`, `pause`, `frames`, `random`, `seed`, `cpu_speed` | 13 |
-| `layer2_visible`, `layer2_clear`, `layer2_copy`, `layer2_flip`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
+| `layer2_visible`, `layer2_clip`, `layer2_clear`, `layer2_copy`, `layer2_flip`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
 | `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
 | `palette`, `palette9`, `rgb9` | 15 |
 | `sprite_load`, `sprites_visible`, `sprite[n]`, `sprite_collision` | 16 |
@@ -1794,7 +1795,7 @@ register allocation.
 | `BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE` | 0–7 |
 | `BRIGHT_BLACK` … `BRIGHT_WHITE` | 8–15 |
 | `KEY_A` … `KEY_Z`, `KEY_0` … `KEY_9`, `KEY_SPACE`, `KEY_ENTER`, `KEY_CAPS`, `KEY_SYM` | key codes |
-| `JOY_RIGHT JOY_LEFT JOY_DOWN JOY_UP JOY_FIRE` | Kempston bits |
+| `JOY_RIGHT JOY_LEFT JOY_DOWN JOY_UP JOY_FIRE JOY_FIRE2` | Kempston bits |
 | `MHZ_3 MHZ_7 MHZ_14 MHZ_28` | 0–3 |
 | `NOT_FOUND` | 255 |
 | `FLIP_X FLIP_Y` | 1, 2: mirroring for `draw_image` |

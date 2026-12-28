@@ -63,8 +63,9 @@ pub fn compile_main(
             .collect()
     };
     let references = prelude::references(&sources.tokens);
-    let names = &references.names;
     let mut prog = parser::parse(sources.tokens).map_err(|d| name_files(vec![d]))?;
+    let references = references.without_own(&prog);
+    let names = &references.names;
     let reserved = library_name_errors(&prog);
     if !reserved.is_empty() {
         return Err(name_files(reserved));

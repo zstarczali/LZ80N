@@ -8,7 +8,7 @@ fordítja, és `.nex` fájlba csomagolja, amely közvetlenül fut a Nexten vagy
 emulátorban. Nincs interpreter, nincs virtuális gép és nincs szemétgyűjtő: amit
 leírsz, az Z80N utasításokká válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait a 2.0.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait a 2.1.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -195,7 +195,7 @@ hogy a program elkezdi használni a modult:
 | Modul | Nevek |
 |-------|-------|
 | sprite | `Sprite` `sprite` `sprites_visible` `sprite_collision` |
-| Layer 2 | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `TRANSPARENT` `L2_256` `L2_320` `L2_640` |
+| Layer 2 | `layer2_visible` `layer2_clip` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `TRANSPARENT` `L2_256` `L2_320` `L2_640` |
 | paletta | `palette` `palette9` `palette_select` `rgb9` `PAL_ULA` `PAL_LAYER2` `PAL_SPRITES` `PAL_TEXT` `PAL_ULA_2` `PAL_LAYER2_2` `PAL_SPRITES_2` `PAL_TEXT_2` |
 | copper | `copper_begin` `copper_wait` `copper_move` `copper_start` `copper_stop` |
 | hang | `sound_reset` `sound_mix` `tone` `noise` `volume` `sound_off` `beep` `play` `play_loop` `playing` `sound_tick` |
@@ -909,7 +909,7 @@ if j & JOY_LEFT ~= 0 then x -= 1 end
 | Hívás | Leírás |
 |-------|--------|
 | `key(KEY_x)` → bool | le van-e nyomva a billentyű |
-| `kempston()` → byte | a Kempston joystick bitjei (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`) |
+| `kempston([n])` → byte | a Kempston joystick bitjei (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`, `JOY_FIRE2`); `n`: 0 = az első joystick (ez az alapértelmezés), 1 = a második |
 | `any_key()` → bool | le van-e nyomva bármelyik billentyű |
 | `wait_key()` | megvárja, hogy minden billentyű felengedjen, majd egy lenyomást |
 
@@ -959,6 +959,7 @@ rétegeket.
 | Hívás | Leírás |
 |-------|--------|
 | `layer2_visible(on)` | a Layer 2 megjelenítése / elrejtése |
+| `layer2_clip(x1, y1, x2, y2)` | a Layer 2-nek csak ez az ablaka látszik: két sarok pixelben, mindkettő beleértve; a `layer2_mode` újra mindent megmutat |
 | `layer2_clear(c)` | a képernyő kitöltése `c` színnel (zxnDMA vagy zxnDDMA, nagyon gyors) |
 | `plot(x, y, c)` | pixel rajzolása |
 | `point(x, y)` → byte | pixel kiolvasása |
@@ -1801,7 +1802,7 @@ mintalejátszás és zeneimport → köztes reprezentáció és regiszteralloká
 | `print`, `write`, `at`, `ink`, `cls`, `border` | 11 |
 | `key`, `kempston`, `any_key`, `wait_key` | 12 |
 | `vsync`, `pause`, `frames`, `random`, `seed`, `cpu_speed` | 13 |
-| `layer2_visible`, `layer2_clear`, `layer2_copy`, `layer2_flip`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
+| `layer2_visible`, `layer2_clip`, `layer2_clear`, `layer2_copy`, `layer2_flip`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
 | `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
 | `palette`, `palette9`, `rgb9` | 15 |
 | `sprite_load`, `sprites_visible`, `sprite[n]`, `sprite_collision` | 16 |
@@ -1819,7 +1820,7 @@ mintalejátszás és zeneimport → köztes reprezentáció és regiszteralloká
 | `BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE` | 0–7 |
 | `BRIGHT_BLACK` … `BRIGHT_WHITE` | 8–15 |
 | `KEY_A` … `KEY_Z`, `KEY_0` … `KEY_9`, `KEY_SPACE`, `KEY_ENTER`, `KEY_CAPS`, `KEY_SYM` | billentyűkódok |
-| `JOY_RIGHT JOY_LEFT JOY_DOWN JOY_UP JOY_FIRE` | Kempston bitek |
+| `JOY_RIGHT JOY_LEFT JOY_DOWN JOY_UP JOY_FIRE JOY_FIRE2` | Kempston bitek |
 | `MHZ_3 MHZ_7 MHZ_14 MHZ_28` | 0–3 |
 | `NOT_FOUND` | 255 |
 | `FLIP_X FLIP_Y` | 1, 2: tükrözés a `draw_image`-hez |

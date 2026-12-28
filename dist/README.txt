@@ -235,7 +235,7 @@ Built-in and library functions (selection):
               line rect fill_rect circle fill_circle ellipse fill_ellipse
               triangle fill_triangle rgb draw_image
               layer2_mode(L2_320 / L2_640) layer2_width layer2_height
-              layer2_copy(sx, sy, w, h, dx, dy)
+              layer2_copy(sx, sy, w, h, dx, dy)  layer2_clip(x1, y1, x2, y2)
     sprites   asset sheet = "ships.png"   sprite_load(0, sheet)
               sprite_load(0, id)        (another sheet by number: 0, 1, ...)
               sprite[n].position(x, y)  sprite[n].show(pattern)

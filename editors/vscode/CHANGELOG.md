@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.0
+
+* Follows LZ80N 2.1.0: `layer2_clip`, `JOY_FIRE2` and the optional argument of `kempston` in the highlighting, the
+  hover help and the completion.
+
 ## 2.0.0
 
 * Follows LZ80N 2.0.0 (faster programs, no new words in the language): the hover help of
