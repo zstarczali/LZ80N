@@ -2146,34 +2146,66 @@ function file_getc(byte h) -> word
 end
 "#;
 
-pub fn uses_sound(src: &str) -> bool {
-    ["play(", "play_loop(", "beep(", "tone(", "noise(", "volume(", "sound_", "playing("]
-        .iter()
-        .any(|w| src.contains(w))
+/// Names from the expanded token stream, not arbitrary substrings of source.
+/// Assembly uses its generated symbols, kept separately from HLL identifiers.
+#[derive(Default)]
+pub struct References {
+    pub names: std::collections::HashSet<String>,
+    pub assembly: std::collections::HashSet<String>,
 }
 
-pub fn uses_file(src: &str) -> bool {
-    src.contains("file_") || src.contains("FILE_")
+pub fn references(tokens: &[crate::lexer::Token]) -> References {
+    use crate::lexer::Tok;
+    let mut refs = References::default();
+    for token in tokens {
+        match &token.tok {
+            Tok::Ident(name) => { refs.names.insert(name.clone()); }
+            Tok::AsmBody(body) => {
+                refs.assembly.extend(crate::asm::identifiers(body).into_iter().map(str::to_owned));
+            }
+            _ => {}
+        }
+    }
+    refs
 }
 
-pub fn uses_copper(src: &str) -> bool {
-    src.contains("copper")
+/// Match actual module labels, including parameter storage used by native
+/// callers. A prefix guess would confuse p_palette_configure_x with p_palette_x.
+/// Derive these names from the existing module declarations, not a second ABI list.
+pub fn uses_assembly(lib: &crate::ast::Program, symbols: &std::collections::HashSet<String>) -> bool {
+    use crate::ast::{Item, StmtKind};
+    let parameters = |name: &str, function: &crate::ast::Func| {
+        function.params.iter().any(|(arg, _)| symbols.contains(&format!("p_{name}_{arg}")))
+    };
+    lib.items.iter().any(|item| match item {
+        Item::Func(function) => symbols.contains(&format!("f_{}", function.name)) || parameters(&function.name, function),
+        Item::Stmt(statement) => match &statement.kind {
+            StmtKind::VarDecl { name, is_const: false, .. } => symbols.contains(&format!("g_{name}")),
+            _ => false,
+        },
+        Item::Struct(class) => class.methods.iter().any(|method| {
+            let name = format!("{}_{}", class.name, method.name);
+            symbols.contains(&format!("m_{name}")) || symbols.contains(&format!("p_{name}_self")) || parameters(&name, method)
+        }),
+        _ => false,
+    })
 }
 
-pub fn uses_palette(src: &str) -> bool {
-    src.contains("palette") || src.contains("PAL_") || src.contains("rgb9")
+pub fn uses_module(names: &std::collections::HashSet<String>, module: &str) -> bool {
+    names.iter().any(|name| library_module(name) == Some(module))
 }
 
-/// Does the program use the Layer 2 module?
-pub fn uses_layer2(src: &str) -> bool {
-    ["layer2", "plot", "point", "hline", "vline", "line(", "rect", "rgb(", "TRANSPARENT", "circle", "ellipse", "triangle"]
-        .iter()
-        .any(|w| src.contains(w))
+/// Preserve selection for the native drawing/sprite built-ins too. Match the
+/// full identifier; e.g. rnge_circle_count is unrelated to the circle routine.
+pub fn uses_layer2(names: &std::collections::HashSet<String>) -> bool {
+    uses_module(names, "Layer 2") || [
+        "plot", "point", "hline", "layer2_clear", "layer2_flip", "layer2_mode",
+        "layer2_width", "layer2_height", "layer2_copy",
+    ].iter().any(|name| names.contains(*name))
 }
 
-/// Does the program use the sprite module?
-pub fn uses_sprites(src: &str) -> bool {
-    src.contains("sprite") || src.contains("Sprite")
+pub fn uses_sprites(names: &std::collections::HashSet<String>) -> bool {
+    uses_module(names, "sprite") || names.contains("sprite_load")
 }
 
 /// Public names of the standard modules. They are reserved in every program,
