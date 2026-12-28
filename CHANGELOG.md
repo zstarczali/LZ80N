@@ -4,13 +4,18 @@
 
 **New**
 
+* Composite sprites: `sprite[n].compose(cols, rows)` makes one big sprite of
+  up to 8 x 8 patterns, which the hardware moves, mirrors, rotates, scales and
+  animates as one. `sprite[n].attach(dx, dy, pattern)` adds a part at any
+  place. The new `composite.lz80n` example shows both. A program with sprites
+  has 256 bytes more data and a little more code.
 * `kempston(1)` reads the second joystick (port $37); `kempston()` and
   `kempston(0)` read the first one.
 * `JOY_FIRE2` (32): the second fire button.
 * `layer2_clip(x1, y1, x2, y2)`: only this window of Layer 2 is shown. The
   corners are in pixels in every mode. The name is reserved now, as those of
   the other library functions: rename your own function if you have one.
-  (All three suggested by Oscar in #45.)
+  (All four suggested by Oscar in #45.)
 
 **Fixed**
 

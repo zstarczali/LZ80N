@@ -19,6 +19,8 @@ class Sprite
     bool mirror_y
     bool rotate
     byte scale
+    byte cols                   -- size of the group in patterns (compose);
+    byte rows                   -- cols = 0: attached to the sprite before it
 
     function position(word px, word py)
         self.x = px
@@ -37,27 +39,117 @@ class Sprite
         self.update()
     end
 
-    -- do the 16 << scale squares of two visible sprites overlap? (from the
-    -- shadow fields; transparent pixels count, no screen-edge wrapping)
+    -- one big sprite of c x r patterns: this one (top left) and the sprites
+    -- after it; the hardware moves, mirrors, turns and scales them together
+    function compose(byte c, byte r)
+        if c == 0 then c = 1 end
+        if r == 0 then r = 1 end
+        self.cols = c
+        self.rows = r
+        byte n = self.id
+        byte p = 0
+        for j = 0, r - 1 do
+            for i = 0, c - 1 do
+                if p ~= 0 and n < 127 then
+                    n += 1
+                    sprite[n].attach(i * 16, j * 16, p)
+                end
+                p += 1
+            end
+        end
+        self.update()
+    end
+
+    -- a part of the nearest sprite before it that is not attached itself:
+    -- the place and the pattern are added to those of that sprite
+    function attach(sword dx, sword dy, byte pat)
+        self.cols = 0
+        self.rows = 0
+        self.x = word(dx)
+        self.y = word(dy)
+        self.palette = 0
+        self.mirror_x = false
+        self.mirror_y = false
+        self.rotate = false
+        self.scale = 0
+        self.show(pat)
+    end
+
+    -- do the squares of two visible sprites (the rectangles of two groups)
+    -- overlap? (from the shadow fields; transparent pixels count, no
+    -- screen-edge wrapping)
     function overlaps(Sprite other) -> bool
-        if not self.visible or not other.visible then return false end
-        word a = word(16) << (self.scale & 3)
-        word b = word(16) << (other.scale & 3)
-        return self.x < other.x + b and other.x < self.x + a and self.y < other.y + b and other.y < self.y + a
+        if not self.visible or not other.visible or self.cols == 0 or other.cols == 0 then return false end
+        word aw = word(self.cols) * 16 << (self.scale & 3)
+        word ah = word(self.rows) * 16 << (self.scale & 3)
+        word bw = word(other.cols) * 16 << (other.scale & 3)
+        word bh = word(other.rows) * 16 << (other.scale & 3)
+        if self.rotate then
+            word t = aw
+            aw = ah
+            ah = t
+        end
+        if other.rotate then
+            word t = bw
+            bw = bh
+            bh = t
+        end
+        return self.x < other.x + bw and other.x < self.x + aw and self.y < other.y + bh and other.y < self.y + ah
     end
 
     -- the five attribute registers, written from the fields through IX
     -- (field offsets: x 0, y 2, id 4, pattern 5, palette 6, visible 7,
-    -- mirror_x 8, mirror_y 9, rotate 10, scale 11)
+    -- mirror_x 8, mirror_y 9, rotate 10, scale 11, cols 12, rows 13).
+    -- A mirrored or turned group lies to the left of / above its first
+    -- sprite: that one moves, so x, y stay the top left corner.
     function update()
         asm
             push ix                 ; user assembly may keep a value in IX
             ld ix,(p_Sprite_update_self)
             ld a,(ix+4)
             nextreg $34,a           ; sprite number
-            ld a,(ix+0)
+            ld l,(ix+0)
+            ld h,(ix+1)
+            ld a,(ix+12)
+            or (ix+13)
+            cp 2
+            jr c,.x                 ; attached (0) or a single sprite (1)
+            ld a,(ix+10)
+            xor (ix+8)
+            jr z,.x                 ; the group goes to the right
+            ld a,(ix+12)
+            bit 0,(ix+10)
+            jr z,.xsize
+            ld a,(ix+13)
+.xsize:
+            call .size
+.x:
+            ld a,l
             nextreg $35,a           ; x low
-            ld a,(ix+2)
+            ld a,h
+            and 1
+            ld c,a                  ; x bit 8
+            ld l,(ix+2)
+            ld h,(ix+3)
+            ld a,(ix+12)
+            or a
+            jr nz,.first
+            ld c,1                  ; attached: the palette is relative too
+            jr .y
+.first:
+            or (ix+13)
+            cp 2
+            jr c,.y
+            bit 0,(ix+9)
+            jr z,.y                 ; the group goes down
+            ld a,(ix+13)
+            bit 0,(ix+10)
+            jr z,.ysize
+            ld a,(ix+12)
+.ysize:
+            call .size
+.y:
+            ld a,l
             nextreg $36,a           ; y low
             ld a,(ix+8)             ; mirror x * 8 + mirror y * 4 + rotate * 2
             add a,a
@@ -65,10 +157,7 @@ class Sprite
             add a,a
             add a,(ix+10)
             add a,a
-            ld b,a
-            ld a,(ix+1)
-            and 1                   ; x bit 8
-            or b
+            or c
             ld b,a
             ld a,(ix+6)
             swapnib
@@ -84,6 +173,10 @@ class Sprite
             or $40                  ; pattern, 4th attribute byte follows
             or b
             nextreg $38,a
+            ld a,(ix+12)
+            or a
+            ld a,$41                ; attached: the pattern is relative too
+            jr z,.last
             ld a,(ix+11)
             and 3
             ld b,a
@@ -91,11 +184,26 @@ class Sprite
             add a,a
             or b
             add a,a                 ; x and y scale
+            or $20                  ; attached sprites follow it as one picture
             ld b,a
-            ld a,(ix+3)
+            ld a,h
             and 1                   ; y bit 8
             or b
+.last:
             nextreg $39,a
+            jr .end
+.size:                              ; HL += (A - 1) * 16 << scale
+            dec a
+            ld e,a
+            ld d,16
+            mul d,e
+            ld a,(ix+11)
+            and 3
+            ld b,a
+            bsla de,b
+            add hl,de
+            ret
+.end:
             pop ix
     end
     end
@@ -104,6 +212,8 @@ end
 Sprite sprite[128]
 for i = 0, 127 do
     sprite[i].id = i
+    sprite[i].cols = 1
+    sprite[i].rows = 1
 end
 
 -- sprite layer on/off (NextReg $15 bit 0) and sprites over the border (bit 1)

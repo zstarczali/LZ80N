@@ -239,6 +239,7 @@ Built-in and library functions (selection):
     sprites   asset sheet = "ships.png"   sprite_load(0, sheet)
               sprite_load(0, id)        (another sheet by number: 0, 1, ...)
               sprite[n].position(x, y)  sprite[n].show(pattern)
+              sprite[n].compose(cols, rows)  sprite[n].attach(dx, dy, pattern)
     pictures  asset pic = image("title.png")   draw_image(pic, x, y)
     palette   palette palette9 palette_select rgb9 (PAL_..._2: second palettes)
     sound     beep tone noise volume sound_off play play_loop playing

@@ -977,8 +977,8 @@ print(sprite[3].x, sprite[3].id)
         assert_eq!(cpu.patterns[10 * 256 + 1], 0xE0);
         assert_eq!(cpu.patterns[11 * 256], 0xE2);
         // x = 300 = $12C, y = 260 = $104
-        assert_eq!(cpu.sprite_attr[3], [0x2C, 0x04, 0x08 | 0x01, 0x80 | 0x40 | 11, (1 << 3) | (1 << 1) | 1]);
-        assert_eq!(cpu.sprite_attr[5], [40, 50, 0x20 | 4 | 2, 0x40, (2 << 3) | (2 << 1)]);
+        assert_eq!(cpu.sprite_attr[3], [0x2C, 0x04, 0x08 | 0x01, 0x80 | 0x40 | 11, 0x20 | (1 << 3) | (1 << 1) | 1]);
+        assert_eq!(cpu.sprite_attr[5], [40, 50, 0x20 | 4 | 2, 0x40, 0x20 | (2 << 3) | (2 << 1)]);
     }
 }
 
@@ -8157,4 +8157,135 @@ fn selfhost_library_selection() {
         assert!(modules(&format!("print(1){pad}-- circle")).is_empty(), "{n}");
         assert!(modules(&format!("{pad}word rnge_circle = 1")).is_empty(), "{n}");
     }
+}
+
+/// The picture of the sprites: colour by place, for sprite_pixels.
+fn sprite_picture(cpu: &mut crate::emu::Cpu) -> HashMap<(usize, usize), u8> {
+    // patterns 4.. of a group of 3 x 2 (48 x 32 pixels), every pixel another
+    // colour in its row and column; never the transparent $E3
+    for p in 0..6 {
+        for i in 0..256 {
+            let (x, y) = (p % 3 * 16 + i % 16, p / 3 * 16 + i / 16);
+            cpu.patterns[(4 + p) * 256 + i] = group_colour(x, y);
+        }
+    }
+    let mut out = HashMap::new();
+    cpu.sprite_pixels(|x, y, c| {
+        assert!(out.insert((x, y), c).is_none(), "two parts at {x}, {y}");
+    });
+    out
+}
+
+fn group_colour(x: usize, y: usize) -> u8 {
+    ((x * 7 + y * 53) % 0xE3) as u8
+}
+
+/// A composed sprite is one picture in every direction and size, its top
+/// left corner at x, y; through both compilers.
+#[test]
+fn composite_sprites() {
+    let sh = SelfHost::new();
+    for case in 0..10u32 {
+        let (mx, my, rot, scale) = (case & 1 != 0, case & 2 != 0, case & 4 != 0, if case > 7 { case as usize - 7 } else { 0 });
+        let src = format!(
+            "sprite[2].compose(3, 2)\nsprite[2].mirror_x = {mx}\nsprite[2].mirror_y = {my}\nsprite[2].rotate = {rot}\nsprite[2].scale = {scale}\nsprite[2].position(60, 230)\nsprite[2].show(4)\nprint(sprite[2].x, sprite[7].cols)\n"
+        );
+        let (out, mut cpu) = run_with(&format!("r_compose_{case}"), &src, |_| {}).unwrap();
+        assert_eq!(out, "60 0\n");
+        let got = sprite_picture(&mut cpu);
+        let (w, h) = if rot { (32, 48) } else { (48, 32) };
+        assert_eq!(got.len(), (w * h) << (2 * scale), "case {case}");
+        for sy in 0..h << scale {
+            for sx in 0..w << scale {
+                let (mut u, mut v) = (sx >> scale, sy >> scale);
+                if mx {
+                    u = w - 1 - u;
+                }
+                if my {
+                    v = h - 1 - v;
+                }
+                if rot {
+                    (u, v) = (v, 31 - u);
+                }
+                assert_eq!(got.get(&(60 + sx, 230 + sy)), Some(&group_colour(u, v)), "case {case}: {sx}, {sy}");
+            }
+        }
+        if case % 3 == 0 {
+            let (out, scpu) = run_asm_cpu(&sh.compile(&src).unwrap());
+            assert_eq!(out, "60 0\n");
+            assert_eq!(scpu.sprite_attr, cpu.sprite_attr, "case {case}: self-hosted");
+        }
+    }
+}
+
+#[test]
+fn composite_sprite_parts() {
+    let src = r#"
+sprite[0].position(100, 100)
+sprite[0].palette = 1
+sprite[0].show(4)
+sprite[1].attach(-16, 8, 1)
+sprite[2].attach(16, 8, 1)
+sprite[2].mirror_x = true
+sprite[2].palette = 2
+sprite[2].update()
+sprite[3].position(200, 40)
+sprite[3].show(5)
+-- groups: their whole rectangle counts, a part on its own does not
+sprite[10].compose(2, 3)
+sprite[10].position(50, 50)
+sprite[10].show(0)
+sprite[20].position(81, 97)
+sprite[20].show(0)
+print(sprite[10].overlaps(sprite[20]), sprite[20].overlaps(sprite[10]), sprite[11].overlaps(sprite[20]))
+sprite[10].rotate = true
+sprite[10].update()
+print(sprite[10].overlaps(sprite[20]))
+sprite[20].position(97, 81)
+print(sprite[10].overlaps(sprite[20]))
+sprite[10].hide()
+sprite[20].hide()
+print(sprite[1].x == 65520)
+sprite[126].compose(3, 3)
+print(sprite[127].cols, sprite[0].cols)
+"#;
+    let (out, cpu) = run_with("r_attach", src, |_| {}).unwrap();
+    assert_eq!(out, "true true false\nfalse\ntrue\ntrue\n0 1\n");
+    assert_eq!(cpu.sprite_attr[1], [0xF0, 8, 1, 0xC1, 0x41]);
+    assert_eq!(cpu.sprite_attr[2], [16, 8, 0x20 | 8 | 1, 0xC1, 0x41]);
+    let mut cpu = cpu;
+    let got = sprite_picture(&mut cpu);
+    assert_eq!(got.len(), 4 * 256);
+    assert_eq!(got[&(100, 100)], group_colour(0, 0).wrapping_add(16));
+    assert_eq!(got[&(84, 108)], group_colour(16, 0).wrapping_add(16));
+    assert_eq!(got[&(116, 108)], group_colour(31, 0).wrapping_add(48));
+    // back to ordinary sprites
+    let src = "sprite[0].compose(2, 1)\nsprite[0].show(4)\nsprite[1].compose(1, 1)\nsprite[1].position(7, 9)\nprint(sprite[1].cols)\n";
+    let (out, cpu) = run_with("r_detach", src, |_| {}).unwrap();
+    assert_eq!(out, "1\n");
+    assert_eq!(cpu.sprite_attr[1], [7, 9, 0, 0xC1, 0x20]);
+}
+
+/// The composite example: the saucer (sprites 0..5) and its moon follow
+/// sprite 0 to the right while P is held.
+#[test]
+fn example_composite_behaviour() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/composite.lz80n");
+    let src = std::fs::read_to_string(&path).unwrap();
+    let asm = crate::compile_with(&src, "t.nex", true, path.parent().unwrap()).unwrap();
+    let nex = crate::asm::assemble(&asm, path.parent().unwrap()).unwrap().nex.unwrap().1;
+    let mut cpu = load_nex(&nex).unwrap();
+    cpu.keys[5] &= !1; // P
+    while cpu.frame_count < 20 {
+        cpu.tick().unwrap();
+    }
+    let x = cpu.sprite_attr[0][0] as usize;
+    assert!(x > 140, "{x}");
+    let (mut left, mut right, mut top) = (512, 0, 512);
+    cpu.sprite_pixels(|px, py, _| {
+        left = left.min(px);
+        right = right.max(px);
+        top = top.min(py);
+    });
+    assert_eq!((left, right, top), (x, x + 52 + 13, 100 - 12 + 2));
 }

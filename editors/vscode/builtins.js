@@ -133,7 +133,7 @@ const ARRAYS = {
   memory: ['memory[address]', 'Read or write a byte of memory.', 19],
   nextreg: ['nextreg[reg]', 'Read or write a Next register.', 19],
   port: ['port[port]', 'Read or write an I/O port.', 19],
-  sprite: ['sprite[n]', 'Hardware sprite 0–127 (`Sprite` object): `x y pattern mirror_x scale visible`, `position(x, y)`, `show(pattern)`, `hide()`, `update()`, `overlaps(other)`.', 16],
+  sprite: ['sprite[n]', 'Hardware sprite 0–127 (`Sprite` object): `x y pattern mirror_x scale visible`, `position(x, y)`, `show(pattern)`, `hide()`, `update()`, `compose(cols, rows)`, `attach(dx, dy, pattern)`, `overlaps(other)`.', 16],
 };
 
 const TYPES = {

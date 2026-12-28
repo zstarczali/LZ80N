@@ -1278,6 +1278,7 @@ a `vsync()` után tölts.
 | `visible`, `mirror_x`, `mirror_y`, `rotate` | bool |
 | `scale` | 0–3 |
 | `id` | a sprite sorszáma (csak olvasható) |
+| `cols`, `rows` | méret mintákban, a `compose` állítja be (0: csatolt; csak olvasható) |
 
 | Metódus | Leírás |
 |---------|--------|
@@ -1286,6 +1287,43 @@ a `vsync()` után tölts.
 | `hide()` | elrejtés |
 | `update()` | az összes mező elküldése a hardvernek |
 | `overlaps(other)` → bool | a két sprite négyzete átfedi-e egymást |
+| `compose(cols, rows)` | egy nagy, `cols` × `rows` mintából álló sprite |
+| `attach(dx, dy, pattern)` | az előtte lévő sprite részévé teszi |
+
+**Nagy (összetett) sprite-ok.** A `sprite[n].compose(cols, rows)` egyetlen képpé
+fogja össze az `n`. sprite-ot és az utána következő `cols * rows - 1` darabot.
+Ettől kezdve elég a `sprite[n]`-t kezelni: a hardver vele együtt mozgatja,
+mutatja, rejti, tükrözi, forgatja és nagyítja a többit, így a nagy sprite mozgatása egyetlen
+`position` hívás.
+
+```lua
+asset sheet = "assets/saucer.png"      -- 48 x 64: két kép, egyenként 3 x 2 minta
+sprite_load(0, sheet)
+sprites_visible(true, false)
+sprite[0].compose(3, 2)                -- a 0..5. sprite, 48 x 32 pixel
+sprite[0].position(100, 80)            -- a teljes kép bal felső sarka
+sprite[0].show(0)                      -- a 0..5. minta
+sprite[0].show(6)                      -- a második kép: a 6..11. minta
+```
+
+* A minták soronként követik egymást, ahogy a `sprite_load` feldarabol egy olyan
+  PNG-t, amely éppen olyan széles, mint a nagy sprite.
+* Az `x`, `y` minden irányban a bal felső sarok, az `overlaps` pedig a teljes
+  téglalapot nézi. A palettaeltolás minden részre érvényes.
+* A legnagyobb hasznos méret 8 × 8, azaz mind a 64 minta. A következő szabad sprite az
+  `n + cols * rows`.
+* A `compose(1, 1)` bármelyik sprite-ot (egy részt is) újra önállóvá teszi. A nagy
+  sprite többi része csatolva marad: rejtsd el őket (`hide()`), vagy azokra is hívd meg.
+
+A `sprite[n].attach(dx, dy, pattern)` egyetlen részt tesz bárhová, például egy
+ágyút vagy árnyékot: a `dx`, `dy` −128 … 127 pixel a nagy sprite első darabjától
+mérve, a `pattern` pedig annak a mintájához adódik. A rész a legközelebbi előtte
+lévő, nem csatolt sprite-hoz tartozik, ezért közvetlenül utána következő sorszámot
+kapjon. Egy rész `position(dx, dy)`, `show(pattern)` és `hide()` hívása csak azt a részt
+változtatja; a `mirror_x`, `mirror_y`, `rotate` és `palette` (az `attach` nullázza őket)
+a nagy sprite-éhoz adódik. Az `overlaps` egy résszel `false`: az első sprite-ot kérdezd.
+Tükrözéskor és forgatáskor a csatolt részek a nagy sprite első mintája körül
+fordulnak el. Lásd: `examples/composite.lz80n`.
 
 ### 16.3 Ütközésvizsgálat
 
@@ -1860,6 +1898,7 @@ mintalejátszás és zeneimport → köztes reprezentáció és regiszteralloká
 | `samples.lz80n` | `.wav` minták a DAC-on, a háttérben |
 | `music.lz80n` | ProTracker 3 zene, hangerőmérők |
 | `sprites.lz80n` | hardveres sprite-ok, PNG erőforrások |
+| `composite.lz80n` | több sprite-ból álló nagy sprite (`compose`, `attach`) |
 | `benchmarks/benchmark.lz80n` | sebességmérés |
 
 ---

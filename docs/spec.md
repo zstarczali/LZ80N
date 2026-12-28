@@ -372,10 +372,17 @@ sprite[1].update()                    -- ... then upload them
 
 `Sprite` fields: `x`, `y` (word, hardware coordinates — the 256×192 area
 starts at 32,32), `pattern`, `palette` (offset 0–15), `visible`, `mirror_x`,
-`mirror_y`, `rotate`, `scale` (0–3: ×1, ×2, ×4, ×8), `id` (read-only).
+`mirror_y`, `rotate`, `scale` (0–3: ×1, ×2, ×4, ×8), `id`, `cols`, `rows` (read-only).
 Methods: `position(x, y)`, `show(pattern)`, `hide()`, `update()`,
 `overlaps(other)` → bool (the 16 << scale squares of two visible sprites
 overlap, from the shadow fields, no wrapping).
+`compose(cols, rows)`: this sprite is the anchor of a unified group (attr 4
+bit 5, set for every sprite that is not attached), the next `cols * rows - 1`
+are relative sprites with relative pattern and palette, 16 pixels apart.
+`update()` moves the anchor of a mirrored or rotated group, so `x`, `y` are its top
+left corner; `overlaps` uses `cols` / `rows`.
+`attach(dx, dy, pattern)`: a relative sprite (`cols` = 0, attr 4 = `$41`);
+`x`, `y` hold the signed 8-bit offsets.
 `sprite_collision()` → bool reads port `$303B` bit 0 (pixel-exact hardware
 flag, cleared by the read). The emulator computes it from the attributes
 at the time of the read, clipped to the display (or 320×256 over the

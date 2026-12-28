@@ -1264,6 +1264,7 @@ right after `vsync()`.
 | `visible`, `mirror_x`, `mirror_y`, `rotate` | bool |
 | `scale` | 0–3 |
 | `id` | the sprite's number (read only) |
+| `cols`, `rows` | size in patterns, set by `compose` (0: attached; read only) |
 
 | Method | Description |
 |--------|-------------|
@@ -1272,6 +1273,42 @@ right after `vsync()`.
 | `hide()` | hide it |
 | `update()` | send all fields to the hardware |
 | `overlaps(other)` → bool | do the two sprites' squares overlap? |
+| `compose(cols, rows)` | one big sprite of `cols` × `rows` patterns |
+| `attach(dx, dy, pattern)` | make it a part of the sprite before it |
+
+**Big sprites.** `sprite[n].compose(cols, rows)` joins sprite `n` and the
+`cols * rows - 1` sprites after it into one picture. From then on use only
+`sprite[n]`: the hardware moves, shows, hides, mirrors, rotates and scales the
+others with it, so moving a big sprite costs one `position`.
+
+```lua
+asset sheet = "assets/saucer.png"      -- 48 x 64: two pictures of 3 x 2 patterns
+sprite_load(0, sheet)
+sprites_visible(true, false)
+sprite[0].compose(3, 2)                -- sprites 0..5, 48 x 32 pixels
+sprite[0].position(100, 80)            -- the top left corner of the whole picture
+sprite[0].show(0)                      -- patterns 0..5
+sprite[0].show(6)                      -- the second picture: patterns 6..11
+```
+
+* The patterns follow each other row by row, as `sprite_load` cuts a PNG that
+  is just as wide as the big sprite.
+* `x`, `y` are the top left corner in every direction, and `overlaps` compares
+  the whole rectangle. The palette offset holds for every part.
+* The largest useful size is 8 × 8, all the 64 patterns. The next free sprite is
+  `n + cols * rows`.
+* `compose(1, 1)` makes any sprite, also a part, an ordinary one again. The
+  other parts of a big sprite stay attached: `hide()` them, or compose them too.
+
+`sprite[n].attach(dx, dy, pattern)` puts a single part anywhere, for example a
+gun or a shadow: `dx`, `dy` are −128 … 127 pixels from the first sprite
+of the big one, and `pattern` is added to that one's pattern. The part belongs to
+the nearest sprite before it that is not attached itself, so number the parts
+right after it. `position(dx, dy)`, `show(pattern)` and `hide()` of a part change
+only that part; `mirror_x`, `mirror_y`, `rotate` and `palette` (reset by `attach`)
+are added to those of the big sprite. `overlaps` with a part is `false`: ask the first sprite.
+When a big sprite is mirrored or rotated, its attached parts turn around its
+first pattern. See `examples/composite.lz80n`.
 
 ### 16.3 Collision detection
 
@@ -1835,6 +1872,7 @@ register allocation.
 | `samples.lz80n` | `.wav` samples on the DAC in the background |
 | `music.lz80n` | ProTracker 3 music, level meters |
 | `sprites.lz80n` | hardware sprites, PNG assets |
+| `composite.lz80n` | a big sprite made of several (`compose`, `attach`) |
 | `benchmarks/benchmark.lz80n` | speed measurement |
 
 ---
