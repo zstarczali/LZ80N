@@ -812,48 +812,92 @@ impl Cpu {
         }
         let (x0, y0, x1, y1) = if self.nextreg[0x15] & 2 != 0 { (0, 0, 320, 256) } else { (32, 32, 288, 224) };
         let mut seen = vec![false; 320 * 256];
-        for a in &self.sprite_attr {
-            if a[3] & 0x80 == 0 {
-                continue;
+        let mut hit = false;
+        self.sprite_pixels(|px, py, _| {
+            if (x0..x1).contains(&px) && (y0..y1).contains(&py) {
+                let cell = &mut seen[py * 320 + px];
+                hit |= *cell;
+                *cell = true;
             }
+        });
+        hit as u8
+    }
+
+    /// Every non-transparent pixel of the visible sprites, in sprite order:
+    /// x, y (0..511) and the colour with the palette offset. Relative
+    /// sprites (attribute 4, bits 7-6 = 01) follow the last anchor, as in
+    /// sprites.vhd of the core (8-bit patterns only).
+    pub fn sprite_pixels(&self, mut f: impl FnMut(usize, usize, u8)) {
+        #[derive(Clone, Copy, Default)]
+        struct Anchor { x: i32, y: i32, flags: u8, attr4: u8, pattern: u8, palette: u8, visible: bool }
+        let mut anchor = Anchor::default();
+        for a in &self.sprite_attr {
             let attr4 = if a[3] & 0x40 != 0 { a[4] } else { 0 };
-            let x = a[0] as usize | ((a[2] as usize & 1) << 8);
-            let y = a[1] as usize | ((attr4 as usize & 1) << 8);
-            let (xs, ys) = (1usize << ((attr4 >> 3) & 3), 1usize << ((attr4 >> 1) & 3));
-            let (mx, my, rot) = (a[2] & 8 != 0, a[2] & 4 != 0, a[2] & 2 != 0);
-            let pat = (a[3] & 63) as usize * 256;
-            for sy in 0..16 * ys {
-                let py = y + sy;
-                if py < y0 || py >= y1 {
-                    continue;
-                }
-                for sx in 0..16 * xs {
-                    let px = x + sx;
-                    if px < x0 || px >= x1 {
-                        continue;
+            let mut s = Anchor {
+                x: a[0] as i32 | ((a[2] as i32 & 1) << 8),
+                y: a[1] as i32 | ((attr4 as i32 & 1) << 8),
+                flags: a[2] & 14,
+                attr4,
+                pattern: a[3] & 63,
+                palette: a[2] >> 4,
+                visible: a[3] & 0x80 != 0,
+            };
+            if attr4 >> 6 == 1 {
+                let (mut dx, mut dy) = (a[0] as i8 as i32, a[1] as i8 as i32);
+                if anchor.attr4 & 0x20 != 0 {
+                    let (rot, mx, my) = (anchor.flags & 2 != 0, anchor.flags & 8 != 0, anchor.flags & 4 != 0);
+                    let mut own = a[2] & 14;
+                    if rot {
+                        (dx, dy) = (dy, dx);
+                        let r = (own >> 1) & 1;
+                        own = (((own >> 2) & 1) ^ r) << 3 | ((own >> 3) ^ r) << 2 | r << 1;
                     }
-                    let (mut u, mut v) = (sx / xs, sy / ys);
-                    if mx {
-                        u = 15 - u;
+                    if rot != mx {
+                        dx = -dx;
                     }
                     if my {
+                        dy = -dy;
+                    }
+                    dx <<= (anchor.attr4 >> 3) & 3;
+                    dy <<= (anchor.attr4 >> 1) & 3;
+                    s.flags = anchor.flags ^ own;
+                    s.attr4 = anchor.attr4;
+                }
+                s.x = anchor.x + dx;
+                s.y = anchor.y + dy;
+                if attr4 & 1 != 0 {
+                    s.pattern = (s.pattern + anchor.pattern) & 63;
+                }
+                if a[2] & 1 != 0 {
+                    s.palette = (s.palette + anchor.palette) & 15;
+                }
+                s.visible &= anchor.visible;
+            } else {
+                anchor = s;
+            }
+            if !s.visible {
+                continue;
+            }
+            let (xs, ys) = (1i32 << ((s.attr4 >> 3) & 3), 1i32 << ((s.attr4 >> 1) & 3));
+            for sy in 0..16 * ys {
+                for sx in 0..16 * xs {
+                    let (mut u, mut v) = ((sx / xs) as usize, (sy / ys) as usize);
+                    if s.flags & 8 != 0 {
+                        u = 15 - u;
+                    }
+                    if s.flags & 4 != 0 {
                         v = 15 - v;
                     }
-                    if rot {
+                    if s.flags & 2 != 0 {
                         (u, v) = (v, 15 - u);
                     }
-                    if self.patterns[pat + v * 16 + u] == 0xE3 {
-                        continue;
+                    let c = self.patterns[s.pattern as usize * 256 + v * 16 + u];
+                    if c != 0xE3 {
+                        f(((s.x + sx) & 511) as usize, ((s.y + sy) & 511) as usize, c.wrapping_add(s.palette << 4));
                     }
-                    let cell = &mut seen[py * 320 + px];
-                    if *cell {
-                        return 1;
-                    }
-                    *cell = true;
                 }
             }
         }
-        0
     }
 
     /// Execute one instruction (or idle while halted), advance the raster

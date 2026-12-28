@@ -27,6 +27,7 @@ The sprite number `n`, 0 to 127: an object with fields and methods.
 | `scale` | 0 to 3: 1, 2, 4 or 8 times as big |
 | `palette` | added to the colours, 0 to 15 |
 | `id` | its number; read only |
+| `cols`, `rows` | its size in patterns, set by `compose`; read only |
 
 | Method | Meaning |
 |--------|---------|
@@ -35,6 +36,8 @@ The sprite number `n`, 0 to 127: an object with fields and methods.
 | `hide()` | hide it |
 | `update()` | send the fields that were changed |
 | `overlaps(other)` | is it over another sprite? |
+| `compose(cols, rows)` | a big sprite of several |
+| `attach(dx, dy, p)` | a part of the sprite before it |
 
 ```lua
 asset sheet = "assets/sprites.png"
@@ -76,6 +79,43 @@ sprite[0].hide()
 
 See also: `sprite`, `overlaps`
 
+### `compose(cols, rows)`
+
+Makes one big sprite: this one and the next `cols * rows - 1` sprites. Then use only the first: the others go with it.
+
+```lua
+sprites_visible(true, false)
+sprite[0].compose(3, 2)             -- sprites 0 to 5: 48 x 32 pixels
+sprite[0].position(100, 80)         -- the corner of the whole picture
+sprite[0].show(0)                   -- patterns 0 to 5
+sprite[0].mirror_x = true
+sprite[0].update()                  -- all of it is mirrored
+print(sprite[0].cols, sprite[0].rows)    --> 3 2
+```
+
+* The patterns follow each other row by row, as in a PNG just as wide as the big sprite. `show(6)` shows the next picture of 6 patterns.
+* `scale`, `rotate`, `palette`, `hide` and `overlaps` work on the whole too.
+* `compose(1, 1)` makes an ordinary sprite again.
+
+See also: `attach`, `sprite`
+
+### `attach(dx, dy, pattern)`
+
+Makes the sprite a part of the one before it, at any place: `dx`, `dy` are -128 to 127 pixels from it.
+
+```lua
+sprites_visible(true, false)
+sprite[0].position(100, 80)
+sprite[0].show(0)
+sprite[1].attach(0, -16, 1)         -- on top of sprite 0
+sprite[0].position(120, 80)         -- both move
+```
+
+* The pattern is added to the pattern of the first sprite.
+* It belongs to the nearest sprite before it that is not attached itself: number the parts right after it.
+
+See also: `compose`
+
 ### `overlaps(other) -> bool`
 
 `sprite[a].overlaps(sprite[b])`: do the squares of the two sprites touch? Transparent pixels count too.
@@ -90,7 +130,7 @@ sprite[1].position(140, 100)
 print(sprite[0].overlaps(sprite[1]))    --> false
 ```
 
-* The square is 16 pixels wide, or 32, 64, 128 with `scale`. A hidden sprite touches nothing.
+* The square is 16 pixels wide, or 32, 64, 128 with `scale`; of a big sprite (`compose`) the whole counts. A hidden sprite touches nothing.
 * For a smaller area compare the coordinates yourself: see the collision in the recipes.
 
 See also: `sprite_collision`, `sprite`

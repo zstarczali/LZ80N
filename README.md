@@ -31,7 +31,7 @@
   <a href="docs/manual-en.md"><img alt="manual: English" src="https://img.shields.io/badge/manual-English-0a7bbb"></a>
   <a href="docs/manual-hu.md"><img alt="kézikönyv: Magyar" src="https://img.shields.io/badge/k%C3%A9zik%C3%B6nyv-Magyar-0a7bbb"></a>
   <a href="docs/spec.md"><img alt="spec: 1.0" src="https://img.shields.io/badge/spec-1.0-0a7bbb"></a>
-  <a href="examples/"><img alt="examples: 27 programs" src="https://img.shields.io/badge/examples-27%20programs-2ea44f"></a>
+  <a href="examples/"><img alt="examples: 28 programs" src="https://img.shields.io/badge/examples-28%20programs-2ea44f"></a>
   <a href="benchmarks/"><img alt="benchmark: LZ80N vs NextBASIC" src="https://img.shields.io/badge/benchmark-LZ80N%20vs%20NextBASIC-2ea44f"></a>
 </p>
 
@@ -114,6 +114,7 @@ Examples:
 | `sound.lz80n` | 3 × AY: background music (`play_loop`), `beep` piano, laser and noise effects |
 | `samples.lz80n` | `.wav` samples played on the DAC by the zxnDMA |
 | `music.lz80n` | a ProTracker 3 (`.pt3`) module with level meters |
+| `composite.lz80n` | a big sprite of 3 x 2 patterns moving, mirrored and scaled as one, an attached part |
 | `sprites.lz80n` | hardware sprites, PNG `asset` conversion, a class driving sprites |
 
 `EXAMPLE=sprites FRAMES=120 cargo test render_example -- --ignored` renders

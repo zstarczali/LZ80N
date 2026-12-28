@@ -4,6 +4,7 @@
 
 * Follows LZ80N 2.1.0: `layer2_clip`, `JOY_FIRE2` and the optional argument of `kempston` in the highlighting, the
   hover help and the completion.
+* The members `compose`, `attach`, `cols` and `rows` of `sprite[n]`.
 
 ## 2.0.0
 
