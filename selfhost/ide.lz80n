@@ -158,7 +158,11 @@ function screen_init()
     end
     nextreg[0x4A] = 0x00
     row_clear(C_TEXT)
-    for r = 0, 31 do put_row(byte(r)) end
+    -- after a compile: the screen as it was, until it is drawn again
+    if nextreg[0x7F] ~= 0x4C then
+        for r = 0, 31 do put_row(byte(r)) end
+    end
+    nextreg[0x7F] = 0xFF
 end
 
 -- ---------------------------------------------------------------- the text
@@ -1154,7 +1158,7 @@ function item_text(byte it) -> string
         return "Match case: off"
     end
     if it == 30 then return "Indent        EXT T" end
-    if it == 31 then return "Unindent  EXT CAPS+T" end
+    if it == 31 then return "Unindent      EXT CAPS+T" end
     if it == 32 then return "Comment       EXT -" end
     if it == 33 then return "Definition    EXT D" end
     if it == 34 then return "Functions...  EXT U" end
@@ -4155,6 +4159,8 @@ function save_screen()
     if h == FILE_ERROR then return end
     file_write(h, addr(fbuf), 5)
     file_close(h)
+    -- the next program takes over the screen (the runtime: rt_text_init)
+    nextreg[0x7F] = 0x4C
 end
 
 -- after a compile: the mouse arrow where the stages left it

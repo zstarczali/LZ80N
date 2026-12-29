@@ -16,6 +16,8 @@ language's; the splash screen and Help -> About show both.
 * Search -> File in line (EXTEND, then CAPS+O): opens the file that the line names. An
   included source opens in a tab, a picture or a sprite sheet is shown, a
   sound is played.
+* Fixed: the screen flickered during a compile. The stages of the compiler and the
+  IDE hand the screen over now instead of drawing it again.
 
 ## 2.1.0 — 2026-12-28
 

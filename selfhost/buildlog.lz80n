@@ -135,9 +135,13 @@ function log_ide_screen() -> bool
         nextreg[0x41] = ide_pal[k]
         k += 1
     end
+    log_status()
+    return true
+end
+
+function log_status()
     lfill(31, 0, 80, ' ', LA_STATUS)
     ltext(31, 1, "Compiling...  the IDE comes back when it is done", LA_STATUS)
-    return true
 end
 
 -- The IDE's mouse arrow (sprite 0) moves during the compile too: the frame
@@ -242,12 +246,24 @@ function log_backdrop()
         p += 2
         k += 1
     end
-    lfill(31, 0, 80, ' ', LA_STATUS)
-    ltext(31, 1, "Compiling...  the IDE comes back when it is done", LA_STATUS)
+    log_status()
 end
 
 -- the screen: 80x32 text mode, the small font, the IDE's look, the window
+-- (log_kept: the program before left its screen as it was, see log_exec: the
+-- IDE's, or a stage's with the window)
+bool log_kept = false
+bool log_first = false      -- the first stage
+bool log_run = false        -- log_exec starts the compiled program
+
 function log_screen()
+    log_kept = nextreg[0x7F] == 0x4C
+    nextreg[0x7F] = 0xFF
+    log_row = 0
+    if log_kept and not log_first then
+        log_mouse()
+        return
+    end
     nextreg[0x6B] = 0xC9
     nextreg[0x6F] = 0x34
     nextreg[0x43] = 0x30
@@ -257,6 +273,7 @@ function log_screen()
         nextreg[0x41] = log_pal[k]
         k += 1
     end
+    if not log_kept then
     asm
         ld hl,rt_font
         ld de,$7400+32*8
@@ -274,8 +291,14 @@ function log_screen()
         or c
         jr nz,.c
     end
+    end
     log_read_name()
-    if not log_ide_screen() then log_backdrop() end
+    if log_kept then
+        log_mouse()
+        log_status()
+    elseif not log_ide_screen() then
+        log_backdrop()
+    end
     -- the window: a title row, the log rows, a bottom row
     byte r = LB_Y
     while r < LB_Y + LB_ROWS + 2 do
@@ -379,6 +402,7 @@ end
 function log_start(bool fresh)
     log_t0 = frames()
     log_len = 0
+    log_first = fresh
     log_screen()
     if fresh then
         if file_exists("build.log") then file_delete("build.log") end
@@ -393,12 +417,17 @@ function log_start(bool fresh)
     end
     file_close(h)
     log_len = 0
+    -- what the stage before wrote below that (log_note)
+    if log_row < LB_ROWS then lfill(LB_Y + 1 + log_row, LB_X, LB_W, ' ', LA_BOX) end
 end
 
 -- start the next program (nexload); a message when it cannot
 function log_exec(string nex)
     log_mouse_save()
+    -- (the next stage and the IDE keep the screen, the compiled program not)
+    if not log_run then nextreg[0x7F] = 0x4C end
     if not file_exec("nexload " .. nex) then
+        nextreg[0x7F] = 0xFF
         log_s("cannot start ")
         log_s(nex)
         log_s(", error ")
