@@ -9,7 +9,7 @@ on the Next or in an emulator. There is no interpreter, no virtual machine and
 no garbage collector: what you write becomes Z80N instructions.
 
 This manual describes the language and its libraries as implemented in
-version 2.1.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 2.2.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 Special thanks to **Oscar Braindead** for the idea of mirrored pictures and of drawing them with the zxnDDMA.
@@ -70,11 +70,18 @@ lz80nc game.lz80n -S                   # stop after the assembly (.asm)
 lz80nc game.lz80n -O0                  # no peephole optimisation
 lz80nc game.lz80n --bank-all           # every function in its own code page (22.5)
 lz80nc game.lz80n --sjasmplus C:\tools\sjasmplus.exe
+lz80nc game.lz80n --check              # only report the errors, write no file
+lz80nc game.lz80n -O0 --debug          # also game.dbg.json, for debuggers
 lz80nc --export-selfhost D:\lz80n      # the compiler and the IDE for the Next (25)
 ```
 
 Errors are reported as `file:line:column: error: message`. The compiler
-reports as many errors as it can find in one run.
+reports as many errors as it can find in one run. A mistake in an `asm` block
+is reported at its line too, in an included file as well.
+
+`--debug` writes the addresses of the statements, functions and variables into
+`game.dbg.json`, for a debugger that shows the source. The program does not
+change. The format is in [`debug.md`](debug.md).
 
 ### 1.3 Running
 
@@ -1908,7 +1915,8 @@ highlighting, line numbers, a scroll bar, a status line, the Kempston mouse
 with a pointer (click, drag to select, double click a word, click a line
 number for the whole line or a tab for its file, the right button opens a
 menu, the wheel scrolls, the scroll bar pages and drags). It starts with a
-splash screen (Help -> About shows it again). The Next keyboard's own
+splash screen (Help -> About shows it again). It shows two versions: the
+IDE has one of its own, whatever the version of the language is. The Next keyboard's own
 cursor, DELETE, EDIT, BREAK and EXTEND keys work too.
 
 | Keys | |
@@ -1930,6 +1938,7 @@ cursor, DELETE, EDIT, BREAK and EXTEND keys work too.
 | EXTEND, then 9 / 0 | set or clear a bookmark / the next bookmark |
 | EXTEND, then B / R | compile / compile and run |
 | EXTEND, then L / H | the build output / the manual at the word under the cursor |
+| EXTEND, then CAPS + P M E F O | save the project, main program, export, find in all files, open the file in the line |
 
 **Files.** Up to four files are open; their tabs are on the right of the
 menu bar (the open one highlighted, `*` after a file with changes, the
@@ -1982,6 +1991,32 @@ messages (and the time of each stage), and the mouse arrow still moves; the IDE 
 them again afterwards (Build -> Build output, EXTEND L). An error is in red
 and puts the cursor on its line (in an included file it opens that file in
 a tab). **Compile & run** starts the program when it compiled.
+
+**Projects.** A project keeps together what belongs to a program: its main
+program, the open files and the line of each. File -> Save project (EXTEND, then CAPS+P)
+asks for a name the first time and writes `name.prj`; open that file as any
+other (File -> Open, Recent files) and everything is back as it was. While a
+project is open the status line shows its name, and Compile and Run always
+take the main program, whichever file you are in. Build -> Main program
+(EXTEND, then CAPS+M) makes the open file the main program. File -> Close project saves
+the files, writes the project and closes them. The project file is text, with
+paths that begin at its own folder, so the folder can be moved or copied.
+
+**The finished program.** Build -> Export (EXTEND, then CAPS+E) compiles the program and
+puts it under its own name into the folder `export` beside its source
+(`game/main.lz80n` gives `game/export/main.nex`), with a copy of the folder
+`data` beside the source when there is one: keep the files there that the
+program opens while it runs. Pictures and sounds declared with `asset` are in
+the program already.
+
+**Find in all files.** Search -> In all files (EXTEND, then CAPS+F) looks for a text in
+the main program, in every file it includes and in the open files, and lists
+the lines (at most 255); ENTER goes to one. Files with changes are searched as
+they are on the screen.
+
+**What a line names.** Search -> File in line (EXTEND, then CAPS+O) opens the file whose
+name is in quotes in the cursor's line: an included source opens in a tab, a
+`.png` picture or a `.spr` sheet is shown, a `.wav` or `.pt3` is played; after it a key brings the IDE back.
 
 **Edit -> Format code** (EXTEND I) indents every line by its blocks, 4
 spaces a level: `function`, `if`, `while` / `for` ... `do`, `struct`,

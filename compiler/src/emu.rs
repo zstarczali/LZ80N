@@ -147,6 +147,8 @@ struct Dma {
 /// F_FSTAT and F_UNLINK on in-memory files.
 #[derive(Debug, Default, Clone)]
 pub struct EsxFs {
+    /// Folders made with F_MKDIR.
+    pub made: std::collections::BTreeSet<String>,
     pub files: std::collections::HashMap<String, Vec<u8>>,
     /// open files: handle - 1 -> (name, position, writable)
     handles: Vec<Option<(String, usize, bool)>>,
@@ -1008,6 +1010,13 @@ impl Cpu {
                 0x9B => {
                     let i = handle(&fs, self.a)?;
                     fs.handles[i] = None;
+                }
+                0xAA => {
+                    // F_MKDIR: IX = path (the folder above it must exist)
+                    let path = name_at(self, self.ix);
+                    if !fs.made.insert(path) {
+                        return Err(ESX_EEXIST);
+                    }
                 }
                 0xA3 => {
                     // F_OPENDIR: IX = path; A = handle. The entries: the files

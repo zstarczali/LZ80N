@@ -158,7 +158,11 @@ function screen_init()
     end
     nextreg[0x4A] = 0x00
     row_clear(C_TEXT)
-    for r = 0, 31 do put_row(byte(r)) end
+    -- after a compile: the screen as it was, until it is drawn again
+    if nextreg[0x7F] ~= 0x4C then
+        for r = 0, 31 do put_row(byte(r)) end
+    end
+    nextreg[0x7F] = 0xFF
 end
 
 -- ---------------------------------------------------------------- the text
@@ -1111,6 +1115,8 @@ function draw_status()
         elseif message ~= "" then
             byte mc = msg_colour
             row_text(34, message, mc)
+        elseif prj ~= "" then
+            row_text(34, "Project " .. prj, C_STATUS)
         end
     end
     put_row(STATUS_ROW)
@@ -1152,20 +1158,26 @@ function item_text(byte it) -> string
         return "Match case: off"
     end
     if it == 30 then return "Indent        EXT T" end
-    if it == 31 then return "Unindent  EXT CAPS+T" end
+    if it == 31 then return "Unindent      EXT CAPS+T" end
     if it == 32 then return "Comment       EXT -" end
     if it == 33 then return "Definition    EXT D" end
     if it == 34 then return "Functions...  EXT U" end
     if it == 35 then return "Bookmark      EXT 9" end
     if it == 36 then return "Next bookmark EXT 0" end
+    if it == 39 then return "Save project  EXT CAPS+P" end
+    if it == 40 then return "Close project" end
+    if it == 41 then return "Main program  EXT CAPS+M" end
+    if it == 42 then return "Export        EXT CAPS+E" end
+    if it == 43 then return "In all files  EXT CAPS+F" end
+    if it == 44 then return "File in line  EXT CAPS+O" end
     return ""
 end
 -- the items of the menus in order (File, Edit, Search, Build, Help)
-byte menu_order[36] = {0, 1, 23, 2, 3, 26, 24, 25, 21, 22, 4, 5, 6, 7, 8, 9, 30, 31, 32, 20, 10, 11, 27, 28, 29, 12, 33, 34, 35, 36, 13, 14, 18, 15, 19, 16}
-byte menu_first[6] = {0, 8, 20, 30, 33, 36}
+byte menu_order[42] = {0, 1, 23, 2, 3, 26, 24, 25, 39, 40, 21, 22, 4, 5, 6, 7, 8, 9, 30, 31, 32, 20, 10, 11, 27, 28, 29, 12, 33, 34, 35, 36, 43, 44, 13, 14, 18, 41, 42, 15, 19, 16}
+byte menu_first[6] = {0, 10, 22, 34, 39, 42}
 byte popup_items[8] = {21, 4, 5, 6, 7, 10, 33, 13}
 const NPOPUP = 8
-const BOXW = 22
+const BOXW = 26
 bool menu_open = false
 bool popup = false
 byte menu_cur = 0
@@ -1302,6 +1314,7 @@ function help_line(byte i) -> string
     if i == 16 then return "  H the manual at the word under the cursor" end
     if i == 17 then return "  cursor left / right: start / end of the line" end
     if i == 18 then return "  cursor up / down: start / end of the text" end
+    if i == 19 then return "  CAPS+  P project  M main  E export  F find in all  O open" end
     if i == 20 then return "Mouse: click to move the cursor, drag to select, double" end
     if i == 21 then return "click a word, a line number for the line, a tab for its" end
     if i == 22 then return "file; the right button: a menu; the wheel scrolls." end
@@ -1730,8 +1743,9 @@ function finish_key(word c, bool caps) -> word
     if c == 0 or not extend then return c end
     extend = false
     redraw_line = true
-    if caps and (c == 't' or c == 'T') then return K_EXT + 'T' end
     if c >= 'A' and c <= 'Z' then c += 32 end
+    -- with CAPS: unindent, and the project's keys
+    if caps and (c == 't' or c == 'p' or c == 'm' or c == 'e' or c == 'f' or c == 'o') then c -= 32 end
     return K_EXT + c
 end
 
@@ -3457,7 +3471,7 @@ function buf_close()
     cur_line = 0xFFFF
     text_free()
     b_used[cb] = false
-    if main_name == fname then main_name = "" end
+    if main_name == fname and prj == "" then main_name = "" end
     byte b = cb
     byte i = 0
     while i < NBUF do
@@ -3495,6 +3509,10 @@ end
 -- when it is new and empty); with 4 open, it replaces the open one (which
 -- may ask about its changes first: false then)
 function open_file(string name) -> bool
+    if ends_with(name, ".prj") then
+        prj_open(name)
+        return prj == name
+    end
     byte b = buf_find(name)
     if b ~= 255 then
         buf_switch(b)
@@ -3789,7 +3807,7 @@ end
 -- ---------------------------------------------------------------- prompts
 
 -- 0 none, 1 open, 2 save as, 3 find, 4 go to line, 5 find in the manual,
--- 6 replace (the text), 7 replace with
+-- 6 replace (the text), 7 replace with, 8 the project, 9 find in all files
 byte prompt_kind = 0
 string prompt_label = ""
 string prompt_text = ""
@@ -3855,6 +3873,10 @@ function prompt_done(byte kind, string t)
     elseif kind == 5 then
         hv_find = t
         hv_find_next()
+    elseif kind == 8 then
+        prj_named(t)
+    elseif kind == 9 then
+        find_all(t)
     elseif kind == 4 then
         sword n = val(t)
         if n < 1 then n = 1 end
@@ -4043,6 +4065,7 @@ function cmd_save()
     end
     if save_buffer(cb) then
         set_msg("saved " .. fname, C_STATUS)
+        prj_write()
         redraw_all = true
     end
 end
@@ -4063,9 +4086,12 @@ function cmd_compile(bool run)
     if not save_all() then return end
     -- the program: the main file when this file is one of its includes,
     -- else this file
-    if main_name == "" or main_name == fname or not file_exists(main_name) or not inc_walk(main_name, fname, 1) then
+    -- (a project: always its main program)
+    bool fixed_ = prj ~= "" and main_name ~= "" and file_exists(main_name)
+    if not fixed_ and (main_name == "" or main_name == fname or not file_exists(main_name) or not inc_walk(main_name, fname, 1)) then
         main_name = fname
     end
+    if not prj_write() then return end
     if main_name == fname then
         if fname ~= "in.lz80n" then
             if not save_file("in.lz80n") then return end
@@ -4073,6 +4099,11 @@ function cmd_compile(bool run)
     elseif not copy_file(main_name, "in.lz80n") then
         return
     end
+    start_compile(main_name, run)
+end
+
+-- in.lz80n is there: start the compiler; the program is called nm
+function start_compile(string nm_, bool run)
     for k = 0, 3 do
         string e = "codegen.err"
         if k == 1 then e = "asm.err" end
@@ -4084,7 +4115,7 @@ function cmd_compile(bool run)
     -- ide.on: the program's name (the lexer starts the build log with it)
     byte ih = file_open("ide.on", FILE_WRITE)
     if ih ~= FILE_ERROR then
-        string nm = main_name .. chr(10)
+        string nm = nm_ .. chr(10)
         file_write(ih, addr(nm) + 1, len(nm))
         file_close(ih)
     end
@@ -4128,6 +4159,8 @@ function save_screen()
     if h == FILE_ERROR then return end
     file_write(h, addr(fbuf), 5)
     file_close(h)
+    -- the next program takes over the screen (the runtime: rt_text_init)
+    nextreg[0x7F] = 0x4C
 end
 
 -- after a compile: the mouse arrow where the stages left it
@@ -4480,6 +4513,18 @@ function run_item(byte it)
         bm_toggle()
     elseif it == 36 then
         bm_next()
+    elseif it == 39 then
+        prj_save_cmd()
+    elseif it == 40 then
+        prj_close_cmd()
+    elseif it == 41 then
+        prj_main_cmd()
+    elseif it == 42 then
+        export_cmd()
+    elseif it == 43 then
+        prompt(9, "Find in all files:", find_text)
+    elseif it == 44 then
+        line_open_cmd()
     end
 end
 
@@ -4563,6 +4608,16 @@ function ext_command(word c)
     end
     if c == 'T' then
         indent_cmd(false)
+    elseif c == 'P' then
+        prj_save_cmd()
+    elseif c == 'M' then
+        prj_main_cmd()
+    elseif c == 'E' then
+        export_cmd()
+    elseif c == 'F' then
+        prompt(9, "Find in all files:", find_text)
+    elseif c == 'O' then
+        line_open_cmd()
     elseif c >= '1' and c <= '4' then
         buf_switch(byte(c - '1'))
     elseif c == 'l' then
@@ -4741,6 +4796,7 @@ function save_session(bool compiling)
         end
         b += 1
     end
+    if prj ~= "" then for_text(prj) end
     if fpos > 0 then file_write(fh, addr(fbuf), fpos) end
     file_close(fh)
     -- the new files with text (ide.t + their place in the list)
@@ -4789,8 +4845,14 @@ function check_result()
     elseif file_exists("asm.err") then
         e = "asm.err"
     end
+    bool export = file_exists("ide.exp")
+    if export then file_delete("ide.exp") end
     if e == "" then
-        if file_exists("out.nex") then
+        if viewing then
+            set_msg("", C_STATUS)
+        elseif export and file_exists(out_name()) then
+            export_now()
+        elseif file_exists("out.nex") then
             set_msg("compiled: out.nex", C_STATUS)
         else
             set_msg("the compiler did not finish", C_ERR)
@@ -4801,6 +4863,10 @@ function check_result()
     if sh == FILE_ERROR then return end
     read_ln()
     file_close(sh)
+    if viewing then
+        set_msg("cannot show it: " .. sline, C_ERR)
+        return
+    end
     if e == "codegen.err" then
         -- `error LINE:COL message`, or `error FILE:LINE:COL message` in an
         -- included file: that file is opened (the main file stays)
@@ -4891,6 +4957,7 @@ function load_session()
             if read_ln() then b_left[b] = byte(num_at(sline, 0)) end
             b += 1
         end
+        if read_ln() then prj = sline end
         file_close(sh)
         b = 0
         while b < n do
@@ -4903,12 +4970,40 @@ function load_session()
         buf_switch(cur_)
     end
     if compiled then
+        viewing = file_exists("ide.view")
+        if viewing then file_delete("ide.view") end
         check_result()
         save_session(false)
-        show_output()
+        if not viewing then show_output() end
     end
     redraw_all = true
 end
+
+-- ---------------------------------------------------------------- projects
+
+const OUT_END = ".nex"
+
+-- the program as the compiler wrote it
+function out_name() -> string
+    return "out.nex"
+end
+
+function make_dir(string path)
+    file_cname(path)
+    file_fn = 0xAA                      -- F_MKDIR
+    file_a = '*'
+    file_sys()
+end
+
+-- the end of the program that shows a file: a key, then back to the IDE
+function view_end()
+    for_text("while an" .. "y_key() do vsync() end")
+    for_text("while not an" .. "y_key() do vsync() end")
+    for_text("while an" .. "y_key() do vsync() end")
+    for_text("file_exec(\"nexload ide.nex\")")
+end
+
+include "project.lz80n"
 
 -- ---------------------------------------------------------------- the file browser
 -- File -> Open: the folders and the program files of a folder; ENTER (or a
@@ -4927,7 +5022,7 @@ far byte br_attr[255]       -- $10: a folder; 1: "type a name"
 far word br_size[255]       -- the size (65535: 64K or more); the line (functions)
 far byte br_order[255]      -- the entries sorted: folders first, then names
 far byte br_key[255]        -- the letter a key jumps to
-byte br_mode = 0            -- 0 files, 1 recent files, 2 functions
+byte br_mode = 0            -- 0 files, 1 recent files, 2 functions, 3 found in all files
 byte br_n = 0
 byte br_first = 0           -- the first entry shown
 byte br_cur = 0             -- the selected entry
@@ -4974,6 +5069,7 @@ function br_wanted(byte i) -> bool
     byte n = len(t)
     if n > 6 and sub(t, n - 6, 6) == ".lz80n" then return true end
     if n > 4 and (sub(t, n - 4, 4) == ".asm" or sub(t, n - 4, 4) == ".txt" or sub(t, n - 4, 4) == ".log" or sub(t, n - 4, 4) == ".bas") then return true end
+    if n > 4 and sub(t, n - 4, 4) == ".prj" then return true end
     if n > 3 and sub(t, n - 3, 3) == ".md" then return true end
     return false
 end
@@ -5140,7 +5236,7 @@ function br_entry_row(byte k)
     if br_mode ~= 0 then
         if br_mode == 2 and len(t) > 42 then t = sub(t, 0, 41) .. "~" end
         row_text(BR_X + 2, t, colour)
-        if br_mode == 2 then row_num(BR_X + BR_W - 7, 5, br_size[i], colour) end
+        if br_mode >= 2 then row_num(BR_X + BR_W - 7, 5, br_size[i], colour) end
         return
     end
     if br_attr[i] & 0x10 ~= 0 then t = t .. "/" end
@@ -5169,6 +5265,9 @@ function draw_browser()
             if r == BR_Y then
                 if br_mode == 1 then
                     row_text(BR_X + 1, "Recent files", C_BOX)
+                elseif br_mode == 3 then
+                    row_text(BR_X + 1, "Found: " .. sub(find_text, 0, 34), C_BOX)
+                    row_text(BR_X + BR_W - 7, "line", C_BOX)
                 elseif br_mode == 2 then
                     row_text(BR_X + 1, "Functions", C_BOX)
                     row_text(BR_X + BR_W - 7, "line", C_BOX)
@@ -5177,7 +5276,7 @@ function draw_browser()
                     if d == "" then d = "./" end
                     row_text(BR_X + 1, "Open: " .. d, C_BOX)
                 end
-            elseif br_mode == 2 then
+            elseif br_mode >= 2 then
                 row_text(BR_X + 1, "ENTER go to it  BREAK cancel  a letter: jump", C_BOX)
             else
                 row_text(BR_X + 1, "ENTER open  BREAK cancel  a letter: jump", C_BOX)
@@ -5212,6 +5311,11 @@ function br_enter()
         close_browser()
         open_file(br_name(i))
         redraw_all = true
+        return
+    end
+    if br_mode == 3 then
+        close_browser()
+        fif_enter(i)
         return
     end
     if br_mode == 2 then
@@ -5806,6 +5910,9 @@ function row_centre(string t, byte colour)
     row_text(40 - len(t) / 2, t, colour)
 end
 
+-- the IDE has a version of its own, whatever the version of the language is
+const IDE_VERSION = "2.0.0"
+
 -- the version of the compiler (version.txt next to the .nex files)
 function version_text() -> string
     if not file_exists("lib/version.txt") then return "" end
@@ -5820,7 +5927,8 @@ end
 -- about 4 seconds
 function splash(bool start)
     string v = version_text()
-    if v ~= "" then v = "v" .. v .. " - " end
+    if v ~= "" then v = " - LZ80N " .. v end
+    v = "IDE " .. IDE_VERSION .. v
     redraw_all = true
     redraw()
     -- a box of rows 7..24, columns 18..61, over the editor
@@ -5848,7 +5956,8 @@ function splash(bool start)
             end
         end
         if r == 18 then row_centre("The LZ80N compiler and editor on the Next", C_SPLASH) end
-        if r == 20 then row_centre(v .. "github.com/zstarczali/LZ80N", C_SPLDIM) end
+        if r == 19 then row_centre(v, C_SPLDIM) end
+        if r == 20 then row_centre("github.com/zstarczali/LZ80N", C_SPLDIM) end
         if r == 21 then row_centre("Zsolt Tarczali", C_SPLDIM) end
         if r == 23 then row_centre("Press a key or click", C_SPLDIM) end
         put_row(r)
@@ -5896,7 +6005,7 @@ text_reset()
 b_used[0] = true
 new_text()
 rec_load()
-bool from_compile = file_exists("ide.on")
+bool from_compile = file_exists("ide.on") or file_exists("ide.view")
 load_session()
 if file_exists("ide.on") then file_delete("ide.on") end
 if file_exists("ide.scr") then file_delete("ide.scr") end

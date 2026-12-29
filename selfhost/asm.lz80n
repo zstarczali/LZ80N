@@ -3212,6 +3212,7 @@ else
     -- run the result when run.on exists
     if nex_nlen > 0 and file_exists("run.on") then
         if file_exists("ide.on") then file_delete("ide.on") end
+        log_run = true
         log_exec(name)
     elseif file_exists("ide.on") then
         log_exec("ide.nex")

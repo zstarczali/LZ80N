@@ -995,6 +995,18 @@ TEXT_MAP   equ $6000
 TEXT_TILES equ $6C00
 
 rt_text_init:
+    ld bc,$243B             ; NextReg $7F (the user register) = $4C: the
+    ld a,$7F                ; program before this one (the IDE, a stage of the
+    out (c),a               ; compiler) leaves its screen to this one
+    inc b
+    in a,(c)
+    cp $4C
+    jr nz,.new
+    nextreg $15,%00001011   ; its sprite (the mouse arrow) stays, too
+    ld a,7*2
+    ld (rt_attr),a
+    ret
+.new:
     nextreg $6B,%10001001   ; tilemap on, 40x32, attributes, text mode, over ULA
     nextreg $6C,0
     nextreg $6E,high(TEXT_MAP) & $3F

@@ -1,5 +1,39 @@
 # Changelog
 
+## 2.2.0 — 2026-12-29
+
+**New in the compiler**
+
+* `lz80nc game.lz80n --debug` also writes `game.dbg.json` for debuggers and IDEs:
+  the address of every statement, function and variable, the types, the
+  constants and the calls. The program stays byte for byte the same. The
+  format is in `docs/debug.md`.
+* A mistake in an `asm` block (unknown instruction, undefined symbol) is
+  reported at its line and column in the source, in an included file too, and
+  not at a line of the assembly.
+* `--check` compiles and assembles without writing a file, for editors.
+
+**Fixed**
+
+* `--bank-all` with more functions than free pages: functions share a page now.
+
+**IDE 2.0.0.** The IDE has a version of its own from now on, independent of the
+language's; the splash screen and Help -> About show both.
+
+* Projects: File -> Save project (EXTEND, then CAPS+P) keeps the main program, the
+  open files and their lines in `name.prj`; open it as any other file. With a
+  project open the main program is what is compiled. Build -> Main program
+  (EXTEND, then CAPS+M) chooses it, File -> Close project closes them all.
+* Build -> Export (EXTEND, then CAPS+E): the finished program under its own name in the
+  folder `export`, with the files of the folder `data` beside the source.
+* Search -> In all files (EXTEND, then CAPS+F): a text in the main program, all it
+  includes and the open files, as a list to choose from.
+* Search -> File in line (EXTEND, then CAPS+O): opens the file that the line names. An
+  included source opens in a tab, a picture or a sprite sheet is shown, a
+  sound is played.
+* Fixed: the screen flickered during a compile. The stages of the compiler and the
+  IDE hand the screen over now instead of drawing it again.
+
 ## 2.1.0 — 2026-12-28
 
 **New**

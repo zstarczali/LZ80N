@@ -7,7 +7,7 @@
 <p align="center"><em>The simplicity of Lua. The power of Z80N.</em></p>
 
 <p align="center">
-  <a href="https://github.com/zstarczali/LZ80N"><img alt="version: 2.1.0" src="https://img.shields.io/badge/version-2.1.0-brightgreen"></a>
+  <a href="https://github.com/zstarczali/LZ80N"><img alt="version: 2.2.0" src="https://img.shields.io/badge/version-2.2.0-brightgreen"></a>
   <a href="https://github.com/zstarczali/LZ80N/actions/workflows/ci.yml"><img alt="build" src="https://img.shields.io/github/actions/workflow/status/zstarczali/LZ80N/ci.yml?label=build"></a>
   <a href="https://github.com/zstarczali/LZ80N/blob/main/LICENSE"><img alt="license" src="https://img.shields.io/github/license/zstarczali/LZ80N?color=blue"></a>
 </p>
@@ -38,7 +38,7 @@
 A statically typed, Lua-inspired language that compiles to native Z80N
 machine code for the ZX Spectrum Next. No VM, no garbage collector.
 
-Status: **2.1.0** — a complete command-line compiler, and the same compiler
+Status: **2.2.0** — a complete command-line compiler, and the same compiler
 with an IDE on the ZX Spectrum Next itself ([selfhost](selfhost/README.md)): typed variables,
 multi-dimensional arrays with initialisers, strings, `fixed` point math,
 structs and classes, hardware sprites, Layer 2 graphics (lines, circles,
@@ -48,6 +48,7 @@ copper and raster interrupts, tilemap text, inline `asm`, data and code
 banking for programs beyond the 31 KB program area (all the memory of a 2 MB
 Next), a peephole optimizer, one address for neighbouring array elements,
 files on the SD card, a built-in Z80N assembler,
+debug information for debuggers,
 and a test suite that runs the compiled `.nex` files in a built-in Z80N
 emulator. See the [changelog](CHANGELOG.md).
 
@@ -68,6 +69,7 @@ tools/sjasmplus  SjASMPlus 1.24.0 (optional, not in the repository, see below)
 * [Programmer's manual (English)](docs/manual-en.md)
 * [Programozói kézikönyv (magyar)](docs/manual-hu.md)
 * [Specification](docs/spec.md)
+* [Debug information](docs/debug.md) (`--debug`, for debuggers and IDEs)
 * [Changelog](CHANGELOG.md)
 * [VS Code extension](editors/vscode/README.md)
 

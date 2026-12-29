@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0
+
+* The background check assembles the program too (`--check` of LZ80N 2.2.0): mistakes in `asm` blocks are
+  underlined at their line. It works with older compilers as before.
+* `<<` and `>>` are coloured as one operator, not as two comparisons.
+
 ## 2.1.0
 
 * Follows LZ80N 2.1.0: `layer2_clip`, `JOY_FIRE2` and the optional argument of `kempston` in the highlighting, the

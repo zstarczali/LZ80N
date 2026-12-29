@@ -8,7 +8,7 @@ fordítja, és `.nex` fájlba csomagolja, amely közvetlenül fut a Nexten vagy
 emulátorban. Nincs interpreter, nincs virtuális gép és nincs szemétgyűjtő: amit
 leírsz, az Z80N utasításokká válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait a 2.1.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait a 2.2.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -71,11 +71,18 @@ lz80nc game.lz80n -S                   # megáll az assemblynél (.asm)
 lz80nc game.lz80n -O0                  # peephole optimalizálás nélkül
 lz80nc game.lz80n --bank-all           # minden függvény külön kódlapon (22.5)
 lz80nc game.lz80n --sjasmplus C:\tools\sjasmplus.exe
+lz80nc game.lz80n --check              # csak a hibákat írja ki, fájlt nem készít
+lz80nc game.lz80n -O0 --debug          # game.dbg.json is készül, hibakeresőknek
 lz80nc --export-selfhost D:\lz80n      # a fordító és az IDE a Nextre (25)
 ```
 
 A hibák formája `fájl:sor:oszlop: error: üzenet`. A fordító egy futásban annyi
-hibát jelez, amennyit csak talál.
+hibát jelez, amennyit csak talál. Az `asm` blokk hibáját is a saját soránál
+jelzi, beemelt fájlban is.
+
+A `--debug` az utasítások, függvények és változók címét a `game.dbg.json` fájlba
+írja, olyan hibakeresőknek, amelyek a forrást mutatják. A program ettől nem
+változik. A formátum leírása: [`debug.md`](debug.md) (angolul).
 
 ### 1.3 Futtatás
 
@@ -1958,6 +1965,7 @@ EXTEND billentyűi is működnek.
 | EXTEND, majd 9 / 0 | könyvjelző be / ki / a következő könyvjelző |
 | EXTEND, majd B / R | fordítás / fordítás és futtatás |
 | EXTEND, majd L / H | a fordítás kimenete / a kézikönyv a kurzor alatti szónál |
+| EXTEND, majd CAPS + P M E F O | projekt mentése, főprogram, export, keresés minden fájlban, a sorban megnevezett fájl megnyitása |
 
 **Fájlok.** Egyszerre legfeljebb négy fájl lehet nyitva; a füleik a
 menüsor jobb oldalán vannak (a nyitott kiemelve, a változott fájl után `*`,
@@ -2013,6 +2021,34 @@ ideje) jelennek meg, és az egérmutató is mozog; utána az IDE is megmutatja �
 output, EXTEND L). A hiba piros, és a kurzor a hibás sorra áll
 (include-olt fájlban hibánál azt a fájlt új fülön nyitja meg). A **Compile &
 run** sikeres fordítás után el is indítja a programot.
+
+**Projektek.** A projekt összefogja, ami egy programhoz tartozik: a
+főprogramot, a megnyitott fájlokat és mindegyikben a kurzor sorát. A File ->
+Save project (EXTEND, majd CAPS+P) először nevet kér, és kiírja a `név.prj` fájlt; ezt
+ugyanúgy kell megnyitni, mint a többit (File -> Open, Recent files), és minden
+úgy jön vissza, ahogy volt. Amíg nyitva van egy projekt, az állapotsor mutatja
+a nevét, a fordítás és a futtatás pedig mindig a főprogramot veszi, bármelyik
+fájlban állsz. A Build -> Main program (EXTEND, majd CAPS+M) a megnyitott fájlt teszi meg
+főprogramnak. A File -> Close project menti a fájlokat és a projektet, aztán
+bezárja őket. A projektfájl szöveg, az útvonalak a saját mappájától indulnak,
+ezért a mappa áthelyezhető és másolható.
+
+**A kész program.** A Build -> Export (EXTEND, majd CAPS+E) lefordítja a programot, és a
+saját nevén a forrása melletti `export` mappába teszi (a `game/main.lz80n`-ből
+`game/export/main.nex` lesz), a forrás melletti `data` mappa másolatával
+együtt, ha van ilyen: ide tedd azokat a fájlokat, amelyeket a program futás
+közben nyit meg. Az `asset`-tel megadott képek és hangok már a programban
+vannak.
+
+**Keresés minden fájlban.** A Search -> In all files (EXTEND, majd CAPS+F) a
+főprogramban, minden általa beemelt fájlban és a megnyitott fájlokban keres
+egy szöveget, és felsorolja a sorokat (legfeljebb 255-öt); az ENTER odaugrik.
+A változott fájlokban azt keresi, ami a képernyőn van.
+
+**Amit a sor megnevez.** A Search -> File in line (EXTEND, majd CAPS+O) megnyitja azt a
+fájlt, amelynek a neve idézőjelben áll a kurzor sorában: a beemelt forrás
+fülön nyílik meg, a `.png` kép és a `.spr` lap megjelenik, a `.wav` és a `.pt3` megszólal; utána egy
+billentyű visszahozza az IDE-t.
 
 Az **Edit -> Format code** (EXTEND I) minden sort a blokkjai szerint húz be,
 szintenként 4 szóközzel: a `function`, `if`, `while` / `for` ... `do`,
