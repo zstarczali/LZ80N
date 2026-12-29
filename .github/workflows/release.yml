@@ -168,7 +168,7 @@ jobs:
           cp "compiler/target/${{ matrix.target }}/release/lz80nc$exe" "$pkg/"
           cp "sjasmplus$exe" "$pkg/"
           cp pdf/manual-en.pdf pdf/manual-hu.pdf "$pkg/docs/"
-          cp docs/manual-en.md docs/manual-hu.md docs/spec.md "$pkg/docs/"
+          cp docs/manual-en.md docs/manual-hu.md docs/spec.md docs/debug.md "$pkg/docs/"
           sed "s/@VERSION@/$v/g; s/@PLATFORM@/${{ matrix.name }}/g; s/@SJASM@/$SJASMPLUS_VERSION/g" dist/README.txt > "$pkg/README.txt"
           cp LICENSE CHANGELOG.md "$pkg/"
           shopt -s nullglob

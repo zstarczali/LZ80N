@@ -193,7 +193,7 @@
         { "name": "keyword.operator.arrow.lz80n", "match": "->" },
         { "name": "keyword.operator.concat.lz80n", "match": "\\.\\." },
         { "name": "keyword.operator.assignment.compound.lz80n", "match": "(\\+|-|\\*|/|%|&|\\||<<|>>)=" },
-        { "name": "keyword.operator.comparison.lz80n", "match": "==|~=|!=|<=|>=|<|>" },
+        { "name": "keyword.operator.comparison.lz80n", "match": "==|~=|!=|<=|>=|<(?!<)|(?<!>)>(?!>)" },
         { "name": "keyword.operator.assignment.lz80n", "match": "=" },
         { "name": "keyword.operator.bitwise.lz80n", "match": "<<|>>|&|\\||~" },
         { "name": "keyword.operator.arithmetic.lz80n", "match": "\\+|-|\\*|/|%" }

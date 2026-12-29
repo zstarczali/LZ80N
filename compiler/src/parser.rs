@@ -24,8 +24,9 @@ pub fn parse(toks: Vec<Token>) -> Result<Program, Diag> {
                 _ => return Err(Diag::new(pos, "expected `interrupt raster(line)` or `interrupt frame`")),
             };
             let body = p.block(&[Tok::End])?;
+            let end = p.pos();
             p.expect(&Tok::End, "`end`")?;
-            prog.items.push(Item::Interrupt(line, body, pos));
+            prog.items.push(Item::Interrupt(line, body, pos, end));
         } else if p.at(&Tok::Struct) || p.at(&Tok::Class) {
             prog.items.push(Item::Struct(p.struct_decl()?));
         } else {
@@ -223,8 +224,9 @@ impl Parser {
             None
         };
         let body = self.block(&[Tok::End])?;
+        let end = self.pos();
         self.expect(&Tok::End, "`end`")?;
-        Ok(Func { name, params, ret, ret_str, ret_named, body, pos })
+        Ok(Func { name, params, ret, ret_str, ret_named, body, pos, end })
     }
 
     /// Parse statements until one of `terms` (not consumed).

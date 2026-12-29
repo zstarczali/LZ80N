@@ -6,6 +6,7 @@ mod asm;
 mod assets;
 mod ast;
 mod codegen;
+mod debug;
 mod diag;
 mod font;
 mod helpfiles;
@@ -50,6 +51,26 @@ pub fn compile_main(
     base_dir: &Path,
     bank_all: bool,
 ) -> Result<String, Vec<diag::Diag>> {
+    compile_debug(src, main, nex_name, optimize, base_dir, bank_all, false).map(|c| c.asm)
+}
+
+/// A compiled program. With `debug`: the assembly has markers (debug.rs), and
+/// `info` is there.
+pub struct Compiled {
+    pub asm: String,
+    pub info: Option<debug::Info>,
+    pub files: debug::Files,
+}
+
+pub fn compile_debug(
+    src: &str,
+    main: Option<&Path>,
+    nex_name: &str,
+    optimize: bool,
+    base_dir: &Path,
+    bank_all: bool,
+    debug: bool,
+) -> Result<Compiled, Vec<diag::Diag>> {
     let sources = include::expand(src, main, base_dir).map_err(|d| vec![d])?;
     let files = sources.files.clone();
     let name_files = |errs: Vec<diag::Diag>| -> Vec<diag::Diag> {
@@ -70,19 +91,23 @@ pub fn compile_main(
     if !reserved.is_empty() {
         return Err(name_files(reserved));
     }
-    for (used, lib_src) in [
-        (prelude::uses_module(names, "sound"), prelude::SOUND),
-        (prelude::uses_module(names, "copper"), prelude::COPPER),
-        (prelude::uses_module(names, "file"), prelude::FILE),
-        (prelude::uses_module(names, "palette"), prelude::PALETTE),
-        (prelude::uses_layer2(names), prelude::LAYER2),
-        (prelude::uses_sprites(names), prelude::SPRITES),
+    let mut libraries = vec![];
+    for (used, lib_src, lib_name) in [
+        (prelude::uses_module(names, "sound"), prelude::SOUND, "sound"),
+        (prelude::uses_module(names, "copper"), prelude::COPPER, "copper"),
+        (prelude::uses_module(names, "file"), prelude::FILE, "file"),
+        (prelude::uses_module(names, "palette"), prelude::PALETTE, "palette"),
+        (prelude::uses_layer2(names), prelude::LAYER2, "layer2"),
+        (prelude::uses_sprites(names), prelude::SPRITES, "sprites"),
     ] {
         if used || !references.assembly.is_empty() {
-            let toks = lexer::lex(lib_src).expect("prelude lexes");
+            let mut toks = lexer::lex(lib_src).expect("prelude lexes");
+            // a file number of its own: a line of the library is none of the program
+            toks.iter_mut().for_each(|t| t.pos.file = debug::LIBRARY + libraries.len() as u16);
             let lib = parser::parse(toks).expect("prelude parses");
             if used || prelude::uses_assembly(&lib, &references.assembly) {
                 prog.items.splice(0..0, lib.items);
+                libraries.push(lib_name);
             }
         }
     }
@@ -92,10 +117,11 @@ pub fn compile_main(
         base_dir: base_dir.to_path_buf(),
         file_dirs: sources.dirs,
         bank_all,
+        debug,
         l2_hires: names.contains("layer2_mode"),
     };
     let out = codegen::compile(&prog, &opts).map_err(name_files)?;
-    Ok(out.asm)
+    Ok(Compiled { asm: out.asm, info: out.debug, files: debug::Files { paths: sources.files, libraries } })
 }
 
 /// Declarations in the user's program that take a standard library name.
@@ -141,7 +167,7 @@ fn library_name_errors(prog: &ast::Program) -> Vec<diag::Diag> {
     for item in &prog.items {
         match item {
             Item::Func(f) => func(f, false, &mut out),
-            Item::Interrupt(_, body, _) => stmts(body, &mut out),
+            Item::Interrupt(_, body, ..) => stmts(body, &mut out),
             Item::Struct(sd) => {
                 check(&sd.name, sd.pos, &mut out);
                 for m in &sd.methods {
@@ -416,13 +442,50 @@ fn find_sjasmplus(explicit: PathBuf) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Assemble with the built-in assembler and write the NEX (and `.sym`).
-fn assemble_builtin(asm: &str, asm_path: &Path, nex: &Path, base_dir: &Path, sym: bool) -> ExitCode {
-    let out = match asm::assemble(asm, base_dir) {
+/// What main() was asked to build.
+struct Job {
+    input: PathBuf,
+    src: String,
+    base_dir: PathBuf,
+    nex: PathBuf,
+    nex_file: String,
+    optimize: bool,
+    bank_all: bool,
+    sym: bool,
+    /// `--debug`: a debug file too
+    debug: bool,
+    /// `--check`: write nothing
+    check: bool,
+}
+
+impl Job {
+    fn compile(&self, debug: bool) -> Result<Compiled, Vec<diag::Diag>> {
+        compile_debug(&self.src, Some(&self.input), &self.nex_file, self.optimize, &self.base_dir, self.bank_all, debug)
+    }
+}
+
+/// The errors of the assembler as text, at their places in the source where
+/// there is one (an `asm` block), else in the assembly file.
+fn assembler_errors(job: &Job, asm_path: &Path, errs: &[asm::AsmError]) -> Vec<String> {
+    let mut at = std::collections::HashMap::new();
+    if let Ok(c) = job.compile(true) {
+        let name = |f: u16| c.files.paths.get(f as usize).map(|p| p.display().to_string());
+        at = debug::located(errs, &c.asm, &job.base_dir, name);
+    }
+    errs.iter()
+        .enumerate()
+        .map(|(i, e)| at.remove(&i).unwrap_or_else(|| format!("{}:{e}", asm_path.display())))
+        .collect()
+}
+
+/// Assemble with the built-in assembler and write the NEX (and `.sym`, `.dbg.json`).
+fn assemble_builtin(c: &Compiled, asm_path: &Path, job: &Job) -> ExitCode {
+    let nex = &job.nex;
+    let out = match asm::assemble(&c.asm, &job.base_dir) {
         Ok(o) => o,
         Err(errs) => {
-            for e in &errs {
-                eprintln!("{}:{e}", asm_path.display());
+            for e in assembler_errors(job, asm_path, &errs) {
+                eprintln!("{e}");
             }
             eprintln!("{} assembler error(s)", errs.len());
             return ExitCode::FAILURE;
@@ -432,11 +495,22 @@ fn assemble_builtin(asm: &str, asm_path: &Path, nex: &Path, base_dir: &Path, sym
         eprintln!("{}: no SAVENEX in the assembly", asm_path.display());
         return ExitCode::FAILURE;
     };
+    if job.check {
+        return ExitCode::SUCCESS;
+    }
     if let Err(e) = std::fs::write(nex, bytes) {
         eprintln!("{}: {e}", nex.display());
         return ExitCode::FAILURE;
     }
-    if sym {
+    if let Some(info) = &c.info {
+        let p = nex.with_extension("dbg.json");
+        if let Err(e) = std::fs::write(&p, debug::json(info, &c.files, &out, bytes, job.optimize)) {
+            eprintln!("{}: {e}", p.display());
+            return ExitCode::FAILURE;
+        }
+        println!("wrote {}", p.display());
+    }
+    if job.sym {
         let p = nex.with_extension("sym");
         if let Err(e) = std::fs::write(&p, out.sym_file()) {
             eprintln!("{}: {e}", p.display());
@@ -448,7 +522,7 @@ fn assemble_builtin(asm: &str, asm_path: &Path, nex: &Path, base_dir: &Path, sym
     ExitCode::SUCCESS
 }
 
-const USAGE: &str = "usage: lz80nc <input.lz80n> [-o out.nex] [-S] [-O0] [--bank-all] [--sym] [--sjasmplus PATH|auto]
+const USAGE: &str = "usage: lz80nc <input.lz80n> [-o out.nex] [-S] [-O0] [--bank-all] [--debug] [--check] [--sym] [--sjasmplus PATH|auto]
        lz80nc --export-selfhost DIR
        lz80nc --help | --version";
 
@@ -466,6 +540,10 @@ options:
   -O0               no peephole optimisation of the generated assembly
   --bank-all        every function in its own 8K code page (to try code banking;
                     normally only when the program does not fit in the 31K area)
+  --debug           also write a debug file (.dbg.json) for debuggers: the address
+                    of every statement, function and variable, the types, the
+                    calls; the program stays the same (see docs/debug.md)
+  --check           compile and assemble, write no file: only the errors
   --sym             also write a symbol file (.sym, sjasmplus format)
   --export-selfhost DIR
                     write the self-hosted compiler (lexer.nex, codegen.nex,
@@ -477,8 +555,8 @@ options:
 `include` and `asset` paths (.png .bmp .wav .pt3 ...) are relative to the source
 file that names them.
 
-exit status: 0 = built, 1 = compile error (FILE:LINE:COL: error: message on stderr)
-             or the assembler failed, 2 = bad usage";
+exit status: 0 = built, 1 = compile error (FILE:LINE:COL: error: message on stderr,
+             in `asm` blocks too), 2 = bad usage";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -493,6 +571,8 @@ fn main() -> ExitCode {
     let mut optimize = true;
     let mut bank_all = false;
     let mut sym = false;
+    let mut debug = false;
+    let mut check = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-o" | "--sjasmplus" => {
@@ -530,6 +610,8 @@ fn main() -> ExitCode {
             "-O0" => optimize = false,
             "--bank-all" => bank_all = true,
             "--sym" => sym = true,
+            "--debug" => debug = true,
+            "--check" => check = true,
             "-V" | "--version" => {
                 println!("lz80nc {}", env!("CARGO_PKG_VERSION"));
                 return ExitCode::SUCCESS;
@@ -551,6 +633,10 @@ fn main() -> ExitCode {
             }
         }
     }
+    if sjasm.is_some() && (debug || check) {
+        eprintln!("`--debug` and `--check` need the built-in assembler (no `--sjasmplus`)");
+        return ExitCode::from(2);
+    }
     let Some(input) = input else {
         eprintln!("no input file
 {USAGE}");
@@ -567,20 +653,25 @@ fn main() -> ExitCode {
     let asm_path = nex.with_extension("asm");
     let nex_file = nex.file_name().unwrap().to_string_lossy().to_string();
     let base_dir = input.parent().map(Path::to_path_buf).unwrap_or_default();
-    let asm = match compile_main(&src, Some(&input), &nex_file, optimize, &base_dir, bank_all) {
-        Ok(a) => a,
+    let job = Job { input, src, base_dir, nex, nex_file, optimize, bank_all, sym, debug, check };
+    let compiled = match job.compile(job.debug) {
+        Ok(c) => c,
         Err(errs) => {
             for d in &errs {
                 match &d.file {
                     Some(f) => eprintln!("{f}:{d}"),
-                    None => eprintln!("{}:{d}", input.display()),
+                    None => eprintln!("{}:{d}", job.input.display()),
                 }
             }
             eprintln!("{} error(s)", errs.len());
             return ExitCode::FAILURE;
         }
     };
-    if let Err(e) = std::fs::write(&asm_path, &asm) {
+    let asm = &compiled.asm;
+    if check {
+        return assemble_builtin(&compiled, &asm_path, &job);
+    }
+    if let Err(e) = std::fs::write(&asm_path, asm) {
         eprintln!("{}: {e}", asm_path.display());
         return ExitCode::FAILURE;
     }
@@ -592,7 +683,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let Some(sjasm) = sjasm else {
-        return assemble_builtin(&asm, &asm_path, &nex, &base_dir, sym);
+        return assemble_builtin(&compiled, &asm_path, &job);
     };
     let sj = find_sjasmplus(sjasm);
     let dir = asm_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -605,7 +696,7 @@ fn main() -> ExitCode {
         .status();
     match status {
         Ok(s) if s.success() => {
-            println!("wrote {}", nex.display());
+            println!("wrote {}", job.nex.display());
             ExitCode::SUCCESS
         }
         Ok(_) => {

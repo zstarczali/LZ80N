@@ -8,7 +8,7 @@ fordítja, és `.nex` fájlba csomagolja, amely közvetlenül fut a Nexten vagy
 emulátorban. Nincs interpreter, nincs virtuális gép és nincs szemétgyűjtő: amit
 leírsz, az Z80N utasításokká válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait a 2.1.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait a 2.2.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -71,11 +71,18 @@ lz80nc game.lz80n -S                   # megáll az assemblynél (.asm)
 lz80nc game.lz80n -O0                  # peephole optimalizálás nélkül
 lz80nc game.lz80n --bank-all           # minden függvény külön kódlapon (22.5)
 lz80nc game.lz80n --sjasmplus C:\tools\sjasmplus.exe
+lz80nc game.lz80n --check              # csak a hibákat írja ki, fájlt nem készít
+lz80nc game.lz80n -O0 --debug          # game.dbg.json is készül, hibakeresőknek
 lz80nc --export-selfhost D:\lz80n      # a fordító és az IDE a Nextre (25)
 ```
 
 A hibák formája `fájl:sor:oszlop: error: üzenet`. A fordító egy futásban annyi
-hibát jelez, amennyit csak talál.
+hibát jelez, amennyit csak talál. Az `asm` blokk hibáját is a saját soránál
+jelzi, beemelt fájlban is.
+
+A `--debug` az utasítások, függvények és változók címét a `game.dbg.json` fájlba
+írja, olyan hibakeresőknek, amelyek a forrást mutatják. A program ettől nem
+változik. A formátum leírása: [`debug.md`](debug.md) (angolul).
 
 ### 1.3 Futtatás
 

@@ -160,6 +160,9 @@ The program takes over the machine: it runs until you reset.
     -O0              no peephole optimisation
     --bank-all       put every function into its own code page (to try
                      code banking; normally automatic)
+    --debug          also write a debug file (.dbg.json) for debuggers, see
+                     docs/debug.md
+    --check          only report the errors, write no file
     --sjasmplus PATH assemble with this SjASMPlus instead of the built-in
                      assembler (auto: the one next to lz80nc)
     --export-selfhost DIR

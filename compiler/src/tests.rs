@@ -4627,7 +4627,7 @@ mod ast_text {
         for item in &p.items {
             match item {
                 Item::Func(f) => func(&mut out, f),
-                Item::Interrupt(line, b, pos) => {
+                Item::Interrupt(line, b, pos, _) => {
                     open(&mut out, "interrupt", *pos);
                     match line {
                         Some(e) => {
@@ -8416,4 +8416,187 @@ fn example_composite_behaviour() {
         top = top.min(py);
     });
     assert_eq!((left, right, top), (x, x + 52 + 13, 100 - 12 + 2));
+}
+
+// ------------------------------------------------------------ --debug (debug.rs)
+
+fn debug_build(path: &std::path::Path, optimize: bool, bank_all: bool, debug: bool) -> (crate::Compiled, crate::asm::Assembled) {
+    let src = std::fs::read_to_string(path).unwrap();
+    let dir = path.parent().unwrap();
+    let c = crate::compile_debug(&src, Some(path), "t.nex", optimize, dir, bank_all, debug)
+        .unwrap_or_else(|e| panic!("{}: {}", path.display(), e[0]));
+    let out = crate::asm::assemble(&c.asm, dir).unwrap_or_else(|e| panic!("{}: {}", path.display(), e[0]));
+    (c, out)
+}
+
+/// The numbers of `"key": N` in the lines of one list of the debug file.
+fn debug_rows(json: &str, list: &str, keys: &[&str]) -> Vec<Vec<i64>> {
+    json.split(&format!("\"{list}\": [\n")).nth(1).unwrap().split("\n  ]").next().unwrap().lines()
+        .map(|l| keys.iter().map(|k| {
+            let v = l.split(&format!("\"{k}\": ")).nth(1).unwrap_or_else(|| panic!("{k} in {l}"));
+            v.split([',', ' ', '}']).next().unwrap().parse().unwrap_or(-1)
+        }).collect())
+        .collect()
+}
+
+/// `--debug` changes nothing in the program, without it there are no markers,
+/// and the statements do not overlap: the examples, the self-hosted compiler.
+#[test]
+fn debug_same_program() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut paths = vec![];
+    for d in ["examples", "selfhost"] {
+        for e in std::fs::read_dir(root.join(d)).unwrap() {
+            let p = e.unwrap().path();
+            let part = ["parser", "parser_core", "buildlog", "asset_info", "project"].iter().any(|n| p.ends_with(format!("{n}.lz80n")));
+            if p.extension().is_some_and(|x| x == "lz80n") && !part {
+                paths.push(p);
+            }
+        }
+    }
+    assert!(paths.len() > 25);
+    paths.sort();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| loop {
+                let Some(p) = paths.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) else { break };
+                for (o, b) in [(true, false), (false, false), (true, true), (false, true)] {
+                    // (the IDE and the code generator are too large without the optimiser)
+                    if !o && !b && p.parent().unwrap().ends_with("selfhost") {
+                        continue;
+                    }
+                    let (c, out) = debug_build(p, o, b, false);
+                    assert!(!c.asm.contains(crate::debug::MARK) && c.info.is_none() && out.marks.is_empty());
+                    let (d, dout) = debug_build(p, o, b, true);
+                    let nex = out.nex.unwrap().1;
+                    assert!(nex == dout.nex.as_ref().unwrap().1, "{} -O{} bank_all {b}: another program", p.display(), o as u8);
+                    let plain: String = d.asm.split_inclusive('\n').filter(|l| !crate::debug::is_mark(l)).collect();
+                    assert!(plain == c.asm, "{}: another assembly", p.display());
+                    let json = crate::debug::json(d.info.as_ref().unwrap(), &d.files, &dout, &nex, o);
+                    let mut rows = debug_rows(&json, "statements", &["page", "start", "end"]);
+                    rows.iter_mut().for_each(|r| r[0] = if r[1] < 0x8000 { r[0] } else { -1 });
+                    rows.sort();
+                    for w in rows.windows(2) {
+                        assert!(w[0][0] != w[1][0] || w[0][2] <= w[1][1], "{}: {:?} overlaps {:?}", p.display(), w[0], w[1]);
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Every statement at its place: file, line, column; the variables, read from
+/// the memory of the running program.
+#[test]
+fn debug_places() {
+    let dir = std::env::temp_dir().join(format!("lz80n-debug-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    let write = |n: &str, t: &str| std::fs::write(dir.join(n), t).unwrap();
+    write("lib/fx.lz80n", "function fx()\n    asm\n        nop\n\n        ld a,2\n    end\nend\n");
+    write(
+        "main.lz80n",
+        r#"include "lib/fx.lz80n"
+struct Point
+    word x
+    fixed dy
+end
+struct Thing
+    byte id
+    Point pos
+end
+Thing things[4]
+function touch(Thing t, byte n) -> word
+    for i = 0, 3 do
+        if n == i then
+            t.pos.x += 5
+        elseif n == 9 then
+            break
+        else
+            t.id = 7
+        end
+    end
+    return t.pos.x
+end
+byte k = 0
+while k < 3 do
+    k += 1
+end
+word r = touch(things[2], 1)
+fx()
+sprite[0].hide()
+"#,
+    );
+    let path = dir.join("main.lz80n");
+    for (optimize, bank_all) in [(false, false), (true, false), (false, true)] {
+        let (c, out) = debug_build(&path, optimize, bank_all, true);
+        let nex = out.nex.as_ref().unwrap().1.clone();
+        let json = crate::debug::json(c.info.as_ref().unwrap(), &c.files, &out, &nex, optimize);
+        assert!(json.contains("{ \"library\": \"sprites\" }"), "{json}");
+        let rows = debug_rows(&json, "statements", &["file", "line", "col"]);
+        if !optimize {
+            for want in [
+                [0, 12, 5], [0, 13, 9], [0, 14, 13], [0, 15, 18], [0, 16, 13], [0, 18, 13], [0, 21, 5], [0, 22, 1],
+                [0, 23, 1], [0, 24, 1], [0, 25, 5], [0, 27, 1], [0, 28, 1], [0, 29, 1],
+                [1, 3, 9], [1, 5, 9], [1, 7, 1],
+            ] {
+                assert!(rows.contains(&want.to_vec()), "{want:?} not in {rows:?}");
+            }
+        }
+        assert!(!rows.contains(&vec![1, 4, 1]) && rows.iter().all(|r| r[0] < 3));
+        // things[2]: `id` 7 and `pos.x` 5; `r`
+        let var = |name: &str| {
+            let l = json.lines().find(|l| l.contains(&format!("\"name\": \"{name}\", \"kind\": \"global\""))).unwrap();
+            l.split("\"address\": ").nth(1).unwrap().split(' ').next().unwrap().parse::<usize>().unwrap()
+        };
+        assert!(json.contains("\"name\": \"Thing\", \"extends\": null, \"size\": 5"));
+        let mut cpu = load_nex(&nex).unwrap();
+        let end = out.symbols["__main_end"] as u16;
+        // in front of every return address: the call of that function
+        for name in ["touch", "fx"] {
+            let l = json.lines().find(|l| l.contains("\"return\"") && l.contains(&format!("\"to\": \"{name}\""))).unwrap();
+            let ret: usize = l.split("\"return\": ").nth(1).unwrap().split(',').next().unwrap().parse().unwrap();
+            if !bank_all {
+                let to = cpu.mem[ret - 2] as i64 | (cpu.mem[ret - 1] as i64) << 8;
+                assert_eq!((cpu.mem[ret - 3], to), (0xCD, out.symbols[&format!("f_{name}")]), "{name}");
+                assert!(json.contains(&format!("\"name\": \"{name}\", \"file\": {}", (name == "fx") as u8)));
+                assert!(json.contains(&format!("\"address\": {to}, \"page\": 4, \"banked\": false")));
+            }
+        }
+        for _ in 0..3_000_000 {
+            if cpu.pc == end {
+                break;
+            }
+            cpu.tick().unwrap();
+        }
+        assert_eq!(cpu.pc, end);
+        let at = var("things") + 2 * 5;
+        assert_eq!((cpu.mem[at], cpu.mem[at + 1], cpu.mem[var("r")]), (7, 5, 5), "-O{} {bank_all}", optimize as u8);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An error in an `asm` block: the line in the source, in an included file
+/// too; one that no statement made stays at the assembly.
+#[test]
+fn assembler_errors_in_the_source() {
+    let dir = std::env::temp_dir().join(format!("lz80n-asmerr-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(dir.join("lib/fx.lz80n"), "function fx()\n    asm\n        nop\n\n        frob\n    end\nend\n").unwrap();
+    let main = "include \"lib/fx.lz80n\"\nfx()\nasm\n  frob\n  ld a,nosuch\nend\nbyte big[40000]\n";
+    let path = dir.join("main.lz80n");
+    std::fs::write(&path, main).unwrap();
+    let c = |debug| crate::compile_debug(main, Some(&path), "t.nex", true, &dir, false, debug).unwrap();
+    let Err(errs) = crate::asm::assemble(&c(false).asm, &dir) else { panic!("errors expected") };
+    let at = crate::debug::located(&errs, &c(true).asm, &dir, |f| Some(["main", "fx"][f as usize].to_string()));
+    let mut got: Vec<&String> = at.values().collect();
+    got.sort();
+    assert_eq!(got, [
+        "fx:5:9: error: unknown instruction `frob`",
+        "main:4:3: error: unknown instruction `frob`",
+        "main:5:3: error: undefined symbol `nosuch`",
+    ]);
+    // the program is too large, too
+    assert!(errs.len() > 3);
+    std::fs::remove_dir_all(&dir).ok();
 }

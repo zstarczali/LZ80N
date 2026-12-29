@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::ast::*;
+use crate::debug;
 use crate::diag::{Diag, Pos};
 use crate::peephole;
 use crate::runtime;
@@ -138,6 +139,8 @@ pub struct Options {
     pub file_dirs: Vec<std::path::PathBuf>,
     /// Put every function into its own code page (tests of code banking).
     pub bank_all: bool,
+    /// `--debug`: markers in the assembly, `Output::debug` (see debug.rs).
+    pub debug: bool,
     /// The program switches Layer 2 to 320x256 / 640x256: its two buffers
     /// take banks 8-17, so pictures and `far` data start at bank 18.
     pub l2_hires: bool,
@@ -145,25 +148,27 @@ pub struct Options {
 
 pub struct Output {
     pub asm: String,
+    pub debug: Option<debug::Info>,
 }
 
 pub fn compile(prog: &Program, opts: &Options) -> Result<Output, Vec<Diag>> {
-    let build = |outline: bool| -> Result<String, Vec<Diag>> {
-        let mut g = Gen { outline, no_near: !opts.optimize, ..Gen::default() };
+    let build = |outline: bool| -> Result<Output, Vec<Diag>> {
+        let debug = opts.debug.then(debug::Info::default);
+        let mut g = Gen { outline, no_near: !opts.optimize, debug, ..Gen::default() };
         g.run(prog, opts);
         if !g.errors.is_empty() {
             return Err(g.errors);
         }
         g.expand_recursion();
-        Ok(g.finish_banked(opts))
+        Ok(Output { asm: g.finish_banked(opts), debug: g.debug_info() })
     };
-    let asm = build(opts.bank_all)?;
-    if opts.bank_all || resident_size(&asm) <= RESIDENT_LIMIT {
-        return Ok(Output { asm });
+    let out = build(opts.bank_all)?;
+    if opts.bank_all || resident_size(&out.asm) <= RESIDENT_LIMIT {
+        return Ok(out);
     }
     // the main program itself is too large: move its big statements into
     // hidden functions, which can then be banked like any other
-    Ok(Output { asm: build(true)? })
+    build(true)
 }
 
 /// Where a storage expression is: `root` (a label, or `(label)` for an object
@@ -195,6 +200,10 @@ struct NearUse {
 
 #[derive(Default)]
 struct Gen {
+    /// `--debug`
+    debug: Option<debug::Info>,
+    /// the statement being compiled
+    at_stmt: Pos,
     /// -O0: IY is not used for elements near each other
     no_near: bool,
     /// what IY points at in the current run of statements
@@ -482,6 +491,93 @@ impl Gen {
         let _ = writeln!(self.code, "    ; line {}: {}", pos.line, what);
     }
 
+    // --------------------------------------------------------------- debug
+    /// A marker for the debugger: `s` a statement, `a` a line of assembly.
+    fn mark(&mut self, kind: char, pos: Pos) {
+        if self.debug.is_some() {
+            let _ = writeln!(self.code, "{}{kind} {} {} {}", debug::MARK, pos.file, pos.line, pos.col);
+        }
+    }
+
+    /// The end of a function or of the main program.
+    fn mark_end(&mut self) {
+        if self.debug.is_some() {
+            let _ = writeln!(self.code, "{}x", debug::MARK);
+        }
+    }
+
+    /// The start of a function: its marker line (empty without `--debug`).
+    fn new_function(&mut self, f: debug::Function) -> String {
+        let Some(d) = &mut self.debug else { return String::new() };
+        d.functions.push(f);
+        format!("{}f {}\n", debug::MARK, d.functions.len() - 1)
+    }
+
+    /// Behind the `call` of a function.
+    fn mark_call(&mut self, to: &str) {
+        if let Some(d) = &mut self.debug {
+            let n = d.callees.iter().position(|c| c == to).unwrap_or_else(|| {
+                d.callees.push(to.to_string());
+                d.callees.len() - 1
+            });
+            let _ = writeln!(self.code, "{}c {n}", debug::MARK);
+        }
+    }
+
+    /// The function being compiled, for the debugger (None: the main program).
+    fn debug_fn(&self) -> Option<String> {
+        (self.cur_fn != "main" && !self.cur_fn.is_empty()).then(|| self.cur_fn.clone())
+    }
+
+    fn debug_var(&mut self, name: &str, kind: &'static str, function: Option<String>, sym: &Sym, pos: Pos) {
+        // (`$...`: the compiler's own)
+        if self.debug.is_none() || name.starts_with('$') {
+            return;
+        }
+        let (ty, dims, by_ref, at) = match sym {
+            Sym::Var { obj, label, by_ref } => (self.lay_name(obj.lay), Self::debug_dims(obj), *by_ref, debug::At::Label(label.clone())),
+            Sym::Far { ty, len, sub, page } => {
+                let obj = Obj { lay: Lay::Prim(*ty), len: Some(*len), sub: *sub };
+                (ty.name().to_string(), Self::debug_dims(&obj), false, debug::At::Page(*page))
+            }
+            Sym::Const(_) | Sym::FConst(_) | Sym::SConst(_) => {
+                let value = match sym {
+                    Sym::Const(v) => v.to_string(),
+                    Sym::FConst(v) => (*v as f64 / 65536.0).to_string(),
+                    Sym::SConst(s) => debug::quote(s),
+                    _ => unreachable!(),
+                };
+                let c = debug::Constant { name: name.to_string(), function, value, pos };
+                self.debug.as_mut().unwrap().constants.push(c);
+                return;
+            }
+            Sym::Asset { .. } => return,
+        };
+        let v = debug::Variable { name: name.to_string(), kind, function, ty, dims, by_ref, pos, at };
+        self.debug.as_mut().unwrap().variables.push(v);
+    }
+
+    fn debug_dims(obj: &Obj) -> Vec<u32> {
+        obj.len.into_iter().chain(obj.sub.into_iter().filter(|&d| d > 0)).collect()
+    }
+
+    fn debug_info(&mut self) -> Option<debug::Info> {
+        let mut d = self.debug.take()?;
+        for s in &self.structs {
+            d.structs.push(debug::Struct {
+                name: s.name.clone(),
+                parent: s.parent.map(|p| self.structs[p].name.clone()),
+                size: s.size,
+                fields: s
+                    .fields
+                    .iter()
+                    .map(|f| (f.name.clone(), self.lay_name(f.obj.lay), Self::debug_dims(&f.obj), f.offset))
+                    .collect(),
+            });
+        }
+        Some(d)
+    }
+
     // ------------------------------------------------------------- symbols
     fn lookup(&self, name: &str) -> Option<Sym> {
         for s in self.scopes.iter().rev() {
@@ -755,10 +851,9 @@ impl Gen {
         let label = format!("l_{}_{}_{}", Self::safe(&self.cur_fn), Self::safe(name), self.n);
         let bytes = self.lay_size(obj.lay) * obj.total().unwrap_or(1);
         self.alloc_bytes(&label, bytes);
-        self.scopes
-            .last_mut()
-            .expect("scope")
-            .insert(name.to_string(), Sym::Var { obj, label: label.clone(), by_ref: false });
+        let sym = Sym::Var { obj, label: label.clone(), by_ref: false };
+        self.debug_var(name, "local", self.debug_fn(), &sym, self.at_stmt);
+        self.scopes.last_mut().expect("scope").insert(name.to_string(), sym);
         label
     }
 
@@ -803,7 +898,7 @@ impl Gen {
                     let id = self.struct_ids[&sd.name];
                     self.declare_func(m, Some(id))
                 }),
-                Item::Interrupt(line, _, pos) => self.declare_interrupt(line.as_ref(), *pos),
+                Item::Interrupt(line, _, pos, _) => self.declare_interrupt(line.as_ref(), *pos),
                 _ => Ok(()),
             };
             if let Err(d) = r {
@@ -842,6 +937,8 @@ impl Gen {
         }
         for item in &prog.items {
             if let Item::Stmt(s) = item {
+                self.mark('s', s.pos);
+                self.at_stmt = s.pos;
                 let r = match &s.kind {
                     StmtKind::VarDecl { name, init, is_const: false, .. } => self.init_global(name, init, s.pos),
                     StmtKind::VarDecl { .. } | StmtKind::Asset { .. } | StmtKind::Far(..) => Ok(()),
@@ -853,6 +950,7 @@ impl Gen {
             }
         }
         self.e("jp __main_end");
+        self.mark_end();
         // functions and methods
         for item in &prog.items {
             let r = match item {
@@ -860,9 +958,9 @@ impl Gen {
                 Item::Func(f) if !self.funcs.contains_key(&f.name) || self.calls.contains_key(&f.name) => Ok(()),
                 Item::Func(f) => self.func(f, f.name.clone()),
                 Item::Struct(sd) => sd.methods.iter().try_for_each(|m| self.func(m, format!("{}.{}", sd.name, m.name))),
-                Item::Interrupt(line, body, pos) => match self.irq_key(line.as_ref()) {
+                Item::Interrupt(line, body, pos, end) => match self.irq_key(line.as_ref()) {
                     Some(key) if self.funcs.contains_key(&key) && !self.calls.contains_key(&key) => {
-                        let f = Func { name: key.clone(), params: vec![], ret: None, ret_str: false, ret_named: None, body: body.clone(), pos: *pos };
+                        let f = Func { name: key.clone(), params: vec![], ret: None, ret_str: false, ret_named: None, body: body.clone(), pos: *pos, end: *end };
                         self.func(&f, key)
                     }
                     _ => Ok(()),
@@ -1004,7 +1102,9 @@ impl Gen {
                 self.noinit_pages.insert(first + k as u32);
             }
         }
-        self.globals.insert(name.clone(), Sym::Far { ty, len, sub, page: first });
+        let sym = Sym::Far { ty, len, sub, page: first };
+        self.debug_var(name, "far", None, &sym, s.pos);
+        self.globals.insert(name.clone(), sym);
         Ok(())
     }
 
@@ -1564,6 +1664,11 @@ impl Gen {
                 Some((id, l))
             }
         };
+        for (p, lay, slot) in &params {
+            let by_ref = matches!(lay, Lay::Struct(_) | Lay::Str);
+            let sym = Sym::Var { obj: Obj::new(*lay, None), label: slot.clone(), by_ref };
+            self.debug_var(p, "parameter", Some(key.clone()), &sym, f.pos);
+        }
         self.funcs.insert(key, FnSig { label, params, ret: f.ret, ret_str, ret_struct });
         Ok(())
     }
@@ -1575,6 +1680,7 @@ impl Gen {
         let array = &dims.map(|(n, sub)| Self::mk_obj(Lay::Prim(Ty::Byte), Some((n, sub))).total().unwrap());
         if *is_const {
             let sym = self.const_sym(init.as_ref().unwrap(), s.pos)?;
+            self.debug_var(name, "constant", None, &sym, s.pos);
             self.globals.insert(name.clone(), sym);
             return Ok(());
         }
@@ -1601,7 +1707,9 @@ impl Gen {
             let bytes = self.lay_size(lay) * array.unwrap_or(1);
             self.alloc_bytes(&label, bytes);
         }
-        self.globals.insert(name.clone(), Sym::Var { obj: Self::mk_obj(lay, dims), label, by_ref: false });
+        let sym = Sym::Var { obj: Self::mk_obj(lay, dims), label, by_ref: false };
+        self.debug_var(name, "global", None, &sym, s.pos);
+        self.globals.insert(name.clone(), sym);
         Ok(())
     }
 
@@ -1625,6 +1733,15 @@ impl Gen {
         let start = self.code.len();
         let _ = writeln!(self.code, "\n; function {key}");
         self.label(&sig.label);
+        let returns = match (&sig.ret, &sig.ret_str, &sig.ret_struct) {
+            (Some(t), ..) => Some(t.name().to_string()),
+            (_, Some(_), _) => Some("string".to_string()),
+            (.., Some((id, _))) => Some(self.structs[*id].name.clone()),
+            _ => None,
+        };
+        let interrupt = key.starts_with("interrupt ");
+        let m = self.new_function(debug::Function { name: key.clone(), pos: f.pos, end: f.end, returns, main_part: false, interrupt });
+        self.code.push_str(&m);
         let mut params = HashMap::new();
         for (p, lay, slot) in &sig.params {
             let by_ref = matches!(lay, Lay::Struct(_) | Lay::Str);
@@ -1645,7 +1762,9 @@ impl Gen {
         let frame = self.frame_slots.take().unwrap_or_default();
         self.frames.insert(key.clone(), frame);
         self.scopes.clear();
+        self.mark('s', f.end);
         self.e("ret");
+        self.mark_end();
         let text = self.code.split_off(start);
         self.fn_chunks.push((key, sig.label.clone(), text));
         r
@@ -1842,6 +1961,8 @@ impl Gen {
                 self.iy = None;
                 iy_end = 0;
             }
+            self.mark('s', s.pos);
+            self.at_stmt = s.pos;
             if self.iy.is_none() {
                 iy_end = self.start_near(body, i).unwrap_or(0);
             }
@@ -2155,7 +2276,25 @@ impl Gen {
         let key = format!("main part {}", self.outlined);
         let label = format!("mp_{}", self.outlined);
         self.e(&format!("call {label}"));
-        self.fn_chunks.push((key, label.clone(), format!("\n; {label}: part of the main program\n{label}:\n{text}    ret\n")));
+        self.mark_call(&key);
+        let (mut begin, mut end) = (String::new(), String::new());
+        if self.debug.is_some() {
+            begin = self.new_function(debug::Function {
+                name: key.clone(),
+                pos: s.pos,
+                end: self.at_stmt,
+                returns: None,
+                main_part: true,
+                interrupt: false,
+            });
+            let _ = writeln!(begin, "{}s {} {} {}", debug::MARK, s.pos.file, s.pos.line, s.pos.col);
+            let _ = writeln!(end, "{}x", debug::MARK);
+        }
+        self.fn_chunks.push((
+            key,
+            label.clone(),
+            format!("\n; {label}: part of the main program\n{label}:\n{begin}{text}    ret\n{end}"),
+        ));
         Ok(())
     }
 
@@ -2173,6 +2312,7 @@ impl Gen {
                 self.check_new_name(name, s.pos)?;
                 if *is_const {
                     let sym = self.const_sym(init.as_ref().unwrap(), s.pos)?;
+                    self.debug_var(name, "constant", self.debug_fn(), &sym, s.pos);
                     self.scopes.last_mut().unwrap().insert(name.clone(), sym);
                     return Ok(());
                 }
@@ -2304,8 +2444,11 @@ impl Gen {
             StmtKind::If { arms, otherwise } => {
                 self.comment(s.pos, "if");
                 let end = self.new_label();
-                for (cond, body) in arms {
+                for (k, (cond, body)) in arms.iter().enumerate() {
                     let next = self.new_label();
+                    if k > 0 {
+                        self.mark('s', cond.pos); // `elseif`
+                    }
                     self.branch_false(cond, &next)?;
                     self.block(body)?;
                     self.e(&format!("jp {end}"));
@@ -2335,6 +2478,7 @@ impl Gen {
                 self.loop_exits.pop();
                 r?;
                 self.label(&test);
+                self.mark('s', s.pos);
                 self.branch(cond, &top, true)?;
                 self.label(&exit);
                 Ok(())
@@ -2400,10 +2544,13 @@ impl Gen {
             StmtKind::Asm(body) => {
                 let _ = writeln!(self.code, "    ; line {}: inline asm
     ; asm begin", s.pos.line);
-                for line in body.lines() {
+                for (k, line) in body.lines().enumerate() {
                     if line.trim().is_empty() {
                         continue;
                     }
+                    // (the body begins on the line after `asm`)
+                    let col = line.chars().take_while(|c| c.is_whitespace()).count() as u32 + 1;
+                    self.mark('a', Pos { line: s.pos.line + 1 + k as u32, col, file: s.pos.file });
                     self.code.push_str(line);
                     self.code.push('\n');
                 }
@@ -2490,6 +2637,7 @@ impl Gen {
         self.loop_exits.pop();
         self.loop_ranges.remove(&ivar);
         r?;
+        self.mark('s', pos);
         if mag == 1 {
             // step +-1: advance, then loop while i != end + step
             let op = if step_v > 0 { "inc" } else { "dec" };
@@ -5928,6 +6076,7 @@ impl Gen {
             }
         }
         self.e(&format!("call {}", sig.label));
+        self.mark_call(key);
         let _ = writeln!(self.code, "    ;@rec_restore {caller}|{key}");
         Ok(sig.ret)
     }
@@ -6063,9 +6212,11 @@ impl Gen {
             return (resident, stubs, pages_text, first);
         }
         items.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        // (a program with more functions than pages: they share, too)
+        let share = !opts.bank_all || first as usize + items.len() > PAGES as usize;
         let mut pages: Vec<(usize, Vec<usize>)> = Vec::new();
         for (sz, i) in items {
-            match pages.iter_mut().find(|p| !opts.bank_all && p.0 + sz <= PAGE_CAP) {
+            match pages.iter_mut().find(|p| share && p.0 + sz <= PAGE_CAP) {
                 Some(p) => {
                     p.0 += sz;
                     p.1.push(i);

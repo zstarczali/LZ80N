@@ -111,7 +111,10 @@ function parseDiagnostics(out, file, doc) {
   return list;
 }
 
-/** Background check: compile to assembly only, into a temporary folder. */
+/** Compilers (path) that do not know `--check` yet: before LZ80N 2.2.0. */
+const noCheck = new Set();
+
+/** Background check: `--check` writes no file; an older compiler stops after the assembly, in a temporary folder. */
 async function check(doc) {
   if (doc.languageId !== LANG || doc.uri.scheme !== 'file') return;
   const key = doc.uri.toString();
@@ -119,9 +122,15 @@ async function check(doc) {
   if (prev) prev.kill();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lz80n-'));
   const base = path.basename(doc.fileName, path.extname(doc.fileName));
-  const args = compilerArgs(doc.fileName, ['-S', '-o', path.join(tmp, base + '.nex')]);
+  const old = [doc.fileName, '-S', '-o', path.join(tmp, base + '.nex')];
+  const flags = cfg().get('compilerArgs').filter((a) => a === '-O0' || a === '--bank-all');
   let me;
-  const res = await runCompiler(doc.uri, args, (p) => { me = p; checks.set(key, p); });
+  const run = (args) => runCompiler(doc.uri, args, (p) => { me = p; checks.set(key, p); });
+  let res = await run(noCheck.has(findCompiler(doc.uri)) ? old : [doc.fileName, '--check', ...flags]);
+  if (checks.get(key) === me && res.code === 2 && res.out.includes('unknown option')) {
+    noCheck.add(res.compiler);
+    res = await run(old);
+  }
   if (checks.get(key) !== me) return; // a newer check replaced this one
   checks.delete(key);
   fs.rm(tmp, { recursive: true, force: true }, () => {});

@@ -49,6 +49,16 @@ pub struct Assembled {
     /// (file name from `SAVENEX OPEN`, NEX bytes)
     pub nex: Option<(String, Vec<u8>)>,
     pub symbols: HashMap<String, i64>,
+    /// the `;@...` lines (see debug.rs) and where they are
+    pub marks: Vec<Mark>,
+}
+
+/// A marker line of `--debug`: the address of what follows it.
+pub struct Mark {
+    pub text: String,
+    pub addr: u16,
+    /// 8K page at that address
+    pub page: u8,
 }
 
 impl Assembled {
@@ -85,7 +95,8 @@ pub fn assemble(src: &str, base_dir: &Path) -> Result<Assembled, Vec<AsmError>> 
         return Err(p.errors);
     }
     let nex = p.nex_out.take();
-    Ok(Assembled { nex, symbols: syms })
+    let marks = std::mem::take(&mut p.marks);
+    Ok(Assembled { nex, symbols: syms, marks })
 }
 
 /// Assemble a block of code at `ORG $8000` (bank 2, as mapped at the start)
@@ -244,6 +255,7 @@ struct Pass<'a> {
     nex: Option<nex::Nex>,
     nex_out: Option<(String, Vec<u8>)>,
     errors: Vec<AsmError>,
+    marks: Vec<Mark>,
     cur_line: usize,
     cur_text: String,
 }
@@ -328,6 +340,7 @@ impl<'a> Pass<'a> {
             nex: None,
             nex_out: None,
             errors: vec![],
+            marks: vec![],
             cur_line: 0,
             cur_text: String::new(),
         }
@@ -370,6 +383,11 @@ impl<'a> Pass<'a> {
                 self.cur_text = l.text.clone();
             }
             self.line_pc = self.pc;
+            if self.strict && crate::debug::is_mark(&l.text) {
+                let page = self.slots[(self.pc as usize & 0xFFFF) >> 13];
+                self.marks.push(Mark { text: l.text.clone(), addr: self.pc as u16, page });
+                continue;
+            }
             self.line(l);
             if !self.errors.is_empty() && self.errors.len() > 50 {
                 return;

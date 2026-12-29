@@ -9,7 +9,7 @@ on the Next or in an emulator. There is no interpreter, no virtual machine and
 no garbage collector: what you write becomes Z80N instructions.
 
 This manual describes the language and its libraries as implemented in
-version 2.1.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 2.2.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 Special thanks to **Oscar Braindead** for the idea of mirrored pictures and of drawing them with the zxnDDMA.
@@ -70,11 +70,18 @@ lz80nc game.lz80n -S                   # stop after the assembly (.asm)
 lz80nc game.lz80n -O0                  # no peephole optimisation
 lz80nc game.lz80n --bank-all           # every function in its own code page (22.5)
 lz80nc game.lz80n --sjasmplus C:\tools\sjasmplus.exe
+lz80nc game.lz80n --check              # only report the errors, write no file
+lz80nc game.lz80n -O0 --debug          # also game.dbg.json, for debuggers
 lz80nc --export-selfhost D:\lz80n      # the compiler and the IDE for the Next (25)
 ```
 
 Errors are reported as `file:line:column: error: message`. The compiler
-reports as many errors as it can find in one run.
+reports as many errors as it can find in one run. A mistake in an `asm` block
+is reported at its line too, in an included file as well.
+
+`--debug` writes the addresses of the statements, functions and variables into
+`game.dbg.json`, for a debugger that shows the source. The program does not
+change. The format is in [`debug.md`](debug.md).
 
 ### 1.3 Running
 

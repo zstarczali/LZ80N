@@ -10,6 +10,12 @@ decisions. Anything not listed here is not implemented yet.
 * Output: Z80N assembly in sjasmplus syntax (`.asm`), assembled with
   SjASMPlus 1.24.0 (`tools/`) into a `.nex` file (`SAVENEX`, core 3.0.0+).
 * `lz80nc prog.lz80n [-o out.nex] [-S]` — `-S` stops after the `.asm`.
+* `--check`: compile and assemble, write nothing.
+* `--debug`: also `out.dbg.json` (statements, functions, variables, types, calls with their
+  addresses; format: `debug.md`). The code generator leaves `;@dbg` lines in the assembly, the
+  peephole pass carries them along unseen, the assembler notes their addresses: the `.nex` is the same.
+* Errors of the assembler: when there are any, the program is compiled once more with these markers, and an
+  error in the code of a statement is reported at its source position.
 
 ## Lexical
 

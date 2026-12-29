@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 2.2.0 — 2026-12-29
+
+**New in the compiler**
+
+* `lz80nc game.lz80n --debug` also writes `game.dbg.json` for debuggers and IDEs:
+  the address of every statement, function and variable, the types, the
+  constants and the calls. The program stays byte for byte the same. The
+  format is in `docs/debug.md`.
+* A mistake in an `asm` block (unknown instruction, undefined symbol) is
+  reported at its line and column in the source, in an included file too, and
+  not at a line of the assembly.
+* `--check` compiles and assembles without writing a file, for editors.
+
+**Fixed**
+
+* `--bank-all` with more functions than free pages: functions share a page now.
 
 **IDE 2.0.0.** The IDE has a version of its own from now on, independent of the
 language's; the splash screen and Help -> About show both.

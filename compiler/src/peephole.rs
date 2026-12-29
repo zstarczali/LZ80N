@@ -3,20 +3,60 @@
 //! Works on compiler-generated code only (the runtime is hand-written).
 //! Inline `asm` blocks are never touched: they are bracketed by
 //! `; asm begin` / `; asm end` comments and act as barriers.
+//!
+//! The markers of `--debug` (`;@dbg` lines, see debug.rs) are no lines here:
+//! each belongs to the line after it. The rules do not see them, so they make
+//! the same code with and without, and a marker on a line that goes away moves
+//! on to the next one.
+
+/// A line of assembly with the markers in front of it.
+#[derive(Clone)]
+struct Line {
+    text: String,
+    marks: Vec<String>,
+}
+
+impl std::ops::Deref for Line {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
 
 pub fn optimize(code: &str) -> String {
-    let mut lines: Vec<String> = code.lines().map(str::to_string).collect();
+    let mut lines: Vec<Line> = Vec::new();
+    // `tail`: the markers behind the last line
+    let mut tail: Vec<String> = Vec::new();
+    for l in code.lines() {
+        if crate::debug::is_mark(l) {
+            tail.push(l.to_string());
+        } else {
+            lines.push(Line { text: l.to_string(), marks: std::mem::take(&mut tail) });
+        }
+    }
     loop {
         let before = lines.len();
         let mut changed = false;
-        lines = pass(lines, &mut changed);
+        lines = pass(lines, &mut tail, &mut changed);
         lines = thread_jumps(lines, &mut changed);
-        lines = drop_unused_labels(lines, &mut changed);
+        lines = drop_unused_labels(lines, &mut tail, &mut changed);
         if !changed && lines.len() == before {
             break;
         }
     }
-    let mut out = rotate_loads(lines).join("\n");
+    let mut out = String::with_capacity(code.len());
+    let mut first = true;
+    let mut add = |l: &str| {
+        if !std::mem::take(&mut first) {
+            out.push('\n');
+        }
+        out.push_str(l);
+    };
+    for l in rotate_loads(lines) {
+        l.marks.iter().for_each(|m| add(m));
+        add(&l.text);
+    }
+    tail.iter().for_each(|m| add(m));
     out.push('\n');
     out
 }
@@ -24,7 +64,7 @@ pub fn optimize(code: &str) -> String {
 /// `L: ld r,(l_x)` at the top of a loop, where every jump to L comes from
 /// below and still has the value just stored in (l_x) in r: the load goes in
 /// front of L, so only the first round makes it.
-fn rotate_loads(mut lines: Vec<String>) -> Vec<String> {
+fn rotate_loads(mut lines: Vec<Line>) -> Vec<Line> {
     use std::collections::HashMap;
     // the lines (outside labels) that name a compiler label
     let mut refs: HashMap<String, Vec<usize>> = HashMap::new();
@@ -89,7 +129,7 @@ fn rotate_loads(mut lines: Vec<String>) -> Vec<String> {
 }
 
 /// Remove compiler-generated `__Lnn:` labels that nothing refers to.
-fn drop_unused_labels(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
+fn drop_unused_labels(lines: Vec<Line>, tail: &mut Vec<String>, changed: &mut bool) -> Vec<Line> {
     use std::collections::HashSet;
     let mut used = HashSet::new();
     for l in &lines {
@@ -104,13 +144,17 @@ fn drop_unused_labels(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
         }
     }
     let before = lines.len();
-    let out: Vec<String> = lines
-        .into_iter()
-        .filter(|l| {
-            let name = l.trim_end().trim_end_matches(':');
-            !(is_label(l) && name.starts_with("__L") && !used.contains(name))
-        })
-        .collect();
+    let mut out: Vec<Line> = Vec::with_capacity(lines.len());
+    let mut carry: Vec<String> = Vec::new();
+    for mut l in lines {
+        let name = l.trim_end().trim_end_matches(':');
+        if is_label(&l) && name.starts_with("__L") && !used.contains(name) {
+            carry.append(&mut l.marks);
+        } else {
+            put(&mut out, l, &mut carry);
+        }
+    }
+    tail.splice(0..0, carry);
     if out.len() != before {
         *changed = true;
     }
@@ -119,7 +163,7 @@ fn drop_unused_labels(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
 
 /// A jump to a compiler label whose first instruction is an unconditional
 /// `jp X` goes straight to X.
-fn thread_jumps(mut lines: Vec<String>, changed: &mut bool) -> Vec<String> {
+fn thread_jumps(mut lines: Vec<Line>, changed: &mut bool) -> Vec<Line> {
     use std::collections::HashMap;
     let mut first: HashMap<String, String> = HashMap::new();
     let mut in_asm = false;
@@ -173,7 +217,7 @@ fn thread_jumps(mut lines: Vec<String>, changed: &mut bool) -> Vec<String> {
         }
         let new = resolve(target);
         if new != target {
-            *l = match cc {
+            l.text = match cc {
                 Some(c) => format!("    jp {c},{new}"),
                 None => format!("    jp {new}"),
             };
@@ -215,8 +259,20 @@ fn is_comment(l: &str) -> bool {
     l.trim().starts_with(';')
 }
 
-fn pass(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+/// `l` at the end of `out`, with the markers of the lines that went away
+/// before it.
+fn put(out: &mut Vec<Line>, mut l: Line, carry: &mut Vec<String>) {
+    if !carry.is_empty() {
+        carry.append(&mut l.marks);
+        l.marks = std::mem::take(carry);
+    }
+    out.push(l);
+}
+
+fn pass(lines: Vec<Line>, tail: &mut Vec<String>, changed: &mut bool) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::with_capacity(lines.len());
+    // the markers of dropped lines, for the next line that stays
+    let mut carry: Vec<String> = Vec::new();
     let mut in_asm = false;
     let mut dead = false;
     let mut i = 0;
@@ -231,7 +287,7 @@ fn pass(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
             if t == "; asm end" {
                 in_asm = false;
             }
-            out.push(l.clone());
+            put(&mut out, l.clone(), &mut carry);
             i += 1;
             continue;
         }
@@ -241,12 +297,13 @@ fn pass(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
         if dead {
             if ins(l).is_some() {
                 *changed = true;
+                carry.extend(l.marks.iter().cloned());
                 i += 1;
                 continue;
             }
         }
         let Some(cur) = ins(l) else {
-            out.push(l.clone());
+            put(&mut out, l.clone(), &mut carry);
             i += 1;
             continue;
         };
@@ -255,7 +312,7 @@ fn pass(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
         while j < lines.len() && is_comment(&lines[j]) && lines[j].trim() != "; asm begin" {
             j += 1;
         }
-        let next = lines.get(j).map(|s| s.as_str()).unwrap_or("");
+        let next = lines.get(j).map(|s| &**s).unwrap_or("");
         let next_ins = ins(next);
 
         // jp L ; L:   -> drop the jump
@@ -269,6 +326,7 @@ fn pass(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
             }
             if !target.contains(',') && hit {
                 *changed = true;
+                carry.extend(l.marks.iter().cloned());
                 i += 1;
                 continue;
             }
@@ -283,7 +341,8 @@ fn pass(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
                     k += 1;
                 }
                 if hit && !l2.contains(',') && !l2.starts_with('(') {
-                    out.push(format!("    jp {inv},{l2}"));
+                    put(&mut out, Line { text: format!("    jp {inv},{l2}"), marks: l.marks.clone() }, &mut carry);
+                    lines[i + 1..=j].iter().for_each(|x| carry.extend(x.marks.iter().cloned()));
                     *changed = true;
                     i = j + 1;
                     continue;
@@ -295,8 +354,10 @@ fn pass(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
             for (suffix, reload) in [("),a", "ld a,("), ("),hl", "ld hl,(")] {
                 if let Some(x) = dst.strip_suffix(suffix) {
                     if n == format!("{reload}{x})") {
-                        out.push(l.clone());
-                        out.extend(lines[i + 1..j].iter().cloned());
+                        for x in &lines[i..j] {
+                            put(&mut out, x.clone(), &mut carry);
+                        }
+                        carry.extend(lines[j].marks.iter().cloned());
                         *changed = true;
                         i = j + 1;
                         continue 'outer;
@@ -309,8 +370,10 @@ fn pass(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
             if matches!(n, "ld b,a" | "ld c,a" | "ld d,a" | "ld e,a" | "ld l,a" | "ld h,a") {
                 if let Some(n2) = lines.get(j + 1).and_then(|s| ins(s)) {
                     if n2 == format!("ld a,({src}") {
-                        out.push(l.clone());
-                        out.push(lines[j].clone());
+                        put(&mut out, l.clone(), &mut carry);
+                        lines[i + 1..j].iter().for_each(|x| carry.extend(x.marks.iter().cloned()));
+                        put(&mut out, lines[j].clone(), &mut carry);
+                        carry.extend(lines[j + 1].marks.iter().cloned());
                         *changed = true;
                         i = j + 2;
                         continue;
@@ -320,6 +383,7 @@ fn pass(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
         }
         // ex de,hl ; ex de,hl  -> nothing
         if cur == "ex de,hl" && next_ins == Some("ex de,hl") {
+            lines[i..=j].iter().for_each(|x| carry.extend(x.marks.iter().cloned()));
             *changed = true;
             i = j + 1;
             continue;
@@ -333,7 +397,7 @@ fn pass(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
             _ => None,
         };
         if let Some(r) = repl {
-            out.push(format!("    {r}"));
+            put(&mut out, Line { text: format!("    {r}"), marks: l.marks.clone() }, &mut carry);
             *changed = true;
             i += 1;
             continue;
@@ -341,9 +405,10 @@ fn pass(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
         if cur.starts_with("jp ") && !cur.contains(',') || cur == "ret" {
             dead = true;
         }
-        out.push(l.clone());
+        put(&mut out, l.clone(), &mut carry);
         i += 1;
     }
+    tail.splice(0..0, carry);
     out
 }
 
@@ -385,6 +450,31 @@ __L3:
             "    jp z,__L1\n    inc a\n__L1:\n    ld a,(l_i)\n    inc a\n    ld (l_i),a\n    cp 5\n    jp nz,__L1\n    ret\n",
         ] {
             assert_eq!(optimize(src), src);
+        }
+    }
+
+    /// The markers of `--debug` change nothing: not even between lines that a
+    /// rule takes together, and none gets lost.
+    #[test]
+    fn markers_change_nothing() {
+        let sources = [
+            "    ld (g_x),a\n    ; c\n    ld a,(g_x)\n    jp __L1\n    xor a\n__L1:\n    add a,1\n    ret\n    ret\n",
+            "    jp nz,__L1\n    jp __L2\n__L1:\n    inc a\n__L2:\n    jp __L3\n__L4:\n    jp z,__L2\n__L3:\n    ret\n",
+            "    ld a,(g_x)\n    ld b,a\n    ld a,(g_x)\n    ex de,hl\n    ex de,hl\n    ret\n",
+            "    ld (l_i),hl\n__L1:\n    ; c\n    ld hl,(l_i)\n    inc hl\n    ld (l_i),hl\n    ld a,l\n    cp 5\n    jp nz,__L1\n    ret\n",
+        ];
+        for src in sources {
+            let mut marked = String::new();
+            let mut n = 0;
+            for l in src.lines() {
+                marked += &format!(";@dbg s 0 {n} 1\n{l}\n");
+                n += 1;
+            }
+            marked += ";@dbg x\n";
+            let out = optimize(&marked);
+            let (marks, code): (Vec<&str>, Vec<&str>) = out.lines().partition(|l| crate::debug::is_mark(l));
+            assert_eq!(code.join("\n") + "\n", optimize(src));
+            assert_eq!(marks.len(), n + 1);
         }
     }
 

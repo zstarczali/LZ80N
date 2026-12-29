@@ -178,6 +178,8 @@ pub struct Func {
     pub ret_named: Option<String>,
     pub body: Vec<Stmt>,
     pub pos: Pos,
+    /// its `end`
+    pub end: Pos,
 }
 
 #[derive(Debug, Clone)]
@@ -203,8 +205,9 @@ pub struct StructDecl {
 #[derive(Debug, Clone)]
 pub enum Item {
     Func(Func),
-    /// `interrupt raster(line) ... end` (Some(line)) or `interrupt frame ... end` (None)
-    Interrupt(Option<Expr>, Vec<Stmt>, Pos),
+    /// `interrupt raster(line) ... end` (Some(line)) or `interrupt frame ... end` (None);
+    /// the positions of `interrupt` and `end`
+    Interrupt(Option<Expr>, Vec<Stmt>, Pos, Pos),
     Struct(StructDecl),
     Stmt(Stmt),
 }
