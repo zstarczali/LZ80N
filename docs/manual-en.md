@@ -9,7 +9,7 @@ on the Next or in an emulator. There is no interpreter, no virtual machine and
 no garbage collector: what you write becomes Z80N instructions.
 
 This manual describes the language and its libraries as implemented in
-version 2.2.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 2.2.1 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 Special thanks to **Oscar Braindead** for the idea of mirrored pictures and of drawing them with the zxnDDMA.
@@ -1931,6 +1931,7 @@ cursor, DELETE, EDIT, BREAK and EXTEND keys work too.
 | EXTEND, then W / 1 2 3 4 | the next open file / the file of that tab |
 | EXTEND, then Z / Y | undo / redo |
 | EXTEND, then M A C X V K | mark, select all, copy, cut, paste, delete the line |
+| EXTEND, then SPACE | finish the name before the cursor |
 | EXTEND, then T / CAPS+T / - | indent / unindent / comment the lines |
 | EXTEND, then I | format the code |
 | EXTEND, then F J P E G | find, find next, find previous, replace, go to a line |
@@ -1966,6 +1967,15 @@ typed alone on a line goes back to the indentation of its block. Edit ->
 Indent (EXTEND T) and Unindent (EXTEND, then CAPS+T) move the lines of the
 selection (or the cursor's line) by 4 spaces; Edit -> Comment (EXTEND -)
 puts `-- ` before them, or takes it away when they all have it.
+
+**Finishing names.** EXTEND and then SPACE behind the first letters of a name writes the rest,
+or shows a list of the names that begin like this, functions with what they
+want: the cursor keys choose, ENTER takes one, more letters make the list
+shorter, BREAK closes it. It knows the library, the open files and what they
+include, and behind a point the fields and methods of the variable. When you
+stop typing for a moment, the last row shows what the function around the
+cursor wants, with the next argument marked, or names of the library that
+begin like the word.
 
 **Search.** Find (EXTEND F) selects the match (typing replaces it); EXTEND
 J and EXTEND P find the next and the previous one, around the end of the

@@ -7212,7 +7212,7 @@ fn selfhost_ide_splash() {
     let logo: Vec<u8> = (0..80).map(|c| cpu.mem[0x6000 + 8 * 160 + c * 2]).collect();
     assert!(logo.iter().any(|&t| t >= 128 && t <= 130), "no logo");
     assert_eq!(ide_attr(&cpu, 8, 25), 39);
-    assert!(ide_row(&cpu, 19).contains("IDE 2.0.0 - LZ80N 9.8.7"), "{}", ide_row(&cpu, 19));
+    assert!(ide_row(&cpu, 19).contains("IDE 2.1.0 - LZ80N 9.8.7"), "{}", ide_row(&cpu, 19));
     // a box over the editor: the menu bar and the status line around it
     assert!(ide_row(&cpu, 0).contains("LZ80N IDE"), "{}", ide_row(&cpu, 0));
 
@@ -8025,6 +8025,82 @@ fn selfhost_ide_navigate() {
 }
 
 
+/// EXT SPACE finishes names: from the library, the program, an included file, the fields behind
+/// a point; the status line shows what a function wants.
+#[test]
+fn selfhost_ide_completion() {
+    let main = "include \"part.lz80n\"\nstruct Player\n    fixed xpos, ypos\n    byte lives\nend\nclass Ship extends Player\n    Player partner\n    function shoot(byte how)\n        self.lives = how\n    end\nend\nfunction fly_away(byte speed, string why) -> bool\n    return true\nend\nPlayer hero\nShip ship[3]\n-- fly_in_comment\n\n";
+    let part = "const FLY_HIGH = 5\nfunction flying(byte a)\nend\nstruct Rock\n    byte weight\nend\n";
+    let help: Vec<(String, String)> = crate::ide_help().into_iter().map(|(n, t)| (format!("lib/help/{n}"), t)).collect();
+    let names = &help.iter().find(|h| h.0.ends_with("names.txt")).unwrap().1;
+    let ses: &[u8] = b"p.lz80n\n0\n0\n0\n0\n";
+    let files = [("p.lz80n", main.as_bytes()), ("part.lz80n", part.as_bytes()), ("lib/help/names.txt", names.as_bytes()), ("ide.ses", ses), ("ide.hint", b"1")];
+    let run = |text: &str, keys: &[u8]| {
+        let mut k = vec![XK | K_DOWN];
+        k.extend(text.bytes());
+        k.extend(keys);
+        ide_run(&files, &k)
+    };
+    let line = |text: &str, keys: &[u8]| {
+        let mut k = keys.to_vec();
+        k.push(XK | b's');
+        let cpu = run(text, &k);
+        ide_file(&cpu, "p.lz80n").trim_end().lines().last().unwrap().to_string()
+    };
+    let sp = XK | b' ';
+    // one name only; with ( and, when the function wants nothing, )
+    assert_eq!(line("layer2_cle", &[sp]), "layer2_clear(");
+    assert_eq!(line("vsy", &[sp]), "vsync()");
+    assert_eq!(line("key_spa", &[sp]), "KEY_SPACE");
+    // a list: fly_away, FLY_HIGH, flying
+    assert_eq!(line("fly", &[sp, 13]), "fly_away(");
+    assert_eq!(line("fly", &[sp, K_DOWN, 13]), "FLY_HIGH");
+    assert_eq!(line("fly", &[sp, K_UP, sp]), "flying(");
+    assert_eq!(line("fl", &[sp, b'y', b'i', 13]), "flying(");
+    assert_eq!(line("fly", &[sp, K_BRK, b'x']), "flyx");
+    assert_eq!(line("flyi", &[sp, XK | b'z']), "flyi");
+    // behind a point
+    assert_eq!(line("hero.x", &[sp]), "hero.xpos");
+    assert_eq!(line("hero.", &[sp, K_DOWN, 13]), "hero.xpos");
+    assert_eq!(line("ship[1].pa", &[sp]), "ship[1].partner");
+    assert_eq!(line("ship[1].partner.y", &[sp]), "ship[1].partner.ypos");
+    assert_eq!(line("ship[2].sh", &[sp]), "ship[2].shoot(");
+    assert_eq!(line("sprite[0].mirror_x = sprite[1].overl", &[sp]), "sprite[0].mirror_x = sprite[1].overlaps(");
+    assert_eq!(line("--layer2_cle", &[sp]), "--layer2_cle");
+    // the list on the screen
+    let cpu = run("fly", &[sp]);
+    let r = (0..30).find(|&r| ide_row(&cpu, r).ends_with(" fly")).expect("no line");
+    let rows: Vec<String> = (1..4).map(|i| ide_row(&cpu, r + i)).collect();
+    assert!(rows[0].contains(" fly_away(byte speed, string why) -> bool"), "{rows:?}");
+    assert!(rows[1].contains(" FLY_HIGH"), "{rows:?}");
+    assert!(rows[2].contains(" flying(byte a)"), "{rows:?}");
+    // gone again, it leaves nothing behind; the same screen as after typing the name
+    let screen = |text: &str, keys: &[u8]| {
+        let cpu = run(text, keys);
+        (0..30).map(|r| ide_row(&cpu, r) + "\n").collect::<String>()
+    };
+    let up = [XK | K_UP, 13, K_UP];
+    for start in [&[][..], &up[..]] {
+        let typed = |t: &[u8]| [start, t].concat();
+        assert_eq!(screen("", &typed(&[b'f', b'l', sp, b'y', K_BS, b'y', b'i', 13])), screen("", &typed(b"flying(")));
+    }
+    // the status line: what a function wants, the next part marked; names of the library
+    let st = |text: &str| run(text, &[]);
+    let cpu = st("plot(1, ");
+    let s = ide_row(&cpu, 31);
+    println!("{s}");
+    assert!(s.starts_with(" plot("), "{s}");
+    let c = s.find(',').unwrap() + 2;
+    assert_eq!((ide_attr(&cpu, 31, c - 3), ide_attr(&cpu, 31, c)), (30, 29));
+    let s = ide_row(&st("if fly_away(3, "), 31);
+    assert!(s.starts_with(" fly_away(byte speed, string why) -> bool"), "{s}");
+    let s = ide_row(&st("flying("), 31);
+    assert!(s.starts_with(" flying(byte a)"), "{s}");
+    let s = ide_row(&st("layer2_"), 31);
+    println!("{s}");
+    assert!(s.contains(":  layer2_"), "{s}");
+}
+
 /// CAPS LOCK (CAPS+2) held down switches once (it does not repeat); pressed
 /// again it switches back.
 #[test]
@@ -8448,7 +8524,7 @@ fn debug_same_program() {
     for d in ["examples", "selfhost"] {
         for e in std::fs::read_dir(root.join(d)).unwrap() {
             let p = e.unwrap().path();
-            let part = ["parser", "parser_core", "buildlog", "asset_info", "project"].iter().any(|n| p.ends_with(format!("{n}.lz80n")));
+            let part = ["parser", "parser_core", "buildlog", "asset_info", "project", "complete"].iter().any(|n| p.ends_with(format!("{n}.lz80n")));
             if p.extension().is_some_and(|x| x == "lz80n") && !part {
                 paths.push(p);
             }
@@ -8599,4 +8675,18 @@ fn assembler_errors_in_the_source() {
     // the program is too large, too
     assert!(errs.len() > 3);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+#[ignore]
+fn speed_of_completion() {
+    let help: Vec<(String, String)> = crate::ide_help().into_iter().map(|(n, t)| (format!("lib/help/{n}"), t)).collect();
+    let names = &help.iter().find(|h| h.0.ends_with("names.txt")).unwrap().1;
+    for (n, times) in [("shooter", 1usize), ("shooter x 3", 3)] {
+        let src = include_str!("../../examples/shooter.lz80n").replace('\r', "").repeat(times) + "\n\n";
+        let files = [("p.lz80n", src.as_bytes()), ("lib/help/names.txt", names.as_bytes()), ("ide.ses", b"p.lz80n\n0\n0\n0\n0\n" as &[u8])];
+        let t = |keys: &[u8]| ide_run(&files, keys).t_states as f64 / 28_000_000.0;
+        let (a, b, c) = (t(&[XK | K_DOWN, b's']), t(&[XK | K_DOWN, b's', XK | b' ']), t(&[XK | K_DOWN, b's', XK | b' ', K_BRK, XK | b' ']));
+        println!("{n}: {} lines, first {:.2} s, then {:.2} s", src.lines().count(), b - a, c - b);
+    }
 }
