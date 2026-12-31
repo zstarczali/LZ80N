@@ -192,6 +192,7 @@ pub const SELFHOST_SOURCES: &[(&str, &str)] = &[
     ("assets.lz80n", include_str!("../../selfhost/assets.lz80n")),
     ("ide.lz80n", include_str!("../../selfhost/ide.lz80n")),
     ("project.lz80n", include_str!("../../selfhost/project.lz80n")),
+    ("complete.lz80n", include_str!("../../selfhost/complete.lz80n")),
 ];
 
 /// A module with its `asm` blocks (written as `asm` ... `end` on lines of

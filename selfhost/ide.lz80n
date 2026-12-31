@@ -379,6 +379,8 @@ end
 -- line l into buf (its length: blen)
 byte lbuf[256]
 byte blen = 0
+byte gl_n = 0
+word gl_from = 0
 function get_ln(word l)
     if l == cur_line then
         blen = cur_len
@@ -393,80 +395,44 @@ function get_ln(word l)
     byte a = byte(s / 255)
     word o = (s % 255) * 256
     byte n = 0
-    byte i = 0
-    -- (one loop per array: the slot's place is worked out once)
     if a == 0 then
         n = sa0[o]
-        while i < n do
-            lbuf[i] = sa0[o + 1 + i]
-            i += 1
-        end
     elseif a == 1 then
         n = sa1[o]
-        while i < n do
-            lbuf[i] = sa1[o + 1 + i]
-            i += 1
-        end
     elseif a == 2 then
         n = sa2[o]
-        while i < n do
-            lbuf[i] = sa2[o + 1 + i]
-            i += 1
-        end
     elseif a == 3 then
         n = sa3[o]
-        while i < n do
-            lbuf[i] = sa3[o + 1 + i]
-            i += 1
-        end
     elseif a == 4 then
         n = sa4[o]
-        while i < n do
-            lbuf[i] = sa4[o + 1 + i]
-            i += 1
-        end
     elseif a == 5 then
         n = sa5[o]
-        while i < n do
-            lbuf[i] = sa5[o + 1 + i]
-            i += 1
-        end
     elseif a == 6 then
         n = sa6[o]
-        while i < n do
-            lbuf[i] = sa6[o + 1 + i]
-            i += 1
-        end
     elseif a == 7 then
         n = sa7[o]
-        while i < n do
-            lbuf[i] = sa7[o + 1 + i]
-            i += 1
-        end
     elseif a == 8 then
         n = sa8[o]
-        while i < n do
-            lbuf[i] = sa8[o + 1 + i]
-            i += 1
-        end
     elseif a == 9 then
         n = sa9[o]
-        while i < n do
-            lbuf[i] = sa9[o + 1 + i]
-            i += 1
-        end
     elseif a == 10 then
         n = sa10[o]
-        while i < n do
-            lbuf[i] = sa10[o + 1 + i]
-            i += 1
-        end
     else
         n = sa11[o]
-        while i < n do
-            lbuf[i] = sa11[o + 1 + i]
-            i += 1
-        end
+    end
+    gl_n = n
+    gl_from = 0x2000 + (o & 0x1FFF) + 1
+    -- that has put the slot's page at $2000, and a slot is in one page
+    asm
+        ld a,(g_gl_n)
+        or a
+        jr z,.empty
+        ld c,a
+        ld b,0
+        ld hl,(g_gl_from)
+        ld de,g_lbuf
+        ldir
+.empty:
     end
     blen = n
 end
@@ -1103,6 +1069,11 @@ function draw_status()
             put_row(STATUS_ROW)
             return
         end
+        if hn > 0 and message == "" and not rp_on and not extend and not marking then
+            h_draw()
+            put_row(STATUS_ROW)
+            return
+        end
         row_text(1, "Ln ", C_STATUS)
         row_num(4, 5, cy + 1, C_STATUS)
         row_text(10, "Col ", C_STATUS)
@@ -1170,11 +1141,12 @@ function item_text(byte it) -> string
     if it == 42 then return "Export        EXT CAPS+E" end
     if it == 43 then return "In all files  EXT CAPS+F" end
     if it == 44 then return "File in line  EXT CAPS+O" end
+    if it == 45 then return "Finish name   EXT SPACE" end
     return ""
 end
 -- the items of the menus in order (File, Edit, Search, Build, Help)
-byte menu_order[42] = {0, 1, 23, 2, 3, 26, 24, 25, 39, 40, 21, 22, 4, 5, 6, 7, 8, 9, 30, 31, 32, 20, 10, 11, 27, 28, 29, 12, 33, 34, 35, 36, 43, 44, 13, 14, 18, 41, 42, 15, 19, 16}
-byte menu_first[6] = {0, 10, 22, 34, 39, 42}
+byte menu_order[43] = {0, 1, 23, 2, 3, 26, 24, 25, 39, 40, 21, 22, 4, 5, 6, 7, 8, 9, 30, 31, 32, 20, 45, 10, 11, 27, 28, 29, 12, 33, 34, 35, 36, 43, 44, 13, 14, 18, 41, 42, 15, 19, 16}
+byte menu_first[6] = {0, 10, 23, 35, 40, 43}
 byte popup_items[8] = {21, 4, 5, 6, 7, 10, 33, 13}
 const NPOPUP = 8
 const BOXW = 26
@@ -1307,11 +1279,11 @@ function help_line(byte i) -> string
     if i == 9 then return "  N new  O open  S save  Q close  W next file  1-4 a file" end
     if i == 10 then return "  Z undo  Y redo  X cut  C copy  V paste  K delete line" end
     if i == 11 then return "  M mark (the cursor keys select)  A select all" end
-    if i == 12 then return "  T indent  CAPS+T unindent  - comment  I format" end
+    if i == 12 then return "  T indent  CAPS+T unindent  - comment  SPACE finish name" end
     if i == 13 then return "  F find  J next  P previous  E replace  G go to line" end
     if i == 14 then return "  D definition  U functions  9 bookmark  0 next one" end
     if i == 15 then return "  B compile  R compile & run  L build output" end
-    if i == 16 then return "  H the manual at the word under the cursor" end
+    if i == 16 then return "  H the manual at the word under the cursor  I format" end
     if i == 17 then return "  cursor left / right: start / end of the line" end
     if i == 18 then return "  cursor up / down: start / end of the text" end
     if i == 19 then return "  CAPS+  P project  M main  E export  F find in all  O open" end
@@ -1444,6 +1416,7 @@ function covered(byte r) -> bool
     if help_open and r >= TEXT_TOP + 1 and r < TEXT_TOP + 1 + NHELP + 2 then return true end
     if out_open and r >= TEXT_TOP + TEXT_ROWS - nout - 2 then return true end
     if br_open and r >= BR_Y and r <= BR_Y + BR_ROWS + 2 then return true end
+    if cp_open and r >= cp_y and r < cp_y + cp_n then return true end
     if hv_open and r >= TEXT_TOP and r < TEXT_TOP + TEXT_ROWS then return true end
     if ask_act ~= 0 and r >= AK_Y and r < AK_Y + 5 then return true end
     return false
@@ -1462,6 +1435,7 @@ function redraw()
         if hv_open then draw_hv() end
         if out_open then draw_output() end
         if br_open then draw_browser() end
+        if cp_open then draw_cp() end
         if ask_act ~= 0 then draw_ask() end
         draw_status()
         redraw_all = false
@@ -1483,6 +1457,7 @@ function redraw()
     end
     if box_dirty then
         if menu_open then draw_menu_box() end
+        if cp_open then draw_cp() end
         box_dirty = false
     end
     if bar_dirty then
@@ -1550,7 +1525,7 @@ function set_top(word t)
     bool up = t > top
     if up then d = t - top else d = top - t end
     top = t
-    if redraw_all or menu_open or help_open or out_open or br_open or hv_open or ask_act ~= 0 or d >= TEXT_ROWS - 2 then
+    if redraw_all or menu_open or help_open or out_open or br_open or cp_open or hv_open or ask_act ~= 0 or d >= TEXT_ROWS - 2 then
         redraw_all = true
         return
     end
@@ -1589,6 +1564,8 @@ const K_BS = 8
 const K_DELF = 9
 const K_BREAK = 10
 const K_ENTER = 13
+const K_TAB = 11            -- (the Agon)
+const CP_KEY = "EXT SPACE"
 const K_EXT = 0x200          -- + letter / cursor code: an EXTEND command
 
 -- the key matrix: row = address line A8..A15, 5 keys each (bit 0 first)
@@ -1760,7 +1737,7 @@ byte mb_last = 0
 byte wheel_last = 0
 bool mouse_ok = false
 
-byte arrow[256] = {
+far byte arrow[256] = {
     0xFF, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
     0xFF, 0x00, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
     0xFF, 0x00, 0x00, 0xFF, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3, 0xE3,
@@ -1868,6 +1845,7 @@ function mouse_buttons(byte mb)
             hv_cur = hv_top
             draw_hv()
         else
+            cp_close()
             scroll_by(sword(dw) * 3)
         end
     end
@@ -1995,6 +1973,7 @@ function right_click()
         return
     end
     if br_open then return end
+    cp_close()
     if out_open then
         out_open = false
         redraw_all = true
@@ -2030,6 +2009,10 @@ function click()
     end
     if br_open then
         browser_click(r, c)
+        return
+    end
+    if cp_open then
+        cp_click(r, c)
         return
     end
     if out_open then
@@ -4146,7 +4129,12 @@ function save_screen()
         k += 1
     end
     file_write(h, addr(fbuf), NPAIRS * 2)
-    file_write(h, addr(arrow), 256)
+    word i = 0
+    while i < 256 do
+        sbuf[i] = arrow[i]
+        i += 1
+    end
+    file_write(h, addr(sbuf), 256)
     file_close(h)
     -- the mouse arrow: shown, where (the stages move it on)
     fbuf[0] = 0
@@ -4267,7 +4255,8 @@ end
 
 -- the files start includes (and the files they include, up to 16 files), from
 -- the SD card: mode 1, is t one of them? Mode 2: the definition of t in one of
--- them (inc_hit, inc_line)
+-- them (inc_hit, inc_line). Mode 3: their lines to nm_take, but not those of
+-- the files that are open
 function inc_walk(string start, string t, byte mode) -> bool
     inc_n = 0
     inc_push(start)
@@ -4278,15 +4267,20 @@ function inc_walk(string start, string t, byte mode) -> bool
         sh = file_open(f, FILE_READ)
         if sh ~= FILE_ERROR then
             word ln = 0
+            nm_in = false
+            bool take = mode == 2
+            if mode == 3 and buf_find(f) == 255 then take = true end
             while read_ln() do
-                if mode == 2 and i > 0 then
+                if take and i > 0 then
                     byte k = 0
                     while k < len(sline) do
                         lbuf[k] = asc(sline, k)
                         k += 1
                     end
                     blen = len(sline)
-                    if def_line() and def_is(t) then
+                    if mode == 3 then
+                        nm_take()
+                    elseif def_line() and def_is(t) then
                         file_close(sh)
                         inc_hit = f
                         inc_line = ln
@@ -4525,6 +4519,11 @@ function run_item(byte it)
         prompt(9, "Find in all files:", find_text)
     elseif it == 44 then
         line_open_cmd()
+    elseif it == 45 then
+        if not cp_cmd() then
+            set_msg("no name begins like this", C_STATUS)
+            redraw_line = true
+        end
     end
 end
 
@@ -4606,7 +4605,9 @@ function ext_command(word c)
         end
         i += 1
     end
-    if c == 'T' then
+    if c == ' ' then
+        run_item(45)
+    elseif c == 'T' then
         indent_cmd(false)
     elseif c == 'P' then
         prj_save_cmd()
@@ -4649,6 +4650,14 @@ function handle_key(word k)
     end
     if br_open then
         browser_key(k)
+        return
+    end
+    typed = k == K_BS or k > 32 and k < 127
+    if cp_open then
+        if cp_key(k) then return end
+    end
+    if k == K_TAB then
+        if not cp_cmd() then indent_cmd(true) end
         return
     end
     if out_open then
@@ -5004,6 +5013,7 @@ function view_end()
 end
 
 include "project.lz80n"
+include "complete.lz80n"
 
 -- ---------------------------------------------------------------- the file browser
 -- File -> Open: the folders and the program files of a folder; ENTER (or a
@@ -5911,7 +5921,7 @@ function row_centre(string t, byte colour)
 end
 
 -- the IDE has a version of its own, whatever the version of the language is
-const IDE_VERSION = "2.0.0"
+const IDE_VERSION = "2.1.0"
 
 -- the version of the compiler (version.txt next to the .nex files)
 function version_text() -> string
@@ -5983,6 +5993,7 @@ end
 -- ---------------------------------------------------------------- main
 
 bool quit_now = false
+byte idle = 0               -- frames since the last key
 
 function load_script()
     if not file_exists("ide.key") then return end
@@ -6020,6 +6031,7 @@ while not quit_now do
     word k = get_key()
     if k == 0xFFFF then break end           -- the end of ide.key
     if k ~= 0 then
+        idle = 0
         -- one key: one undo step
         u_prev = u_kind
         u_kind = 0
@@ -6027,14 +6039,21 @@ while not quit_now do
         handle_key(k)
         u_step_end()
     end
+    if idle < 255 then idle += 1 end
     blink_t += 1
-    bool over = menu_open or help_open or out_open or br_open or hv_open or ask_act ~= 0
+    bool over = menu_open or help_open or out_open or br_open or cp_open or hv_open or ask_act ~= 0
     if blink_t >= 25 and not scripted and not over then
         blink_t = 0
         blink = not blink
         redraw_line = true
     end
     if not over then mt_update() end
+    if idle == 8 and not scripted and not over and prompt_kind == 0 then cp_hint() end
+    redraw()
+end
+if scripted and not quit_now and file_exists("ide.hint") then
+    -- (a test wants to see the status line of a pause)
+    cp_hint()
     redraw()
 end
 if scripted and not quit_now then

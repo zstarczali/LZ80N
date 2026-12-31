@@ -8,7 +8,7 @@ fordítja, és `.nex` fájlba csomagolja, amely közvetlenül fut a Nexten vagy
 emulátorban. Nincs interpreter, nincs virtuális gép és nincs szemétgyűjtő: amit
 leírsz, az Z80N utasításokká válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait a 2.2.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait a 2.2.1-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -1958,6 +1958,7 @@ EXTEND billentyűi is működnek.
 | EXTEND, majd W / 1 2 3 4 | a következő nyitott fájl / az adott fül fájlja |
 | EXTEND, majd Z / Y | visszavonás / újra |
 | EXTEND, majd M A C X V K | jelölés, mindent kijelöl, másolás, kivágás, beillesztés, sor törlése |
+| EXTEND, majd SPACE | a kurzor előtti név befejezése |
 | EXTEND, majd T / CAPS+T / - | a sorok behúzása / kijjebb húzása / megjegyzésbe tétele |
 | EXTEND, majd I | a kód formázása |
 | EXTEND, majd F J P E G | keresés, következő, előző, csere, ugrás sorra |
@@ -1994,6 +1995,15 @@ záró zárójel visszaugrik a blokkja behúzására. Az Edit -> Indent (EXTEND
 T) és az Unindent (EXTEND, majd CAPS+T) 4 szóközzel mozgatja a kijelölés
 sorait (vagy a kurzor sorát); az Edit -> Comment (EXTEND -) `-- ` jelet tesz
 eléjük, vagy elveszi, ha már mindegyiken ott van.
+
+**Nevek befejezése.** Az EXTEND, majd SPACE egy név első betűi után beírja a többit, vagy
+listát mutat az így kezdődő nevekről, a függvényeket a paramétereikkel: a
+kurzorbillentyűk választanak, az ENTER beírja, további betűkre a lista
+szűkül, a BREAK bezárja. Ismeri a könyvtárat, a megnyitott fájlokat és amit azok
+beszúrnak (`include`), pont után pedig a változó mezőit és metódusait. Ha egy
+pillanatra megállsz a gépeléssel, az utolsó sor megmutatja, mit vár a kurzor
+körüli függvény (a soron következő paraméter kiemelve), vagy a könyvtár így
+kezdődő neveit.
 
 **Keresés.** A Find (EXTEND F) kijelöli a találatot (gépeléssel felülírható);
 az EXTEND J és az EXTEND P a következőt és az előzőt keresi, a szöveg

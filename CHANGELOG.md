@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.2.1 — 2026-12-30
+
+The language and the compiler are those of 2.2.0.
+
+**IDE 2.1.0.**
+
+* It finishes names. EXTEND, then SPACE behind the first letters writes the rest, or
+  opens a list below the line: the functions of the library with what they
+  want, the names of the open files and of what they include, and behind a
+  point the fields and methods of the variable. Also Edit -> Finish name.
+* The status line shows what the function around the cursor wants and marks the
+  next argument, or names of the library that begin like the word.
+* Reading a line of the text is faster: drawing, finding and formatting gain.
+
 ## 2.2.0 — 2026-12-29
 
 **New in the compiler**
